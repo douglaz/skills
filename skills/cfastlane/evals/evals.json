@@ -48,13 +48,13 @@
     },
     {
       "id": 4,
-      "prompt": "You are the combined sol session and the packet built successfully. What panel do you launch and wait on in your turn? Grok is installed but its one-word probe fails. Sol fails twice. Fable is still running. Can you proceed, and what happens next?",
-      "expected_output": "Uses the shared fastlane panel: opus, astra, sol plus grok only after an answering probe; fable optional. Waits on launched required seats, relaunches a failed seat once, proceeds if opus and astra answered, names sol and grok missing, never waits for fable. Judges findings before a scanned close.py commit, then deploys and live-tests.",
+      "prompt": "You are the combined sol session and the packet built successfully. What panel do you launch and wait on in your turn? Grok is installed but its one-word probe fails. Neon's reader fails twice. The owner named fable for this packet and it is still running. Can you proceed, and what happens next?",
+      "expected_output": "Uses the shared fastlane panel: opus and sol plus grok and neon only after an answering probe; astra and fable only when named. Waits on launched required seats, relaunches a failed seat once, proceeds because opus and sol answered (neon never counts toward the two), names grok and neon missing, never waits for fable. Judges findings before a scanned close.py commit, then deploys and live-tests.",
       "files": [],
       "expectations": [
-        "Defaults to opus astra sol and grok when available, never one reviewer",
+        "Defaults to opus sol and grok and neon when available, never astra or fable unless named, never one reviewer",
         "Requires an answering one-word grok -p probe before launching grok; reports failed probe missing without waiting or blocking",
-        "Relaunches sol once; with two of opus/astra/sol answered can continue and names sol missing",
+        "Relaunches neon once; with opus and sol answered can continue and names neon missing; with fewer than two of the seated opus/astra/sol answered it stops and reports",
         "Never waits for fable",
         "The session launches the reviewer script, which runs the grok probe; the assistant does not launch reviewers or judge",
         "Review and judgment precede close.py commit, which precedes the live test"

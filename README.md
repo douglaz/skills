@@ -319,8 +319,9 @@ front used about 110k tokens before starting work.
 ### fastlane
 
 Trades the full implement-and-review loop for speed. Instead of rloop Runs, the manager writes a
-short task file and calls codex (`gpt-6.2-sol` at `high`) directly. opus, astra and sol read the
-diff, joined by grok when its one-word probe answers; fable is optional and never waited on. The manager judges the findings,
+short task file and calls codex (`gpt-6.2-sol` at `high`) directly. opus and sol read the
+diff, joined by grok and neon when their one-word probes answer; astra and fable join only when named,
+and fable is never waited on. The manager judges the findings,
 commits, deploys and runs the live test: one full end-to-end journey through the deployed system,
 driven the way a real user would drive it. The loop repeats until the live test is perfect. Tests
 are neither run nor fixed until then; test-only findings go on a deferred list, which becomes the
@@ -351,8 +352,8 @@ turn, ending for the owner before lowering a reviewer's P0/P1 or when it raises 
 should not or cannot be fixed; it stops early only for a named obstacle and reviews only a
 complete candidate; tokens are measured per role without a
 limit; and the scope stays bounded. The same session is resumed for repairs, with no separate
-manager or implementer. opus, astra and sol review before commit, plus grok when available; fable
-is optional and never waited on. The script commits, then the live test decides. Tests stay
+manager or implementer. opus and sol review before commit, plus grok and neon when available; astra
+and fable join only when named, and fable is never waited on. The script commits, then the live test decides. Tests stay
 suspended until it passes, just as in fastlane. Use fastlane for an open-ended lane or several
 managers.
 

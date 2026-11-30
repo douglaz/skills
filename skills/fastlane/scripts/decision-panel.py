@@ -13,9 +13,11 @@ import time
 
 
 SCRIPTS = Path(__file__).resolve().parent
-REQUIRED = ("opus", "astra", "sol", "grok")
-SEATS = (*REQUIRED, "fable")  # what a launch seated before the seats file listed its seats
-WAITED = (*REQUIRED, "neon")  # optional neon, once seated, is waited on like grok
+# The panel's core seats. astra joins only when FASTLANE_SEATS names it; the tally names any core seat
+# a launch left out, and without astra the vote rule needs opus in a unanimous vote.
+CORE = ("opus", "astra", "sol", "grok")
+SEATS = (*CORE, "fable")  # what a launch seated before the seats file listed its seats
+WAITED = (*CORE, "neon")  # neon, once seated, is waited on like grok
 FIELDS = ("PICK", "RANKING", "CAN LIVE WITH", "ARGUMENT")
 
 
@@ -28,23 +30,21 @@ def option_ids(path):
 
 
 def panel_seats(fable, neon=False):
-    """The seats to launch: all of REQUIRED, or without astra when FASTLANE_SEATS leaves it out,
-    then optional neon and fable when named by flag or by FASTLANE_SEATS."""
-    names, required = [], REQUIRED
-    if "FASTLANE_SEATS" in os.environ:
-        # review.sh owns the switch's checks and prints the accepted list.
-        listed = subprocess.run(
-            [SCRIPTS / "review.sh", "--seats"], stdout=subprocess.PIPE, text=True,
-        )
-        if listed.returncode:
-            raise ValueError("FASTLANE_SEATS refused; see the message above")
-        names = listed.stdout.split()
-        required = tuple(seat for seat in REQUIRED if seat in names)
-        if required not in (REQUIRED, ("opus", "sol", "grok")):
-            raise ValueError("FASTLANE_SEATS: a decision panel seats opus, sol and grok,"
-                             f" with astra optional, plus optional neon and fable: {' '.join(names)}")
+    """The seats to launch: review.sh's default seats (opus sol grok neon), or the FASTLANE_SEATS
+    list, which must hold opus, sol and grok and may add astra; --neon and --fable add those seats."""
+    # review.sh owns the default and the switch's checks, and prints the accepted list.
+    listed = subprocess.run(
+        [SCRIPTS / "review.sh", "--seats"], stdout=subprocess.PIPE, text=True,
+    )
+    if listed.returncode:
+        raise ValueError("FASTLANE_SEATS refused; see the message above")
+    names = listed.stdout.split()
+    core = tuple(seat for seat in CORE if seat in names)
+    if core not in (CORE, ("opus", "sol", "grok")):
+        raise ValueError("FASTLANE_SEATS: a decision panel seats opus, sol and grok,"
+                         f" with astra optional, plus optional neon and fable: {' '.join(names)}")
     optional = (("neon",) if neon or "neon" in names else ()) + (("fable",) if fable or "fable" in names else ())
-    return (*required, *optional)
+    return (*core, *optional)
 
 
 def seated(out):
@@ -136,7 +136,7 @@ def tally(out, options):
 
     counts = Counter(pick for pick, _ in answers.values())
     total = len(answers)
-    unseated = [seat for seat in REQUIRED if seat not in seats]
+    unseated = [seat for seat in CORE if seat not in seats]
     verdict = "OWNER_DECISION"
     if total:
         pick, votes = counts.most_common(1)[0]
@@ -150,7 +150,7 @@ def tally(out, options):
     result = f"Not seated: {' '.join(unseated)}\n" if unseated else ""
     result += f"Counts ({total} answering): {counts_line}\nVERDICT: {verdict}\n"
     synthesis = ["# Decision panel", ""]
-    for seat in (*REQUIRED, *(("neon",) if "neon" in seats else ()), "fable"):
+    for seat in (*CORE, *(("neon",) if "neon" in seats else ()), "fable"):
         if seat in answers:
             pick, argument = answers[seat]
             synthesis.append(f"- {seat} picked {pick}. {argument}")
@@ -164,7 +164,7 @@ def tally(out, options):
 
 def wait_for_readers(out, deadline_seconds):
     end = time.monotonic() + min(deadline_seconds, 3300)
-    # Wait on each seated required seat, and neon, so a gone unit cannot end the wait for the others.
+    # Wait on each seated core seat, and neon, so a gone unit cannot end the wait for the others.
     seats = seated(out)
     for seat in (seat for seat in WAITED if seat in seats):
         directory = out / seat
@@ -222,9 +222,10 @@ def main():
     start.add_argument("brief", type=Path, help="directory containing question.md and options")
     start.add_argument("out", type=Path, help="fresh output directory")
     start.add_argument("tag", help="fresh unit name suffix")
-    start.add_argument("--fable", action="store_true", help="include optional fable")
-    start.add_argument("--neon", action="store_true", help="include optional neon (agy), waited on like grok")
-    finish = commands.add_parser("collect", help="wait for required seats and neon, then write synthesis.md")
+    start.add_argument("--fable", action="store_true", help="include fable, seated only when named")
+    start.add_argument("--neon", action="store_true",
+                       help="include neon (agy) when FASTLANE_SEATS leaves it out; waited on like grok")
+    finish = commands.add_parser("collect", help="wait for the seated core seats and neon, then write synthesis.md")
     finish.add_argument("deadline_seconds", type=int, help="wait in seconds, capped at 3300")
     finish.add_argument("out", type=Path)
     args = parser.parse_args()
