@@ -10,14 +10,13 @@
 # Grok: grok-4.7, effort high, 8G; probe is bounded at 90 seconds. On probe failure,
 # OUT_DIR/grok-missing records why; no grok reader starts and nothing waits on that seat.
 # Neon (optional, never a default seat): agy with gemini-4-neon-high, 8G, JSON output read by
-# neon.py, session settings that deny commands, file writes and MCP tools; probed and reported missing (OUT_DIR/neon-missing) like grok. agy reads only the worktree
-# and --add-dir folders (and their subfolders): it gets the brief's lane folder (a fastlane work dir
-# or a cfastlane packet, found by its `waits` file), else the brief's folder. Keep what its brief
-# names there. An empty response is a failed seat; OUT_DIR/neon/denied-actions records refusals.
-# FASTLANE_NEON_DIRS (off when unset) names extra folders neon may read, separated by ':', each one
-# more --add-dir (e.g. "/home/me/p/other-repo:/var/tmp/notes"). When set it is checked by
-# `neon.py --dirs` before anything starts, whatever the seats: absolute existing folders in plain
-# characters only, never /, the home folder or above, or a folder inside or holding a hidden ~/.* entry.
+# neon.py, session settings that deny commands, file writes and MCP tools; probed and reported missing (OUT_DIR/neon-missing) like grok. Its workspace is the
+# worktree and the brief's lane folder (a fastlane work dir or a cfastlane packet, found by its
+# `waits` file, else the brief's folder), and it reads files anywhere else too, except the no-read
+# locations its settings deny (OUT_DIR/neon/neon-settings.json, written by neon.py in the unit): every
+# hidden ~/.* entry but the installed skills (~/.claude/skills and where its entries link), and where
+# links in those entries lead outside home. An empty response is a failed seat; OUT_DIR/neon/denied-actions
+# records refusals.
 # Readers can't run commands: put the diff in a file (make-diff.sh) and name it in the brief.
 # FASTLANE_SEATS, for quota balancing, replaces that default (e.g. "opus sol grok"); off when unset.
 # It must name opus and astra or sol, each seat once, from opus, astra, sol, grok, neon and fable; an
@@ -53,12 +52,6 @@ fi
 WT=$1 BRIEF=$2 OUT=$3 TAG=$4; shift 4
 if [ $# -eq 0 ]; then SEATS=$(default_seats) || exit 2; set -- $SEATS; fi
 H=$(cd "$(dirname "$0")" && pwd)
-# The checked folders are plain absolute paths, so the unquoted $NEON_ADD splits into whole arguments.
-NEON_ADD=
-if [ "${FASTLANE_NEON_DIRS+set}" = set ]; then
-  dirs=$("$(command -v python3)" -I "$H/neon.py" --dirs) || exit 2
-  for d in $dirs; do NEON_ADD="$NEON_ADD --add-dir $d"; done
-fi
 [ -d "$WT" ] || { echo "no worktree $WT" >&2; exit 2; }
 [ -s "$BRIEF" ] || { echo "no review brief $BRIEF" >&2; exit 2; }
 case "$BRIEF" in /*) ;; *) BRIEF=$(pwd)/$BRIEF ;; esac
@@ -76,13 +69,13 @@ extra_seat() {
       --disallowed-tools "search_replace,write,search_tool,use_tool" --tools "read_file,grep,list_dir"
   else
     # Headless agy starts in Auto mode, which edits files and runs commands unasked. These session-only
-    # settings make it a reader: Default mode, and deny rules for commands, file writes and MCP tools.
-    # Never skip its permissions.
+    # settings make it a reader: Default mode, reads open outside the workspace, and deny rules for
+    # commands, file writes, MCP tools and the no-read locations, which neon.py writes inside the unit
+    # from the home agy runs with. Never skip its permissions.
     FASTLANE_MEM=8G FASTLANE_CWD=$WT "$1" "$2" "$3" --stdout "$3/answer.md" -- \
-      "$(command -v python3)" -I "$H/neon.py" "$3" -- "$TIMEOUT" "$4" "$X" -p "$5" \
+      "$(command -v python3)" -I "$H/neon.py" "$3" "$(cd "$WT" && pwd -P)" "$ND" -- "$TIMEOUT" "$4" "$X" -p "$5" \
       --model gemini-4-neon-high --output-format json --print-timeout "$(($4 - 10))s" \
-      --add-dir "$ND" $NEON_ADD \
-      --settings '{"agentMode":"","permissions":{"deny":["command(*)","write_file(*)","mcp(*)"]}}'
+      --add-dir "$ND" --settings "$3/neon-settings.json"
   fi
 }
 # neon_dir: the folder agy may read besides the worktree: the lane folder (the nearest folder at or
@@ -112,12 +105,12 @@ wait_probe() {
 for s in "$@"; do
   D=$OUT/$s U=fastlane-$TAG-$s
   if [ "$DECISION" = yes ]; then
-    P="Read the decision brief $BRIEF in full first and answer its question in the specified format. Read project files for context. Use commands only to read files. Do not edit files, change git state, or run builds or tests. Do not read credential files or the model config folders ~/.claude, ~/.codex, ~/.grok, ~/.gemini."
+    P="Read the decision brief $BRIEF in full first and answer its question in the specified format. Read project files for context. Use commands only to read files. Do not edit files, change git state, or run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
     if [ -s "$OUT/$s.lens.md" ]; then
       P="$P Also read $OUT/$s.lens.md for your lens. Keep the brief's answer format."
     fi
   else
-    P="You are a code reviewer in a fast lane. Read the review brief $BRIEF in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude, ~/.codex, ~/.grok, ~/.gemini."
+    P="You are a code reviewer in a fast lane. Read the review brief $BRIEF in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
   fi
   case $s in
     opus|fable)
