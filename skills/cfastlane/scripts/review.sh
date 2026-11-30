@@ -1,9 +1,9 @@
 #!/bin/sh
 # review.sh PKT [--out OUT_DIR] [--tag TAG] [SEAT...]
 #
-# Launch the packet's independent reviewers on PKT/review-brief.md. Seats default to:
-# opus astra sol grok (when available), or fastlane's FASTLANE_SEATS list when that is set.
-# Optional fable is never waited on.
+# Launch the packet's independent reviewers on PKT/review-brief.md. Seats default to fastlane's:
+# opus sol grok neon (grok and neon when available), or its FASTLANE_SEATS list when that is set.
+# astra and fable are seated only when named; fable is never waited on.
 # Each PKT/review/SEAT gets unit, err, exit and answer.md; units are named fastlane-NAME-SEAT.
 # Stamps PKT/review-start, which `meter.py PKT --phase review` counts from.
 # Retries/re-reviews use fresh --out and --tag values; never move an active seat's directory.
@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-# Without named seats, take fastlane's default: FASTLANE_SEATS when set, checked before anything starts.
+# Without named seats, take fastlane's default or FASTLANE_SEATS when set, checked before anything starts.
 if [ $# -eq 0 ]; then SEATS=$("$F/review.sh" --seats) || exit 2; set -- $SEATS; fi
 [ -s "$PKT/review-brief.md" ] || { echo "no $PKT/review-brief.md" >&2; exit 2; }
 [ ! -e "$OUT" ] || { echo "$OUT exists: use a fresh --out and --tag for a retry or re-review" >&2; exit 3; }

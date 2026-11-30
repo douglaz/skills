@@ -2,8 +2,8 @@
 name: fastlane
 description: >-
   Ship a change fast by iterating against a live end-to-end test instead of rloop Runs and test
-  suites. A manager writes a short task file and calls codex directly to implement it. opus, astra
-  and sol review the diff, with grok when available and fable as an optional extra seat. The manager commits, deploys and
+  suites. A manager writes a short task file and calls codex directly to implement it. opus
+  and sol review the diff, with grok and neon when available; astra and fable join only when named. The manager commits, deploys and
   runs the live test: the system exercised exactly the way a real user would. The loop repeats
   until the live test is perfect. Tests stay suspended except for checks required by the task. For spec-only work
   the lane is about writing the spec, and there is no live test. Use this whenever the owner says
@@ -24,14 +24,15 @@ directly for impl. Reviewers are opus, astra and sol. We suspend test fix and ex
 live test is perfect". The same day: "For other projects 'live test' may mean different things, but
 the idea is to execute a full end to end test that exercises the system the same way a real user
 would. As general rule keep fable optional by default". And: "For spec only work the focus is
-writing it".
+writing it". On 2026-11-30: "we should stop calling fable and astra for review". The default
+seats are now opus and sol, plus grok and neon when available; astra and fable join only when named.
 
 ## What changes
 
 | | Normal lane | Fast lane |
 |---|---|---|
 | Implementation | rloop Run: instruction, panel, Implementer, Rounds | Manager writes a task file; codex implements it directly |
-| Review | Five rloop Reviewer seats every Round | opus, astra, sol read the diff; grok when available; fable optional |
+| Review | Five rloop Reviewer seats every Round | opus and sol read the diff; grok and neon when available; astra and fable only when named |
 | Tests | Suite, per-round checks, qualification | Only task-required checks run before the live test is perfect |
 | Gate | Round acceptance plus CI | The live test, run on the deployed candidate |
 | Builds | Everything | Only what gets deployed: codex compiles that |
@@ -147,14 +148,15 @@ returns at once. `launch-unit.sh` also guards the host and the lane:
      prints the diff's sha.
    - Write `iN/review-brief.md` from [references/prompts.md](references/prompts.md). Keep its P0–P3 lines exactly
      as the template has them, the owner's text: never add, drop or reword a clause for one change.
-   - Run `scripts/review.sh <worktree> iN/review-brief.md iN/review <tag>` for opus, astra, sol and grok when
-     available. To add fable, name all five:
-     `scripts/review.sh <worktree> iN/review-brief.md iN/review <tag> opus astra sol grok fable`.
-   - For quota balancing, `FASTLANE_SEATS="opus sol grok"` sets the default seats of `review.sh` and decision panels (off by default; opus and astra or sol required; a panel may leave out only astra), and the waits and the failed-seat rule then cover only the seated ones.
-   - Grok is available only if its bounded one-word `grok -p` probe answers. Otherwise `iN/review/grok-missing`
-     records the missing seat: name it in the report, never wait on it and never block on it.
-   - Wait on the required seats: `scripts/wait.sh <deadline_seconds> iN/review/opus iN/review/astra iN/review/sol`, adding
-     `iN/review/grok` only when its reader launched (`iN/review/grok/unit` exists). Follow Waits below. Read
+   - Run `scripts/review.sh <worktree> iN/review-brief.md iN/review <tag>` for opus and sol, plus grok and neon
+     when available. astra and fable are seated only when named; to add both, name every seat:
+     `scripts/review.sh <worktree> iN/review-brief.md iN/review <tag> opus astra sol grok neon fable`.
+   - For quota balancing, `FASTLANE_SEATS="opus sol grok"` sets the default seats of `review.sh` and decision panels (off by default; opus and astra or sol required; a panel may leave out only astra), and the waits and the failed-seat rule then cover only the seated ones. `FASTLANE_SEATS="opus astra sol grok neon"` names astra in.
+   - Grok and neon are each available only if its bounded one-word probe answers. Otherwise `iN/review/grok-missing`
+     or `iN/review/neon-missing` records the missing seat: name it in the report, never wait on it and never block on it.
+   - Wait on the required seats: `scripts/wait.sh <deadline_seconds> iN/review/opus iN/review/sol`, adding
+     `iN/review/grok` and `iN/review/neon` each only when its reader launched (`iN/review/grok/unit` or
+     `iN/review/neon/unit` exists), and `iN/review/astra` when you named astra. Follow Waits below. Read
      fable's answer if it has arrived by then, and never wait for it.
    - On a re-review after a fix, the brief covers the delta and the earlier findings, not the whole change again.
 4. **Judge.** Read every finding against the code before believing it. Votes never outweigh a verified defect, and a
@@ -180,7 +182,8 @@ returns at once. `launch-unit.sh` also guards the host and the lane:
    - **A listed or filed follow-up** enters a task mid-lane only after a re-rating to P0/P1 recorded in
      `judgement.md` with its clause and evidence, or when the owner names it.
    - **A seat that failed or hit a limit:** relaunch it once in a fresh directory and tag. If it fails again, go on
-     only while at least two of opus, astra and sol answered, and name the missing seat in the report. With fewer
+     only while at least two of the seated opus, astra and sol answered (with the default seats, both opus and
+     sol), and name the missing seat in the report. With fewer
      than two, stop and report.
 
    Write `iN/judgement.md` every round, one line per finding: every seat's tag, your rating, the file:line
@@ -226,7 +229,7 @@ the owner a proposal.
 - There is no deploy and no live test.
 - Running and fixing model checks, proofs, linters and other gates is suspended like tests until the writing is
   done, except for checks the task requires. Writing a formal model or proof that the scope asks for is part of the writing.
-- The loop is task → codex writes → opus, astra, sol and available grok read the text → judge → commit.
+- The loop is task → codex writes → opus, sol and available grok and neon read the text → judge → commit.
 - Readers look for contradictions, unmet scope, ambiguity an implementer would trip on, and claims the text doesn't
   support.
 - Done means the owner's scope is fully written and no reader raises a verified P0/P1. Then the suspended checks come
@@ -270,11 +273,11 @@ P0/P1 keeps its own priority with `review-preexisting` for older defects or `rev
 |---|---|---|
 | Implementer | codex `gpt-6.2-sol` | `codex exec --dangerously-bypass-approvals-and-sandbox`, auto-compact at 250k |
 | opus | `claude-opus-5-5` | `claude -p` limited to Read, Grep and Glob, no MCP servers; 5-minute prompt cache; keeps its transcript (no `--no-session-persistence`), so `token-ledger` can count it |
-| astra | codex `gpt-6.2-astra` | `codex exec --sandbox read-only` |
+| astra (only when named) | codex `gpt-6.2-astra` | `codex exec --sandbox read-only` |
 | sol | codex `gpt-6.2-sol` | `codex exec --sandbox read-only` |
 | grok (when available) | `grok-4.7` | `grok -p`, 8G, no swap, stdin from `/dev/null`; one-word probe first |
-| fable (optional) | `claude-fable-5-2` | like opus; never waited on; a limit line is a missing seat |
-| neon (optional, off by default) | `gemini-4-neon-high` | `agy -p --output-format json` through `scripts/neon.py`, 8G, made a reader per run with `--settings` (Default agent mode; commands, file writes and MCP denied: headless agy otherwise starts in Auto mode, which edits and runs commands), never skipping its permissions, reading what the other seats read with no setting needed, except that its settings also enforce the no-read list: agy denies reading every hidden `~/.*` entry but the installed skills (`~/.claude/skills` and where its entries link), the worktree and the brief's lane folder, and where links in those entries lead outside home (rules `neon.py` writes in the seat's unit to `neon-settings.json`); seated only when named (`review.sh` seats, `FASTLANE_SEATS`, or the panel's `--neon`); probed, reported missing and waited on like grok, never counted toward the two of opus, astra and sol; an empty response is a failed seat, and `neon/denied-actions` records what agy refused |
+| fable (only when named) | `claude-fable-5-2` | like opus; never waited on; a limit line is a missing seat |
+| neon (when available) | `gemini-4-neon-high` | `agy -p --output-format json` through `scripts/neon.py`, 8G, made a reader per run with `--settings` (Default agent mode; commands, file writes and MCP denied: headless agy otherwise starts in Auto mode, which edits and runs commands), never skipping its permissions, reading what the other seats read with no setting needed, except that its settings also enforce the no-read list: agy denies reading every hidden `~/.*` entry but the installed skills (`~/.claude/skills` and where its entries link), the worktree and the brief's lane folder, and where links in those entries lead outside home (rules `neon.py` writes in the seat's unit to `neon-settings.json`); a default seat, left out by a `FASTLANE_SEATS` list or `review.sh` seats that omit it (the panel's `--neon` adds it back); probed, reported missing and waited on like grok, never counted toward the two of opus, astra and sol; an empty response is a failed seat, and `neon/denied-actions` records what agy refused |
 
 - Override a model with the `FASTLANE_*_MODEL` variables the scripts list.
 - Every seat runs at effort high, never xhigh, grok included.
@@ -323,12 +326,14 @@ in `BRIEF_DIR/SEAT.lens.md`, for example `opus.lens.md`. Launch snapshots these 
 directory. Use a fresh output directory and tag for each run.
 
 ```sh
-scripts/decision-panel.py launch /path/to/worktree /tmp/deploy-question /tmp/deploy-panel deploy-1 --fable
+scripts/decision-panel.py launch /path/to/worktree /tmp/deploy-question /tmp/deploy-panel deploy-1
 scripts/decision-panel.py collect 1200 /tmp/deploy-panel
 ```
 
-Launch starts opus, astra and sol, probes grok and starts it when the probe answers. `--fable` adds
-the optional fable seat. Run `collect` after `launch` succeeds. Collect waits on the launched
+Launch starts opus and sol, probes grok and neon and starts each when its probe answers; the seats
+come from `review.sh --seats`, so `FASTLANE_SEATS` applies. astra is seated only when
+`FASTLANE_SEATS` names it, for example `FASTLANE_SEATS="opus astra sol grok neon"`. `--fable` adds
+the fable seat, seated only when named. Run `collect` after `launch` succeeds. Collect waits on the launched
 required seats only. Its deadline is in seconds, capped at 3300. Exit 124 means the wait expired.
 Run `collect` again on the same directory to resume. If systemd could not confirm a required seat
 stopped, collection returns 2. Retry when systemd is reachable. Exit 0 means the tally is ready,
@@ -337,7 +342,7 @@ including when the decision goes to the owner. Later collections return the publ
 Each ballot gives a pick, a full ranking, the options the reader can live with, and its strongest
 argument. The tally counts picks from valid, completed ballots, including fable if ready when collected.
 A limit line, a failed unit or a missing answer contributes no vote. A unanimous nonempty panel is
-accepted; without astra, only when opus is in it and at least two answered. A split of 2 of 3, 3 of 4 or 4 of 5 is accepted only when opus picked the majority option.
+accepted; without astra (the default seats), only when opus is in it and at least two answered. A split of 2 of 3, 3 of 4 or 4 of 5 is accepted only when opus picked the majority option.
 Other splits and an empty panel go to the owner. Collect prints the counts and verdict and writes
 `OUT_DIR/synthesis.md` with each pick and argument. When recording an accepted pick, name any narrowing
 or widening of an earlier owner pick.

@@ -3,8 +3,8 @@ name: cfastlane
 description: >-
   Run fastlane for one bounded change with one combined sol session that plans, codes, builds and
   writes the handoff, resumed for repairs. All fastlane rules apply except the five listed role,
-  commit, review ownership, token and scope differences. The session calls opus, astra and sol before the script
-  commits, with grok when available and fable optional; then the live test decides. Task-required
+  commit, review ownership, token and scope differences. The session calls opus and sol before the script
+  commits, with grok and neon when available and astra and fable only when named; then the live test decides. Task-required
   checks run in full. Other tests stay suspended until the live test passes. Use for "cfastlane", "combined fast lane", "single manager/implementer",
   "one sol session for both", "no separate manager" or "manager-less fast lane", and when manager
   turns cost more than the bounded work they coordinate. Use fastlane for several managers or an
@@ -31,10 +31,11 @@ The assistant starts and resumes the session, reads its report and final review 
 calls, and performs the commit, deploy, live-test and close-out steps. It neither launches reviewers
 nor judges findings. It writes one page of scope; the session plans its own work. The session never
 commits, pushes, deploys or writes the tracker; it launches other models only through the reviewer
-launcher. Reviewers are the same panel as fastlane: **opus,
-astra and sol by default, plus grok when its one-word probe answers**. Fable is optional and never
-waited on. Use fastlane's failed-seat rule (relaunch once; at least two of opus, astra, sol must
-answer), and name missing seats, including unavailable grok, in the report.
+launcher. Reviewers are the same panel as fastlane: **opus
+and sol by default, plus grok and neon when their one-word probes answer**. astra and fable are
+seated only when named, and fable is never waited on. Use fastlane's failed-seat rule (relaunch once;
+at least two of the seated opus, astra and sol must answer: by default both opus and sol), and name
+missing seats, including unavailable grok or neon, in the report.
 
 ## Stopping early
 
@@ -138,17 +139,17 @@ live-run output directories each round; keep earlier findings and judgments for 
    is the commit in `PKT/base`. Fill `PKT/review-brief.md` from the fixed template in our
    references; never reword reviewer instructions or P0–P3 lines. `scripts/review.sh PKT` checks
    the fixed instructions and Report section against fastlane's source before launching.
-   The session runs it; the shared launcher launches opus, astra, sol and probes grok.
+   The session runs it; the shared launcher launches opus and sol and probes grok and neon.
    Let `<review-output>` mean this launch's output: `PKT/review` on the packet's first round.
    Use fresh `--out` and `--tag` for every later launch, including a new stage's first round.
-   Wait with `F/wait.sh <deadline_seconds>
-   <review-output>/opus <review-output>/astra <review-output>/sol`, adding
-   `<review-output>/grok` only if that reader launched (`<review-output>/grok/unit` exists).
-   Read `<review-output>/grok-missing` if present. Never use an earlier round's exits.
-   To add fable, name all five seats:
-   `scripts/review.sh PKT opus astra sol grok fable`; never include fable in the wait.
-   For quota balancing, `FASTLANE_SEATS="opus sol grok"` on `session.sh` (off by default; opus and astra or sol required) names those seats in the session's prompt, and its waits and the failed-seat rule then cover only the seated ones.
-   Fastlane's optional neon seat (`agy`, off by default) joins only when named, for example `FASTLANE_SEATS="opus sol grok neon"`; it is probed, waited on and reported missing like grok, and never counts toward the failed-seat rule's two. It reads what the other seats read, with no setting, and agy itself refuses the hidden `~/.*` no-read locations (fastlane's neon row).
+   Wait with `F/wait.sh <deadline_seconds> <review-output>/opus <review-output>/sol`, adding
+   `<review-output>/grok` and `<review-output>/neon` each only if that reader launched
+   (`<review-output>/grok/unit` or `<review-output>/neon/unit` exists).
+   Read `<review-output>/grok-missing` and `<review-output>/neon-missing` if present. Never use an earlier round's exits.
+   astra and fable are seated only when named; to add both, name every seat:
+   `scripts/review.sh PKT opus astra sol grok neon fable`; wait on astra too, never on fable.
+   `session.sh` names the packet's seats in the session's prompt: fastlane's default, or `FASTLANE_SEATS` when set (off by default; opus and astra or sol required), for example `FASTLANE_SEATS="opus sol grok"` for quota balancing or `FASTLANE_SEATS="opus astra sol grok neon"` to add astra. Its waits and the failed-seat rule then cover only the seated ones.
+   Fastlane's neon seat (`agy`) is probed, waited on and reported missing like grok, and never counts toward the failed-seat rule's two. It reads what the other seats read, with no setting, and agy itself refuses the hidden `~/.*` no-read locations (fastlane's neon row).
    For a failed seat's one retry, run `scripts/review.sh PKT --out PKT/review-retry-N
    --tag <fresh-tag> <seat>` and wait on that output directory's seat. Keep active seats in
    place; do not move their directories or wait for optional fable to end.

@@ -2,14 +2,14 @@
 # review.sh WORKTREE BRIEF_FILE OUT_DIR TAG [SEAT...]
 #
 # Launch one read-only reader per seat, each as its own capped unit named fastlane-TAG-SEAT.
-# Seats default to: opus astra sol grok (grok only when its one-word probe answers).
-# To add optional fable name all five: opus astra sol grok fable (never wait on fable).
+# Seats default to: opus sol grok neon (grok and neon each only when its one-word probe answers).
+# astra and fable are seated only when named, e.g. opus astra sol grok neon fable (never wait on fable).
 # Each OUT_DIR/SEAT gets unit, err, exit and answer.md.
 # Models: FASTLANE_OPUS_MODEL (claude-opus-5-5), FASTLANE_FABLE_MODEL (claude-fable-5-2),
 #         FASTLANE_ASTRA_MODEL (gpt-6.2-astra), FASTLANE_SOL_MODEL (gpt-6.2-sol). Effort high.
 # Grok: grok-4.7, effort high, 8G; probe is bounded at 90 seconds. On probe failure,
 # OUT_DIR/grok-missing records why; no grok reader starts and nothing waits on that seat.
-# Neon (optional, never a default seat): agy with gemini-4-neon-high, 8G, JSON output read by
+# Neon (a default seat, like grok an extra one): agy with gemini-4-neon-high, 8G, JSON output read by
 # neon.py, session settings that deny commands, file writes and MCP tools; probed and reported missing (OUT_DIR/neon-missing) like grok. Its workspace is the
 # worktree and the brief's lane folder (a fastlane work dir or a cfastlane packet, found by its
 # `waits` file, else the brief's folder), and it reads files anywhere else too, except the no-read
@@ -18,13 +18,14 @@
 # links in those entries lead outside home. An empty response is a failed seat; OUT_DIR/neon/denied-actions
 # records refusals.
 # Readers can't run commands: put the diff in a file (make-diff.sh) and name it in the brief.
-# FASTLANE_SEATS, for quota balancing, replaces that default (e.g. "opus sol grok"); off when unset.
+# FASTLANE_SEATS, for quota balancing, replaces that default (e.g. "opus sol grok", or
+# "opus astra sol grok neon" to add astra); off when unset.
 # It must name opus and astra or sol, each seat once, from opus, astra, sol, grok, neon and fable; an
 # empty or other list is refused before anything starts. Seats named on the command line win.
 # `review.sh --seats` prints the default seats after those checks.
 set -eu
 default_seats() {
-  [ "${FASTLANE_SEATS+set}" = set ] || { echo opus astra sol grok; return 0; }
+  [ "${FASTLANE_SEATS+set}" = set ] || { echo opus sol grok neon; return 0; }
   list=
   set -f
   for s in $FASTLANE_SEATS; do

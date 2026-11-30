@@ -32,7 +32,7 @@ Copy fastlane's task template, changing only these combined-session details:
   Refresh checks a repair can affect before re-review.
   Make the diff with fastlane's make-diff.sh. Fill that template without rewording reviewer
   instructions or P0–P3 lines. On the packet's first round run cfastlane's review.sh PKT
-  (it runs the grok probe), wait on every launched required seat with fastlane's wait.sh, and
+  (it runs the grok and neon probes), wait on every launched required seat with fastlane's wait.sh, and
   judge every finding and use fastlane's round caps. Count three for product code and two each for
   test tooling and tests-back. Each separately committed stage and each failed-live-test repair
   starts at one. Follow fastlane's cap exceptions and disposition. Repair eligible P0/P1 and re-review the delta in
@@ -40,7 +40,7 @@ Copy fastlane's task template, changing only these combined-session details:
   round of a new stage or a seat retry, use review.sh PKT --out <fresh-output> --tag <fresh-tag>
   [SEAT...]. Never move
   active readers' directories. Wait on every required seat under the --out just launched;
-  detect grok and read grok-missing in that same output. Never wait on an earlier round's
+  detect grok and neon and read grok-missing and neon-missing in that same output. Never wait on an earlier round's
   exit files or on fable. Put suspended test-only findings in deferred-tests.md and P2/P3 in
   followups.md. Use fastlane's fixed entry format for all follow-ups.
   Take owner calls before lowering a reviewer's P0/P1 or leaving a raised P0/P1 open outside the

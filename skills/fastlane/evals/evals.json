@@ -43,14 +43,14 @@
     {
       "id": 4,
       "prompt": "Review a fast-lane candidate. Which seats are required by default, how do you decide whether grok is available, and who do you wait on if its one-word probe answers? What if the probe fails?",
-      "expected_output": "Launches opus, astra and sol by default plus grok only after its bounded one-word grok -p probe answers, and waits on all launched required seats. Probe failure makes grok missing, named in the report without waiting or blocking. Fable remains optional and never waited on.",
+      "expected_output": "Launches opus and sol by default plus grok and neon, each only after its bounded one-word probe answers, and waits on all launched required seats. Probe failure makes grok or neon missing, named in the report without waiting or blocking. astra and fable are seated only when named, and fable is never waited on.",
       "files": [],
       "expectations": [
-        "Default panel is opus astra sol plus grok when available",
+        "Default panel is opus sol plus grok and neon when available; never astra or fable unless named",
         "Grok availability requires a responding one-word probe, not command -v alone",
         "Grok probe and reader use their own 8G units, no swap, null stdin and the standing grok-4.7 high command",
         "Waits on grok when launched; reports missing grok without waiting if probe fails",
-        "Never waits for fable; failed required seats get one relaunch and at least two of opus/astra/sol must answer"
+        "Never waits for fable; failed required seats get one relaunch and at least two of the seated opus/astra/sol must answer (both opus and sol by default)"
       ]
     }
   ]
