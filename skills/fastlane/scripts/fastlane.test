@@ -247,6 +247,44 @@ for seats in '' ' ' 'sol grok' 'astra sol grok fable' 'opus grok' 'opus fable' '
 done
 
 # --- the optional neon seat (agy is a stub; the systemd-run stub never runs it) -------------------
+# A fake home from here on: model configs and credential files in hidden entries, installed skills in
+# ~/.claude/skills, one linked into another hidden entry, one hidden entry linking outside home, and
+# links inside hidden entries to a key outside home, to a visible home file and to another hidden entry.
+NH=$WORK/nhome
+mkdir -p "$NH/.claude/skills/own" "$NH/.codex" "$NH/.ssh/lane" "$NH/.local/bin" "$NH/.local/share/kit/.git" \
+  "$NH/.local/share/kit/skills/linked" "$NH/.local/share/kit/skills/unlinked" "$NH/.local/share/other" "$WORK/vault-target" "$WORK/keys"
+echo x > "$NH/.claude/config"; echo x > "$NH/.netrc"; echo x > "$NH/.ssh/key"; echo x > "$NH/visible"
+echo x > "$WORK/keys/creds"; echo x > "$WORK/keys/key2"; echo x > "$WORK/keys/key3"
+# A stow-style linked entry: ~/.dots leads to a visible folder holding a key linked outside home.
+mkdir -p "$NH/dotfiles/ssh"; ln -s "$NH/dotfiles/ssh" "$NH/.dots"; ln -s "$WORK/keys/key3" "$NH/dotfiles/ssh/key3"
+ln -s "$NH/.local/share/kit/skills/linked" "$NH/.claude/skills/linked"
+ln -s "$WORK/vault-target" "$NH/.vault"
+ln -s "$WORK/keys/creds" "$NH/.claude/creds-link"; ln -s "$WORK/keys/key2" "$NH/.ssh/key2"
+ln -s "$NH/visible" "$NH/.local/bin/tool"; ln -s "$NH/.ssh" "$NH/.codex/ssh"; ln -s / "$NH/.local/share/other/root"
+export HOME=$NH
+NHR=$(cd -P "$NH" && pwd) WR=$(cd -P "$WORK" && pwd)
+# neon_settings SSH_RULE: the settings neon.py writes for that home, with SSH_RULE the ~/.ssh rule(s).
+neon_settings() {
+  printf '{"agentMode": "", "allowNonWorkspaceAccess": true, "permissions": {"deny": ["command(*)", "write_file(*)", "mcp(*)", "read_file(%s)", "read_file(%s)", "read_file(%s)", "read_file(%s)", "read_file(%s)", "read_file(%s)", "read_file(%s)", "read_file(%s)", %s, "read_file(%s)", "read_file(%s)", "read_file(%s)", "read_file(%s)"]}}\n' \
+    "$NHR/.claude/config" "$NHR/.codex" "$NHR/dotfiles/ssh" "$NHR/.local/bin" "$NHR/.local/share/kit/.git" "$NHR/.local/share/kit/skills/unlinked" \
+    "$NHR/.local/share/other" "$NHR/.netrc" "$1" "$WR/vault-target" "$WR/keys/creds" "$WR/keys/key3" "$WR/keys/key2"
+}
+ns() { # OPEN_FOLDER...: neon.py writes the settings into a fresh seat dir; its command only leaves a mark
+  rm -rf "$WORK/ns"; mkdir -p "$WORK/ns"
+  "$HERE/neon.py" "$WORK/ns" "$@" -- touch "$WORK/ns/ran" > /dev/null 2> "$WORK/ns.err"
+}
+ns; rc=$?
+check "neon's settings open reads and deny every hidden home entry and where its links lead outside home, around the installed skills" \
+  '[ -e "$WORK/ns/ran" ] && [ "$(cat "$WORK/ns/neon-settings.json")" = "$(neon_settings "\"read_file($NHR/.ssh)\"")" ]' "rc $rc: $(cat "$WORK/ns/neon-settings.json" "$WORK/ns.err")"
+ns "$NH/.ssh/lane" "$WORK" "$NH"; rc=$?
+check "an open folder inside a hidden entry (a worktree or lane there) stays readable, one above home opens nothing" \
+  '[ -e "$WORK/ns/ran" ] && [ "$(cat "$WORK/ns/neon-settings.json")" = "$(neon_settings "\"read_file($NHR/.ssh/key)\"")" ]' "rc $rc: $(cat "$WORK/ns/neon-settings.json" "$WORK/ns.err")"
+mkdir -p "$WORK/shut"; chmod 311 "$WORK/shut"
+HOME=$WORK/shut ns; rc=$?
+check "a home that cannot be listed fails the seat (exit 1) and never starts agy without its no-read rules" \
+  '[ "$rc" = 1 ] && [ ! -e "$WORK/ns/ran" ] && [ ! -e "$WORK/ns/neon-settings.json" ] && grep -q "^neon: cannot list the no-read locations, so agy is not started" "$WORK/ns.err"' "rc $rc: $(cat "$WORK/ns.err")"
+chmod 755 "$WORK/shut"
+LR=$(cd -P "$WORK" && pwd)/fix/lane
 new_fix
 echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
 "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
@@ -263,28 +301,32 @@ echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
 env FASTLANE_SEATS="opus sol neon" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
 NEON_PROBE=$(grep -- "--unit=fastlane-panel-neon-probe " "$FIX/runs") NEON_RUN=$(grep -- "--unit=fastlane-panel-neon " "$FIX/runs")
 # Headless agy defaults to Auto mode, which writes and runs commands: these settings make it a reader.
-NEON_SETTINGS='{"agentMode":"","permissions":{"deny":["command(*)","write_file(*)","mcp(*)"]}}'
 check "a named neon seat is probed, then launched beside opus and sol, and waited on" \
   '[ "$rc" = 0 ] && [ "$(wc -l < "$FIX/runs")" = 4 ] && [ -f "$FIX/lane/review/neon/unit" ] && [ ! -e "$FIX/lane/review/neon-missing" ] &&
    grep -qx NEON_OK "$FIX/lane/review/neon-probe/answer.md" && [ "$(wc -l < "$FIX/lane/waits")" = 3 ] && grep -q "| fastlane-panel-neon |" "$FIX/lane/waits"' "rc $rc: $(cat "$FIX/review.out")"
 check "the neon probe runs agy headless with JSON output, the high model id and a 90 s bound" \
   '[[ "$NEON_PROBE" == *"MemoryMax=8G -p MemorySwapMax=0 -p OOMPolicy=continue -p StandardInput=null -p StandardOutput=file:$FIX/lane/review/neon-probe/answer.md "* &&
-     "$NEON_PROBE" == *" -I $HERE/neon.py $FIX/lane/review/neon-probe -- "*"timeout 90 $WORK/bin/agy -p Reply with exactly one word: NEON_OK --model gemini-4-neon-high --output-format json --print-timeout 80s --add-dir $FIX/lane --settings $NEON_SETTINGS" ]]' "$NEON_PROBE"
+     "$NEON_PROBE" == *" -I $HERE/neon.py $FIX/lane/review/neon-probe $LR $LR -- "*"timeout 90 $WORK/bin/agy -p Reply with exactly one word: NEON_OK --model gemini-4-neon-high --output-format json --print-timeout 80s --add-dir $FIX/lane --settings $FIX/lane/review/neon-probe/neon-settings.json" ]]' "$NEON_PROBE"
 check "the neon reader gets the review prompt, the lane folder (a whole work dir or packet) and the 5400 s seat bound" \
   '[[ "$NEON_RUN" == *"StandardOutput=file:$FIX/lane/review/neon/answer.md "* &&
-     "$NEON_RUN" == *" -I $HERE/neon.py $FIX/lane/review/neon -- "*"timeout 5400 $WORK/bin/agy -p You are a code reviewer in a fast lane. Read the review brief $FIX/lane/brief.md"*"~/.gemini. --model gemini-4-neon-high --output-format json --print-timeout 5390s --add-dir $FIX/lane --settings $NEON_SETTINGS" ]]' "$NEON_RUN"
-check "both neon calls end with the reader settings: Default mode, commands, file writes and MCP denied" \
-  '[[ "$NEON_PROBE" == *" --settings $NEON_SETTINGS" && "$NEON_RUN" == *" --settings $NEON_SETTINGS" ]]' "$NEON_RUN"
+     "$NEON_RUN" == *" -I $HERE/neon.py $FIX/lane/review/neon $LR $LR -- "*"timeout 5400 $WORK/bin/agy -p You are a code reviewer in a fast lane. Read the review brief $FIX/lane/brief.md"*"~/.gemini. --model gemini-4-neon-high --output-format json --print-timeout 5390s --add-dir $FIX/lane --settings $FIX/lane/review/neon/neon-settings.json" ]]' "$NEON_RUN"
+check "both neon calls end with the reader settings neon.py writes in their own unit, given the worktree and lane as open folders" \
+  '[[ "$NEON_PROBE" == *" $LR $LR -- "*" --settings $FIX/lane/review/neon-probe/neon-settings.json" &&
+     "$NEON_RUN" == *" $LR $LR -- "*" --settings $FIX/lane/review/neon/neon-settings.json" ]]' "$NEON_RUN"
 check "neon never skips permissions, plans, or sets a separate effort" \
   '[[ "$NEON_PROBE$NEON_RUN" != *"--dangerously-skip-permissions"* && "$NEON_PROBE$NEON_RUN" != *" --mode "* && "$NEON_PROBE$NEON_RUN" != *"--effort"* ]]' "$NEON_RUN"
 check "every reader prompt names ~/.gemini in the no-read list" \
   '[ "$(grep -c -- "~/.grok, ~/.gemini." "$FIX/runs")" = 3 ]' "$(cat "$FIX/runs")"
+check "every reader prompt lets the installed skills be read, the rest of ~/.claude not" \
+  '[ "$(grep -c -- "model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini." "$FIX/runs")" = 3 ]' "$(cat "$FIX/runs")"
+check "the fixed review template carries the same exception" \
+  'grep -qx -- "\`~/.claude\` (except the installed skills in \`~/.claude/skills\`), \`~/.codex\`, \`~/.grok\`, \`~/.gemini\`." "$HERE/../references/prompts.md"' "$(grep -n -- "~/.gemini" "$HERE/../references/prompts.md")"
 new_fix
 echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
 "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" pair opus neon > "$FIX/review.out" 2>&1; rc=$?
 check "neon named on the command line seats it (the proof's opus neon review)" \
   '[ "$rc" = 0 ] && [ "$(wc -l < "$FIX/runs")" = 3 ] && [ -f "$FIX/lane/review/opus/unit" ] && [ -f "$FIX/lane/review/neon/unit" ]' "rc $rc: $(cat "$FIX/review.out")"
-# agy reads only the worktree and --add-dir folders: neon gets the brief's lane folder, else its folder.
+# agy's workspace is the worktree and --add-dir folders: neon gets the brief's lane folder, else its folder.
 for where in i3 i3/deep elsewhere; do
   new_fix
   echo good > "$FIX/probe-mode"; mkdir -p "$FIX/lane/$where" "$FIX/elsewhere"
@@ -293,7 +335,7 @@ for where in i3 i3/deep elsewhere; do
   echo brief > "$brief"
   "$HERE/review.sh" "$FIX/lane" "$brief" "$FIX/lane/review" reach neon > "$FIX/review.out" 2>&1; rc=$?
   check "a brief in $where gives neon --add-dir $want, never a folder above it" \
-    '[ "$rc" = 0 ] && [ "$(grep -c -- "--add-dir $want --settings {" "$FIX/runs")" = 2 ]' "rc $rc: $(cat "$FIX/runs")"
+    '[ "$rc" = 0 ] && [ "$(grep -c -- "--add-dir $want --settings $FIX/lane/review/neon" "$FIX/runs")" = 2 ]' "rc $rc: $(cat "$FIX/runs")"
 done
 # A relative brief through a symlinked working directory: the file check resolves `..` physically.
 new_fix
@@ -301,7 +343,7 @@ echo good > "$FIX/probe-mode"; mkdir -p "$FIX/lane/sub" "$FIX/lane/i4"; echo bri
 rm -f "$WORK/cur"; ln -s "$FIX/lane/sub" "$WORK/cur"
 (cd "$WORK/cur" && timeout 60 "$HERE/review.sh" "$FIX/lane" ../i4/review-brief.md "$FIX/lane/review" sym neon) > "$FIX/review.out" 2>&1; rc=$?
 check "a brief reached through a symlink and .. still finds its lane, without hanging" \
-  '[ "$rc" = 0 ] && [ "$(grep -c -- "--add-dir $FIX/lane --settings {" "$FIX/runs")" = 2 ]' "rc $rc: $(cat "$FIX/review.out")"
+  '[ "$rc" = 0 ] && [ "$(grep -c -- "--add-dir $FIX/lane --settings $FIX/lane/review/neon" "$FIX/runs")" = 2 ]' "rc $rc: $(cat "$FIX/review.out")"
 # The stubs without agy, then PATH without any folder that has one (agy may be installed here).
 mkdir -p "$WORK/noagy"
 for f in "$WORK/bin"/*; do [ "${f##*/}" = agy ] || ln -s "$f" "$WORK/noagy/"; done
@@ -320,63 +362,6 @@ for mode in failed empty; do
     '[ "$rc" = 0 ] && grep -q "neon missing: one-word probe did not answer" "$FIX/lane/review/neon-missing" && [ ! -d "$FIX/lane/review/neon" ] && [ "$(wc -l < "$FIX/lane/waits")" = 2 ]' "rc $rc: $(cat "$FIX/review.out")"
 done
 
-# --- FASTLANE_NEON_DIRS: extra folders neon may read, named by the caller ------------------------
-# A fake home with model config and credential entries, one of them a link to a folder outside it.
-NH=$WORK/nhome NX=$(cd -P "$WORK" && pwd)/nx
-mkdir -p "$NH/.gemini" "$NH/.grok/sub" "$NH/.ssh" "$NH/p/repo" "$NX/sib" "$NX/notes" "$NX/out/claude-real/x" "$NX/sp ace"
-ln -s "$NX/out/claude-real" "$NH/.claude"; ln -s "$NX/sib" "$NX/sib-link"; ln -s "$NH/.gemini" "$NX/gem-link"
-ln -s "$NX/sp ace" "$NX/space-link"
-: > "$NX/sib/file"
-nd() { env HOME="$NH" FASTLANE_NEON_DIRS="$1" "$HERE/neon.py" --dirs 2> "$WORK/nd.err"; }
-out=$(env -u FASTLANE_NEON_DIRS HOME="$NH" "$HERE/neon.py" --dirs 2>&1); rc=$?
-check "unset FASTLANE_NEON_DIRS names no folder" '[ "$rc" = 0 ] && [ -z "$out" ]' "rc $rc: $out"
-out=$(nd "$NX/sib:$NX/sib-link:$NH/p/repo/"); rc=$?
-check "FASTLANE_NEON_DIRS prints each folder resolved, a sibling checkout under home included" \
-  '[ "$rc" = 0 ] && [ "$out" = "$(printf "%s\n" "$NX/sib" "$NX/sib" "$(cd -P "$NH/p/repo" && pwd)")" ]' "rc $rc: $out $(cat "$WORK/nd.err")"
-while IFS='|' read -r entry why; do
-  out=$(nd "$entry"); rc=$?
-  check "FASTLANE_NEON_DIRS='$entry' is refused: $why" \
-    '[ "$rc" = 2 ] && [ -z "$out" ] && grep -q "^FASTLANE_NEON_DIRS: .*$why" "$WORK/nd.err"' "rc $rc: $out $(cat "$WORK/nd.err")"
-done <<EOF
-|an empty entry
-$NX/sib:|an empty entry
-rel/dir|not an absolute path
-$NX/missing|not an existing folder
-$NX/sib/file|not an existing folder
-$NX/sp ace|plain paths only
-$NX/space-link|resolves to $NX/sp ace, not a plain path
-/|holds the home folder
-$NH|holds the home folder
-$WORK|holds the home folder
-$NH/.gemini|a no-read location
-$NH/.grok/sub|a no-read location
-$NH/.ssh|a no-read location
-$NX/gem-link|a no-read location
-$NX/out/claude-real/x|a no-read location
-$NX/out|a no-read location
-$NX/notes:$NH/p/../.ssh|a no-read location
-EOF
-# A home that can be entered but not listed hides where its entries lead: refuse rather than guess.
-mkdir -p "$WORK/shut/.gemini/sub"; chmod 311 "$WORK/shut"
-out=$(env HOME="$WORK/shut" FASTLANE_NEON_DIRS="$NX/notes" "$HERE/neon.py" --dirs 2> "$WORK/nd.err"); rc=$?
-out2=$(env HOME="$WORK/shut" FASTLANE_NEON_DIRS="$WORK/shut/.gemini/sub" "$HERE/neon.py" --dirs 2>> "$WORK/nd.err"); rc2=$?
-chmod 755 "$WORK/shut"
-check "a home folder that cannot be listed refuses FASTLANE_NEON_DIRS, ~/.gemini/sub included" \
-  '[ "$rc" = 2 ] && [ "$rc2" = 2 ] && [ -z "$out$out2" ] && [ "$(grep -c "^FASTLANE_NEON_DIRS: cannot list $WORK/shut to check the no-read locations" "$WORK/nd.err")" = 2 ]' "rc $rc $rc2: $(cat "$WORK/nd.err")"
-new_fix
-echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
-env HOME="$NH" FASTLANE_NEON_DIRS="$NX/sib-link:$NX/notes" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" dirs opus sol neon > "$FIX/review.out" 2>&1; rc=$?
-check "each FASTLANE_NEON_DIRS folder becomes one more --add-dir on both neon calls, and only there" \
-  '[ "$rc" = 0 ] && [ "$(grep -c -- "--add-dir $FIX/lane --add-dir $NX/sib --add-dir $NX/notes --settings {" "$FIX/runs")" = 2 ] &&
-   [ "$(grep -c -- "$NX" "$FIX/runs")" = 2 ] && [ -f "$FIX/lane/review/neon/unit" ]' "rc $rc: $(cat "$FIX/runs")"
-for seats in 'opus sol neon' 'opus sol'; do
-  new_fix
-  echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
-  env HOME="$NH" FASTLANE_NEON_DIRS="$NX/notes:$NH/.gemini" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" dirs $seats > "$FIX/review.out" 2>&1; rc=$?
-  check "a refused FASTLANE_NEON_DIRS starts nothing, whatever the seats ($seats)" \
-    '[ "$rc" = 2 ] && grep -q "FASTLANE_NEON_DIRS: $NH/.gemini: inside or holding a no-read location" "$FIX/review.out" && [ ! -s "$FIX/runs" ] && [ ! -e "$FIX/lane/review" ]' "rc $rc: $(cat "$FIX/review.out")"
-done
-
 # --- neon.py with a stub agy that prints the CLI's JSON ------------------------------------------
 mkdir -p "$WORK/agybin"
 cat > "$WORK/agybin/agy" <<'STUB'
@@ -387,7 +372,7 @@ case $NEON_MODE in
   answer) echo '{"conversation_id":"c1","status":"SUCCESS","response":"[P2] [PRODUCT] a.sh:1: claim","duration_seconds":3,"num_turns":2,"usage":{"total_tokens":9}}' ;;
   denied-answer) echo '{"status":"SUCCESS","response":"No findings.","denied_actions":[{"tool":"run_command","command":"git diff"}]}' ;;
   denied-empty) echo '{"status":"SUCCESS","response":"","denied_actions":[{"tool":"write_file"}]}' ;;
-  # agy 1.5.6 and 1.5.13 on a file outside the worktree and --add-dir folders: no path is recorded.
+  # agy 1.5.6 and 1.5.13 on a read held for approval (outside the workspace, reads not opened).
   denied-read) echo '{"status":"SUCCESS","response":"","num_turns":1,"denied_actions":[{"action":"read_file","display_name":"ReadFile"}]}' ;;
   empty) echo '{"status":"SUCCESS","response":"   "}' ;;
   no-response) echo '{"status":"SUCCESS"}' ;;
@@ -413,11 +398,11 @@ check "a denied action with an answer still counts, and is recorded" \
 neon denied-empty; rc=$?
 check "a denied action that leaves an empty response is a failed seat, recorded" \
   '[ "$rc" = 1 ] && [ ! -s "$NEON_FIX/answer.md" ] && grep -q write_file "$NEON_FIX/denied-actions" && grep -q "empty response" "$NEON_FIX/err"' "rc $rc: $(cat "$NEON_FIX/err")"
-check "an empty response after a denied write does not blame the readable folders" '! grep -q "FASTLANE_NEON_DIRS" "$NEON_FIX/err"' "$(cat "$NEON_FIX/err")"
+check "an empty response after a denied write does not blame reads" '! grep -q "read_file" "$NEON_FIX/err"' "$(cat "$NEON_FIX/err")"
 neon denied-read; rc=$?
-check "an empty response after a denied read_file says a file outside the readable folders was probably named, and names the setting" \
+check "an empty response after a denied read_file says reads were meant to be open and why they may not be" \
   '[ "$rc" = 1 ] && [ ! -s "$NEON_FIX/answer.md" ] && grep -q read_file "$NEON_FIX/denied-actions" &&
-   grep -q "^neon: empty response, a failed seat: agy denied a read_file, so its brief probably named a file outside the readable folders (the worktree, the brief.s lane folder and FASTLANE_NEON_DIRS); name that file.s folder in FASTLANE_NEON_DIRS$" "$NEON_FIX/err"' "rc $rc: $(cat "$NEON_FIX/err")"
+   grep -q "^neon: empty response, a failed seat: agy denied a read_file although its settings open every read but the no-read locations (hidden ~/.\* entries other than the installed skills); an admin policy or an agy other than 1.5.13 may not honor allowNonWorkspaceAccess$" "$NEON_FIX/err"' "rc $rc: $(cat "$NEON_FIX/err")"
 for mode in empty no-response not-json; do
   neon "$mode"; rc=$?
   check "neon.py fails the seat on $mode output (agy exited 0)" '[ "$rc" = 1 ] && [ ! -s "$NEON_FIX/answer.md" ]' "rc $rc: $(cat "$NEON_FIX/err")"
@@ -503,7 +488,7 @@ OUT="$FIX/lane/decision"
 "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" "$OUT" neon --neon > "$FIX/decision.out" 2>&1; rc=$?
 check "--neon seats the optional neon seat after the required ones" \
   '[ "$rc" = 0 ] && [ "$(cat "$OUT/seats")" = "opus astra sol grok neon" ] && [ -f "$OUT/neon/unit" ] && [ -f "$OUT/launch-complete" ] &&
-   grep -q -- "--unit=fastlane-neon-neon .*neon.py $OUT/neon -- .*agy -p Read the decision brief $OUT/brief.md.*~/.gemini. --model gemini-4-neon-high --output-format json --print-timeout 5390s --add-dir $FIX/lane --settings {" "$FIX/runs"' "rc $rc: $(cat "$FIX/decision.out")"
+   grep -q -- "--unit=fastlane-neon-neon .*neon.py $OUT/neon $LR $LR -- .*agy -p Read the decision brief $OUT/brief.md.*model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini. --model gemini-4-neon-high --output-format json --print-timeout 5390s --add-dir $FIX/lane --settings $OUT/neon/neon-settings.json" "$FIX/runs"' "rc $rc: $(cat "$FIX/decision.out")"
 for seat in opus astra sol grok; do
   printf 'PICK: A\nRANKING: A B\nCAN LIVE WITH: A\nARGUMENT: A is ready.\n' > "$OUT/$seat/answer.md"
   echo 'success exited 0' > "$OUT/$seat/exit"
@@ -528,17 +513,6 @@ mkdir "$FIX/question"; echo 'Ship A or B?' > "$FIX/question/question.md"; printf
 env PATH="$WORK/noagy:${NOAGY%:}" "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" "$FIX/lane/decision" gone --neon > "$FIX/decision.out" 2>&1; rc=$?
 check "a decision panel with agy missing records neon missing and still launches" \
   '[ "$rc" = 0 ] && [ -s "$FIX/lane/decision/neon-missing" ] && [ ! -e "$FIX/lane/decision/neon" ] && [ -f "$FIX/lane/decision/launch-complete" ]' "rc $rc: $(cat "$FIX/decision.out")"
-new_fix
-echo good > "$FIX/probe-mode"
-mkdir "$FIX/question"; echo 'Ship A or B?' > "$FIX/question/question.md"; printf 'A\nB\n' > "$FIX/question/options"
-env HOME="$NH" FASTLANE_NEON_DIRS="$NX/notes" "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" "$FIX/lane/decision" dirs --neon > "$FIX/decision.out" 2>&1; rc=$?
-check "a decision panel's neon reads the FASTLANE_NEON_DIRS folders too" \
-  '[ "$rc" = 0 ] && grep -q -- "--unit=fastlane-dirs-neon .*--add-dir $FIX/lane --add-dir $NX/notes --settings {" "$FIX/runs"' "rc $rc: $(cat "$FIX/runs")"
-new_fix
-mkdir "$FIX/question"; echo 'Ship A or B?' > "$FIX/question/question.md"; printf 'A\nB\n' > "$FIX/question/options"
-env HOME="$NH" FASTLANE_NEON_DIRS=/ "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" "$FIX/lane/decision" dirs --neon > "$FIX/decision.out" 2>&1; rc=$?
-check "a decision panel refuses a bad FASTLANE_NEON_DIRS and starts nothing" \
-  '[ "$rc" = 2 ] && grep -q "FASTLANE_NEON_DIRS: /: holds the home folder" "$FIX/decision.out" && [ ! -s "$FIX/runs" ] && [ ! -e "$FIX/lane/decision" ]' "rc $rc: $(cat "$FIX/decision.out")"
 
 # --- combined packet integration with the real shared launcher and wait ------------------------
 new_fix
@@ -558,20 +532,6 @@ check "wait.sh consumes a combined session exit and clears its packet record" \
 "$LU" --kind deploy packet-deploy "$FIX/packet/deploy" -- /bin/true > "$FIX/launch.out" 2>&1; rc=$?
 check "packet-root live unit blocks deployment through the same busy check" \
   '[ "$rc" = 3 ] && grep -q "live unit packet-live is active" "$FIX/launch.out"' "rc $rc: $(cat "$FIX/launch.out")"
-# The session's unit inherits no FASTLANE_NEON_DIRS: session.sh keeps it in the packet for review.sh.
-new_fix
-echo good > "$FIX/probe-mode"
-mkdir -p "$FIX/packet" "$FIX/wt"
-: > "$FIX/packet/waits"; echo task > "$FIX/packet/task.md"
-git -C "$FIX/wt" init -q
-git -C "$FIX/wt" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
-printf '{"name":"packet","worktree":"%s"}\n' "$FIX/wt" > "$FIX/packet/config.json"
-sed -n '/^# Review iN:/,/^```$/ { /^```$/d; p; }' "$HERE/../references/prompts.md" > "$FIX/packet/review-brief.md"
-env HOME="$NH" FASTLANE_NEON_DIRS="$NX/notes" "$HERE/../../cfastlane/scripts/session.sh" "$FIX/packet" > "$FIX/session.out" 2>&1; rc=$?
-env -u FASTLANE_NEON_DIRS HOME="$NH" "$HERE/../../cfastlane/scripts/review.sh" "$FIX/packet" opus sol neon > "$FIX/review.out" 2>&1; rc2=$?
-check "a review the session launches through cfastlane review.sh gives neon the session's FASTLANE_NEON_DIRS" \
-  '[ "$rc" = 0 ] && [ "$rc2" = 0 ] && [ "$(cat "$FIX/packet/neon-dirs")" = "$NX/notes" ] &&
-   [ "$(grep -c -- "--add-dir $FIX/packet --add-dir $NX/notes --settings {" "$FIX/runs")" = 2 ]' "rc $rc $rc2: $(cat "$FIX/session.out" "$FIX/review.out" "$FIX/runs")"
 
 # --- the implementer prompt ---------------------------------------------------------------------
 new_fix

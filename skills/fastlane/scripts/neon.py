@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""neon.py SEAT_DIR -- CMD [ARGS...]
-neon.py --dirs
+"""neon.py SEAT_DIR [OPEN_FOLDER...] -- CMD [ARGS...]
 
 Run one headless `agy --output-format json` call for the neon seat and print its response.
 SEAT_DIR gets agy.json (the CLI's raw stdout) and, when the CLI refused something, denied-actions.
@@ -8,25 +7,26 @@ agy exits 0 even when it denied an action, sometimes with an empty response, so 
 missing response is a failed seat (exit 1). A failed command keeps its exit status; signed out,
 agy exits 1 after about 60 seconds with status ERROR and an error field, which stderr repeats.
 
---dirs checks FASTLANE_NEON_DIRS, the extra folders the seat may read (each one more --add-dir),
-and prints each folder, resolved, on its own line; unset, it prints nothing. Entries are separated
-by ':'. Each must be an absolute path to an existing folder, in plain characters (letters, digits
-and . _ / @ + = , -) as written and resolved. A folder is refused when it is /, the home folder or
-one above it, or is inside or holds a hidden entry of the home folder (~/.claude, ~/.codex, ~/.grok,
-~/.gemini, ~/.ssh and every other ~/.*, where model configs and credential files live), as written
-or resolved, or where such an entry links to. A home folder that cannot be listed refuses them all.
-Any refusal exits 2 and names the entry.
+Before CMD runs, SEAT_DIR gets neon-settings.json, which CMD passes to agy's --settings: Default
+agent mode, reads open outside the workspace, and deny rules for commands, file writes, MCP tools
+and reading the no-read locations of this process's home (the one agy runs with): every hidden
+entry (~/.claude, ~/.codex, ~/.grok, ~/.gemini, ~/.ssh and every other ~/.*, where model configs
+and credential files live) except the installed skills (~/.claude/skills and the folders its
+entries link to) and the OPEN_FOLDERs (the worktree and the brief's lane folder; one at or above
+home opens nothing), plus where a link inside those entries leads outside home. agy 1.5.13 checks
+a read_file rule against the file's resolved path, by whole path components, lets a deny beat any
+allow and matches no wildcards, so each rule names one resolved path, and a hidden entry that
+holds an open folder is denied entry by entry around it. When the rules cannot be built (a home
+or installed skills folder that cannot be listed) CMD never runs and the exit is 1.
 """
 
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
-SETTING = "FASTLANE_NEON_DIRS"
-PLAIN = re.compile(r"[A-Za-z0-9._/@+=,-]+")
+DENY = ["command(*)", "write_file(*)", "mcp(*)"]
 
 
 def within(path, folder):
@@ -34,63 +34,85 @@ def within(path, folder):
     return path == folder or folder in path.parents
 
 
-def hidden_in_home(path, homes):
-    """path is a hidden entry of a home folder or under one."""
-    return any(path != folder and within(path, folder) and path.relative_to(folder).parts[0].startswith(".")
-               for folder in homes)
+def closed_paths(open_folders):
+    """The resolved paths neon may not read: the home's hidden entries, around the open folders."""
+    home = Path(os.path.expanduser("~"))
+    homes = (home, home.resolve())
+    skills = home / ".claude" / "skills"
+    roots = {Path(folder).resolve() for folder in open_folders}
+    if skills.is_dir():
+        roots.add(skills.resolve())
+        roots.update((skills / name).resolve() for name in os.listdir(skills))
+    # Reads are open anyway; a folder at or above home (a brief kept in ~) must not open its hidden entries.
+    roots = {root for root in roots if not any(within(folder, root) for folder in homes)}
+    hidden = [home / name for name in sorted(os.listdir(home)) if name.startswith(".")]
+    closed = []
 
-
-def neon_dirs(value):
-    home = Path(os.path.abspath(os.path.expanduser("~")))
-    homes = {home, home.resolve()}
-    # Where the home's hidden entries lead, for a folder outside home that holds one or is inside one.
-    # A home that cannot be listed cannot be checked, so the setting is refused.
-    targets = set()
-    for folder in homes:
+    def walk(path):
+        if any(within(path, root) for root in roots):
+            return
+        if not any(within(root, path) for root in roots):
+            closed.append(path)
+            return
         try:
-            names = os.listdir(folder)
-        except OSError as exc:
-            raise ValueError(f"{SETTING}: cannot list {folder} to check the no-read locations ({exc.strerror})")
-        targets.update((folder / name).resolve() for name in names if name.startswith("."))
-    dirs = []
-    for entry in value.split(":"):
-        if not entry:
-            raise ValueError(f"{SETTING}: an empty entry in '{value}'")
-        if not PLAIN.fullmatch(entry):
-            raise ValueError(f"{SETTING}: {entry}: plain paths only (letters, digits and . _ / @ + = , -)")
-        if not entry.startswith("/"):
-            raise ValueError(f"{SETTING}: {entry}: not an absolute path")
-        if not os.path.isdir(entry):
-            raise ValueError(f"{SETTING}: {entry}: not an existing folder")
-        real = Path(entry).resolve()
-        # What is printed is split by the shell, so it must be plain too.
-        if not PLAIN.fullmatch(str(real)):
-            raise ValueError(f"{SETTING}: {entry}: resolves to {real}, not a plain path")
-        for path in (Path(os.path.normpath(entry)), real):
-            if any(within(folder, path) for folder in homes):
-                raise ValueError(f"{SETTING}: {entry}: holds the home folder and its no-read folders")
-            if hidden_in_home(path, homes) or any(within(path, x) or within(x, path) for x in targets):
-                raise ValueError(f"{SETTING}: {entry}: inside or holding a no-read location (a hidden entry of ~)")
-        dirs.append(str(real))
-    return dirs
+            names = sorted(os.listdir(path))
+        except OSError:
+            closed.append(path)  # cannot go around what cannot be listed
+            return
+        for name in names:
+            # A rule on a link's own path matches nothing; the scan below handles where it leads.
+            if not (path / name).is_symlink():
+                walk(path / name)
+
+    open_paths = {str(root) for root in roots}
+
+    def scan(path):
+        """Deny where links inside a hidden entry lead outside home (a key kept in /run or /mnt).
+        path is resolved and descends one folder at a time, so it meets an open folder itself first."""
+        if path in open_paths:
+            return
+        try:
+            with os.scandir(path) as listing:
+                entries = sorted(listing, key=lambda entry: entry.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.is_symlink():
+                # In home, a hidden target is denied above and a visible one is read by its own path, as
+                # every seat may; a target holding home or an open folder would close what is open.
+                target = Path(entry.path).resolve()
+                if not any(within(target, folder) or within(folder, target) for folder in (*homes, *roots)) \
+                        and target not in closed:
+                    closed.append(target)
+            elif entry.is_dir(follow_symlinks=False):
+                scan(entry.path)
+
+    for entry in hidden:
+        target = entry.resolve()
+        if not any(within(folder, target) for folder in homes):  # a link to / or above home holds no secret
+            walk(target)
+    for entry in hidden:
+        target = entry.resolve()  # a linked entry (~/.ssh -> ~/dotfiles/ssh) is scanned where it leads
+        if target.is_dir() and not any(within(folder, target) for folder in homes) \
+                and not any(within(target, root) for root in roots):
+            scan(str(target))
+    return closed
 
 
 def main(argv):
-    if argv[1:] == ["--dirs"]:
-        if SETTING not in os.environ:
-            return 0
-        try:
-            dirs = neon_dirs(os.environ[SETTING])
-        except ValueError as exc:
-            print(exc, file=sys.stderr)
-            return 2
-        print("\n".join(dirs))
-        return 0
-    if len(argv) < 4 or argv[2] != "--":
+    if "--" not in argv[2:] or argv[-1] == "--":
         print(__doc__.strip().splitlines()[0], file=sys.stderr)
         return 2
-    seat = Path(argv[1])
-    run = subprocess.run(argv[3:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    end = argv.index("--", 2)
+    seat, open_folders, cmd = Path(argv[1]), argv[2:end], argv[end + 1:]
+    try:
+        rules = DENY + [f"read_file({path})" for path in closed_paths(open_folders)]
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a link loop on Python before 3.13
+        print(f"neon: cannot list the no-read locations, so agy is not started: {exc}", file=sys.stderr)
+        return 1
+    settings = {"agentMode": "", "allowNonWorkspaceAccess": True, "permissions": {"deny": rules}}
+    (seat / "neon-settings.json").write_text(json.dumps(settings) + "\n")
+    run = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     (seat / "agy.json").write_bytes(run.stdout)
     try:
         data = json.loads(run.stdout)
@@ -118,10 +140,12 @@ def main(argv):
     response = data.get("response")
     if not isinstance(response, str) or not response.strip():
         if denied_read:
-            # agy records no path for a refused read: it reads only the worktree and --add-dir folders.
-            print("neon: empty response, a failed seat: agy denied a read_file, so its brief probably named a"
-                  f" file outside the readable folders (the worktree, the brief's lane folder and {SETTING});"
-                  f" name that file's folder in {SETTING}", file=sys.stderr)
+            # A no-read location's deny rule fails only that read_file call; this is a read agy held for
+            # approval, which its settings should have opened.
+            print("neon: empty response, a failed seat: agy denied a read_file although its settings open"
+                  " every read but the no-read locations (hidden ~/.* entries other than the installed skills);"
+                  " an admin policy or an agy other than 1.5.13 may not honor allowNonWorkspaceAccess",
+                  file=sys.stderr)
         else:
             print("neon: empty response, a failed seat", file=sys.stderr)
         return 1
