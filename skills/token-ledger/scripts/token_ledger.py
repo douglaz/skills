@@ -40,9 +40,9 @@ COLS = ['provider', 'model', 'role', 'seat', 'run', 'bead', 'attribution', 'day'
 NUM = COLS[10:17] + ['web_searches', 'weight', 'usd']
 
 
-def default_out(project, var_tmp=VAR_TMP):
-    """<var_tmp>/compressed/NAME-usage where that volume exists, else <var_tmp>/NAME-usage."""
-    base = Path(var_tmp)
+def default_out(project):
+    """/var/tmp/compressed/NAME-usage where that volume exists, else /var/tmp/NAME-usage."""
+    base = VAR_TMP
     return (base / 'compressed' if (base / 'compressed').is_dir() else base) / f'{project}-usage'
 
 

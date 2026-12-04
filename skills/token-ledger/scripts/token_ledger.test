@@ -358,13 +358,13 @@ with tempfile.TemporaryDirectory() as t:
     import token_ledger
     (t / 'vt-desk').mkdir()
     (t / 'vt-laptop/compressed').mkdir(parents=True)
-    check('the default --out is <var_tmp>/NAME-usage without a compressed volume',
-          token_ledger.default_out('demo', t / 'vt-desk') == t / 'vt-desk/demo-usage')
-    check('the default --out is <var_tmp>/compressed/NAME-usage when the volume exists',
-          token_ledger.default_out('demo', t / 'vt-laptop') == t / 'vt-laptop/compressed/demo-usage')
-    check('parse_args uses default_out when --out is left out, and keeps an explicit --out',
-          token_ledger.parse_args(['--project', 'demo']).out == token_ledger.default_out('demo')
-          and token_ledger.parse_args(['--project', 'demo', '--out', str(t / 'x')]).out == t / 'x')
+    token_ledger.VAR_TMP = t / 'vt-desk'
+    check('the default --out is /var/tmp/NAME-usage without a compressed volume',
+          token_ledger.parse_args(['--project', 'demo']).out == t / 'vt-desk/demo-usage')
+    token_ledger.VAR_TMP = t / 'vt-laptop'
+    check('the default --out is /var/tmp/compressed/NAME-usage when the volume exists',
+          token_ledger.parse_args(['--project', 'demo']).out == t / 'vt-laptop/compressed/demo-usage')
+    check('an explicit --out is kept', token_ledger.parse_args(['--project', 'demo', '--out', str(t / 'x')]).out == t / 'x')
 
 print('all passed' if not fails else f'{fails} failed')
 sys.exit(1 if fails else 0)
