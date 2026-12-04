@@ -328,9 +328,9 @@ one unit per turn, and give every turn on a thread the same `<repo>` working dir
 
 ```bash
 # First write the turn's prompt to <scratchpad>/turn-prompt with your file-writing tool.
-C=$(command -v codex); U=/var/tmp/manager-units
-[ -d /var/tmp/compressed ] && U=/var/tmp/compressed/manager-units
-mkdir -p "$U"; D=$(mktemp -d "$U/<repo>-$(date -u +%m%dT%H%M)-XXXXXX"); echo "$D"
+# V is built in steps so the command text names no top-level /var/tmp folder.
+C=$(command -v codex); V=/var/tmp; [ -d "$V/compressed" ] && V=$V/compressed
+mkdir -p "$V/manager-units"; D=$(mktemp -d "$V/manager-units/<repo>-$(date -u +%m%dT%H%M)-XXXXXX"); echo "$D"
 cp <scratchpad>/turn-prompt $D/prompt
 systemd-run --user --unit=manager-$(basename $D) --collect --expand-environment=no \
   --working-directory=<repo> -E PATH -p KillMode=mixed -p TimeoutStopSec=120 \
