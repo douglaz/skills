@@ -36,8 +36,14 @@ work to the manager instead.
 1. **Orient lightly.** Find the repo, its tracker, its `AGENTS.md`, and the owner's memory entries
    for the project (grep `MEMORY.md`). Don't read large files yourself.
 2. **Write the brief.** Fill in [references/manager-brief-template.md](references/manager-brief-template.md)
-   and save it as `manager-brief.md` where the template says, under `/var/tmp`. Never use the
-   scratchpad, which can vanish mid-session.
+   and save it as `manager-brief.md` where the template says: in a new folder under
+   `/var/tmp/compressed` when that folder exists, and under `/var/tmp` on a machine without it. Never
+   use the scratchpad, which can vanish mid-session.
+   - A machine with `/var/tmp/compressed` allows no new top-level `/var/tmp/<name>` folders. The
+     same choice applies to every new folder a manager or lane makes under `/var/tmp`: put it
+     under `/var/tmp/compressed` when that folder exists, otherwise directly under `/var/tmp`.
+     Databases, VM disks and other heavy random writes go under `/var/tmp/fast` instead where it
+     exists. Folders that already exist keep working where they are.
    - Keep it lean. It points to files and skills and never restates them. Memory files are read
      **per activity** through the table in the template, not all up front. A manager told to read
      every memory file up front used about 110k tokens before it started work.
@@ -151,7 +157,7 @@ anything the next manager needs that isn't already on the bead or branch.
 - **Clear:** only at a task or milestone boundary. Follow "Clearing safely" below: the brief's state
   section first, then a **new** Agent as in section 1 step 3, with the same brief and the next task.
 - **Compact:** only at a boundary, when the next task needs a summary of this one. Have the old
-  manager write a summary file under `/var/tmp`, then spawn a new one pointed at it.
+  manager write a summary file beside the brief, then spawn a new one pointed at it.
 - When the answer is obvious (the task ended and the next one is unrelated), skip the ask and tell
   the owner you skipped it.
 
@@ -322,8 +328,9 @@ one unit per turn, and give every turn on a thread the same `<repo>` working dir
 
 ```bash
 # First write the turn's prompt to <scratchpad>/turn-prompt with your file-writing tool.
-C=$(command -v codex); mkdir -p /var/tmp/manager-units
-D=$(mktemp -d /var/tmp/manager-units/<repo>-$(date -u +%m%dT%H%M)-XXXXXX); echo "$D"
+C=$(command -v codex); U=/var/tmp/manager-units
+[ -d /var/tmp/compressed ] && U=/var/tmp/compressed/manager-units
+mkdir -p "$U"; D=$(mktemp -d "$U/<repo>-$(date -u +%m%dT%H%M)-XXXXXX"); echo "$D"
 cp <scratchpad>/turn-prompt $D/prompt
 systemd-run --user --unit=manager-$(basename $D) --collect --expand-environment=no \
   --working-directory=<repo> -E PATH -p KillMode=mixed -p TimeoutStopSec=120 \

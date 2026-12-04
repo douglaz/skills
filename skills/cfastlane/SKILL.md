@@ -81,7 +81,8 @@ review finding.
 ## Set up a packet
 
 Use fastlane's setup and records in a folder beside the brief, for example
-`/var/tmp/<project>-manager/packet-<name>/`, called PKT below. Create `progress.md`,
+`/var/tmp/compressed/<project>-manager/packet-<name>/` (under `/var/tmp/<project>-manager/` on a
+machine without `/var/tmp/compressed`), called PKT below. Create `progress.md`,
 `deferred-tests.md`, `followups.md`, `notes.md` and an empty `waits` in **PKT itself** so fastlane's launcher
 finds the packet as its lane folder. Define `live-test.md` from fastlane's template (spec-only
 work follows its spec-only section). Use a working branch; keep any inherited uncommitted

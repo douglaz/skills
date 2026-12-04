@@ -1,6 +1,7 @@
 # Manager brief template
 
-Copy this to a `mktemp -d /var/tmp/<project>-manager-XXXXXX` folder as `manager-brief.md` and fill
+Copy this to a `mktemp -d /var/tmp/compressed/<project>-manager-XXXXXX` folder as `manager-brief.md`
+(`mktemp -d /var/tmp/<project>-manager-XXXXXX` on a machine without `/var/tmp/compressed`) and fill
 each `<…>`. Delete unused sections, but never "Review findings". Keep current scope, open
 defects, applicable owner decisions and hard safety lines; point to history only when relevant.
 

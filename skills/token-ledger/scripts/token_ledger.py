@@ -19,8 +19,11 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# Project paths named in tool calls; group 1 is the top-level name under a project root.
-DEFAULT_REF_RE = r'(?:/home/[^/\s"\']+/(?:p|projects)/|/var/tmp/(?:rloop-units/)?)([A-Za-z][\w.-]*)'
+# Project paths named in tool calls; group 1 is the top-level name under a project root. Under /var/tmp
+# the compressed/ and fast/ volumes and rloop-units/ are containers, never project names themselves.
+DEFAULT_REF_RE = (r'(?:/home/[^/\s"\']+/(?:p|projects)/|/var/tmp/(?:(?:compressed|fast)/)?(?:rloop-units/)?'
+                  r'(?!(?:compressed|fast|rloop-units)(?![\w.-])))([A-Za-z][\w.-]*)')
+VAR_TMP = Path('/var/tmp')
 RUN_ID_RE = re.compile(r'\.rloop/runs/(\d{8}T\d{6}\.\d+Z-\d+)')
 SKIP_PROMPT = ('<command-', '<local-command', '<system-reminder>', '[Request interrupted', '<task-notification')
 CODEX_INJECTED = ('# AGENTS.md instructions', '<environment_context>', '<user_instructions>', '<permissions',
@@ -37,13 +40,20 @@ COLS = ['provider', 'model', 'role', 'seat', 'run', 'bead', 'attribution', 'day'
 NUM = COLS[10:17] + ['web_searches', 'weight', 'usd']
 
 
+def default_out(project, var_tmp=VAR_TMP):
+    """<var_tmp>/compressed/NAME-usage where that volume exists, else <var_tmp>/NAME-usage."""
+    base = Path(var_tmp)
+    return (base / 'compressed' if (base / 'compressed').is_dir() else base) / f'{project}-usage'
+
+
 def parse_args(argv):
     a = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     a.add_argument('--project', required=True, help='key matched (case-insensitive) in cwds and Claude project dir names')
     a.add_argument('--repo', action='append', default=[],
                    help='repo whose .rloop/runs and .beads to read (repeatable; default: every project dir that has .rloop/runs)')
     a.add_argument('--bead-re', help='regex for tracker ids (default: the id prefixes found in the repos\' .beads/issues.jsonl)')
-    a.add_argument('--out', help='output dir (default: /var/tmp/NAME-usage)')
+    a.add_argument('--out', help='output dir (default: /var/tmp/compressed/NAME-usage when /var/tmp/compressed '
+                                 'exists, else /var/tmp/NAME-usage)')
     a.add_argument('--prices', default=str(HERE / 'prices.json'))
     a.add_argument('--claude-root', default='~/.claude/projects')
     a.add_argument('--codex-root', default='~/.codex/sessions')
@@ -58,7 +68,7 @@ def parse_args(argv):
     a.add_argument('--until', help='last UTC day to count, YYYY-MM-DD')
     o = a.parse_args(argv)
     o.key = o.project.lower()
-    o.out = Path(o.out or f'/var/tmp/{o.project}-usage')
+    o.out = Path(o.out) if o.out else default_out(o.project)
     o.claude_root = Path(os.path.expanduser(o.claude_root))
     o.codex_root = Path(os.path.expanduser(o.codex_root))
     o.dir_key = re.sub(r'[^a-z0-9]', '-', o.key)  # Claude names a project dir after its cwd, every non-alphanumeric as '-'

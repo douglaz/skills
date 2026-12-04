@@ -22,13 +22,15 @@ with the gaps stated.
 
 ```bash
 python3 -I <skill-dir>/scripts/token_ledger.py --project NAME            # whole history
-python3 -I <skill-dir>/scripts/token_ledger.py --project NAME --since 2026-10-22 --out /var/tmp/NAME-usage-week
+python3 -I <skill-dir>/scripts/token_ledger.py --project NAME --since 2026-10-22 --out /var/tmp/compressed/NAME-usage-week
 ```
 
+- On a machine without `/var/tmp/compressed`, put a custom `--out` under `/var/tmp` instead.
 - `NAME` is matched, case-insensitively, against working directories and Claude project dir names. So
-  `provisiond` picks up the repo, `/var/tmp/provisiond-*` panel folders and rloop Run dirs. A key that is a
-  prefix of a sibling project also matches the sibling: `tau-web` matches `tau-web-rust`. Usually that
-  is wanted. If it isn't, say so and pass a more exact key.
+  `provisiond` picks up the repo, `/var/tmp/provisiond-*` and `/var/tmp/compressed/provisiond-*` panel
+  folders and rloop Run dirs. A key that is a prefix of a sibling project also matches the sibling:
+  `tau-web` matches `tau-web-rust`. Usually that is wanted. If it isn't, say so and pass a more exact
+  key.
 - **Repos are discovered, not assumed.**
   - Every project cwd, or a parent of one, that has `.rloop/runs` becomes a Run repo, so a spec repo
     and a code repo are both read.
@@ -42,7 +44,8 @@ python3 -I <skill-dir>/scripts/token_ledger.py --project NAME --since 2026-10-22
   - With no tracker, nothing is read as a tracker id unless you pass `--bead-re`. Runs then show as
     `no tracker id: <brief title>`.
   - `--bead-re` overrides the pattern.
-- Output goes to `/var/tmp/NAME-usage/` by default:
+- Output goes by default to `/var/tmp/compressed/NAME-usage/` when `/var/tmp/compressed` exists, and to
+  `/var/tmp/NAME-usage/` otherwise:
   - `report.md`;
   - `ledger.csv`, one row per model call;
   - `by_provider_model.csv`, `by_role.csv`, `by_day.csv`, `by_bead.csv`, `by_run.csv` and
@@ -85,7 +88,9 @@ hand.
 - **Codex strays:** a Codex session outside the project cwd whose first prompt names the project goes
   to `codex_maybe.csv`, not into the totals. Look at it and say whether it should count.
 - **Other layouts:** tool-call paths are matched by `--ref-re` (default `~/p`, `~/projects`,
-  `/var/tmp`). Override it for a differently organised machine.
+  `/var/tmp`). Under `/var/tmp` it looks through `compressed/`, `fast/` and `rloop-units/` to the
+  folder inside, so `/var/tmp/compressed/NAME-manager` counts as `NAME`. Override it for a differently
+  organised machine.
 
 ## Roles and attribution
 
