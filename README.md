@@ -407,7 +407,7 @@ It handles:
 
 ```text
 /pdf-to-kindle-epub convert ~/Downloads/book.pdf for my Kindle
-python3 skills/pdf-to-kindle-epub/scripts/pdf2epub.py analyze book.pdf --work /var/tmp/bookbuild
+python3 skills/pdf-to-kindle-epub/scripts/pdf2epub.py analyze book.pdf --work /tmp/bookbuild
 ```
 
 Every conversion prints a self-check: words missing from the PDF's own text, and paragraphs ending

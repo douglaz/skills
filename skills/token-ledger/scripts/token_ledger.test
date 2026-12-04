@@ -331,5 +331,40 @@ with tempfile.TemporaryDirectory() as t:
     check('a project key with an underscore matches Claude\'s dash-encoded dir',
           p5.returncode == 0 and len(list(csv.DictReader(open(t / 'out5/ledger.csv', encoding='utf-8')))) == 1)
 
+    # the laptop's /var/tmp/compressed and /var/tmp/fast volumes hold project folders; they are not projects
+    vt = [('ls /var/tmp/compressed/demo-manager/brief.md', 'tv1'), ('ls /var/tmp/fast/demo-db', 'tv2'),
+          ('tail /var/tmp/compressed/rloop-units/demo-1204T1900/err', 'tv3'), ('df /var/tmp/compressed /var/tmp/fast', 'tv4')]
+    jl(t / 'claude7/-home-u/v1.jsonl', [user('check the brief', '2026-10-22T08:00:00Z', '/home/u', 'cli')]
+       + [asst(f'v{k}', f'2026-10-22T08:00:0{k}Z', '/home/u', 'claude-opus-5-5', small, 'cli', c, i) for k, (c, i) in enumerate(vt, 1)])
+    jl(t / 'claude7/-home-u/w1.jsonl', [user('other work', '2026-10-22T09:00:00Z', '/home/u', 'cli'),
+        asst('w1', '2026-10-22T09:00:01Z', '/home/u', 'claude-opus-5-5', small, 'cli', 'ls /var/tmp/compressed/other-manager', 'tw1'),
+        asst('w2', '2026-10-22T09:00:02Z', '/home/u', 'claude-opus-5-5', small, 'cli', 'ls /var/tmp/demo-old /var/tmp/fast/other-db', 'tw2')])
+    p7 = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--project', 'demo', '--out', str(t / 'out7'),
+                         '--prices', str(prices), '--claude-root', str(t / 'claude7'), '--codex-root', str(t / 'none'),
+                         '--mixed-dir=-home-u'], capture_output=True, text=True, env=env)
+    sess7 = {r['session']: r for r in csv.DictReader(open(t / 'out7/assistant_sessions.csv', encoding='utf-8'))} \
+        if p7.returncode == 0 else {}
+    check('paths under /var/tmp/compressed/, /var/tmp/fast/ and compressed/rloop-units/ name their project folder',
+          sess7.get('v1', {}).get('project_refs') == '3' and sess7['v1'].get('counted') == 'True')
+    check('a bare /var/tmp/compressed or /var/tmp/fast is no project ref',
+          sess7.get('v1', {}).get('all_refs') == '3')
+    check('a session working in other projects\' /var/tmp/compressed and /var/tmp/fast folders is left out',
+          sess7.get('w1', {}).get('counted') == 'False' and sess7['w1'].get('project_refs') == '1'
+          and sess7['w1'].get('all_refs') == '3')
+
+    # the default output dir follows the laptop's /var/tmp layout, and falls back to /var/tmp elsewhere
+    sys.dont_write_bytecode = True  # no __pycache__ beside the script
+    sys.path.insert(0, str(HERE))
+    import token_ledger
+    (t / 'vt-desk').mkdir()
+    (t / 'vt-laptop/compressed').mkdir(parents=True)
+    token_ledger.VAR_TMP = t / 'vt-desk'
+    check('the default --out is /var/tmp/NAME-usage without a compressed volume',
+          token_ledger.parse_args(['--project', 'demo']).out == t / 'vt-desk/demo-usage')
+    token_ledger.VAR_TMP = t / 'vt-laptop'
+    check('the default --out is /var/tmp/compressed/NAME-usage when the volume exists',
+          token_ledger.parse_args(['--project', 'demo']).out == t / 'vt-laptop/compressed/demo-usage')
+    check('an explicit --out is kept', token_ledger.parse_args(['--project', 'demo', '--out', str(t / 'x')]).out == t / 'x')
+
 print('all passed' if not fails else f'{fails} failed')
 sys.exit(1 if fails else 0)

@@ -67,7 +67,9 @@ The fast lane removes test gates, never safety gates.
 ## Set up once per project
 
 1. **Define the live test** in the project's metadata directory, for example
-   `/var/tmp/<project>-manager/live-test.md`, from [references/live-test-template.md](references/live-test-template.md).
+   `/var/tmp/compressed/<project>-manager/live-test.md` (`/var/tmp/<project>-manager/` on a machine
+   without `/var/tmp/compressed`; see [delegate-to-manager section 1](../delegate-to-manager/SKILL.md#1-set-up)),
+   from [references/live-test-template.md](references/live-test-template.md).
    - A live test drives the deployed system through a real user's journey, start to finish, on the same code paths a
      user hits.
    - No mocks, test-only helpers, fixtures or shortcuts that a real user wouldn't have.
