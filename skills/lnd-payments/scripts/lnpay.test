@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # lnpay.test — offline checks for `lnpay proof` (it renders a certificate only for a payment that
 # provably settled, and escapes node aliases, which are arbitrary strings from the gossip graph,
-# and the --to/--fiat labels)
-# and for `lnpay sendonchain` (it broadcasts only under --yes).
+# and the --to/--fiat labels), for `lnpay proof-onchain` (it certifies only an outside output of a
+# transaction this wallet sent), and for `lnpay sendonchain` (it broadcasts only under --yes).
 # A fake kubectl answers lncli calls from fixtures; no node, no network, no browser.
 # Usage: ./skills/lnd-payments/scripts/lnpay.test   (exits 0 if all pass)
 set -euo pipefail
@@ -21,7 +21,8 @@ while [ "$1" != lncli ]; do shift; done; shift
 [ -n "${FAKE_CALLS:-}" ] && (IFS='|'; echo "$*") >>"$FAKE_CALLS"
 case "$1" in
   trackpayment) cat "$FAKE_TRACK";;
-  getinfo) echo '{"alias":"test-sender"}';;
+  listchaintxns) cat "$FAKE_CHAIN";;
+  getinfo) echo "{\"alias\":\"test-sender\",\"chains\":[{\"chain\":\"bitcoin\",\"network\":\"${FAKE_NETWORK:-mainnet}\"}]}";;
   estimatefee)
     case "$2" in
       *nosuchaddress*)
@@ -279,6 +280,143 @@ desc="an empty --label is refused, not silently dropped (exit 1)"
 check test "$rc" -eq 1
 check grep -qF -- 'requires a value' "$tmp/out"
 check not_called sendcoins
+
+# proof-onchain: the wallet's own transaction list is the source of truth. Synthetic
+# regtest-shaped fixtures; the txids are repeated hex digits so no real one can slip in.
+tx() { printf '%064d' 0 | tr 0 "$1"; }
+python3 - "$(tx a)" "$(tx b)" "$(tx c)" "$(tx d)" "$(tx e)" >"$tmp/chain.json" <<'EOF'
+import json, sys
+a, b, c, d, e = sys.argv[1:6]
+out = lambda i, addr, amt, ours: {"output_index": str(i), "address": addr, "amount": str(amt),
+                                  "is_our_address": ours, "output_type": "SCRIPT_TYPE_WITNESS_V0_PUBKEY_HASH"}
+mine, theirs = [{"outpoint": "x:0", "is_our_output": True}], [{"outpoint": "x:0", "is_our_output": False}]
+base = {"time_stamp": "1789606283", "raw_tx_hex": "02000000000101deadbeef", "label": ""}
+txs = [
+    dict(base, tx_hash=a, amount="-250155", num_confirmations=6, block_height=2000123, total_fees="155",
+         previous_outpoints=mine, output_details=[out(0, "bcrt1qpayee", 250000, False),
+                                                  out(1, "bcrt1qchange", 99845, True)]),
+    # Unconfirmed; the change output omits output_index, as proto3 JSON may for 0.
+    dict(base, tx_hash=b, amount="-120141", num_confirmations=0, block_height=0, total_fees="141",
+         previous_outpoints=mine, output_details=[{k: v for k, v in out(0, "bcrt1qchange", 5000, True).items()
+                                                   if k != "output_index"},
+                                                  out(1, "bcrt1qpayee<b>", 120000, False)]),
+    dict(base, tx_hash=c, amount="50000", num_confirmations=3, block_height=2000100, total_fees="0",
+         previous_outpoints=theirs, output_details=[out(0, "bcrt1qmine", 50000, True)]),
+    dict(base, tx_hash=d, amount="-200", num_confirmations=1, block_height=2000120, total_fees="200",
+         previous_outpoints=mine, output_details=[out(0, "bcrt1qmine", 99800, True)]),
+    dict(base, tx_hash=e, amount="-300300", num_confirmations=1, block_height=2000124, total_fees="300",
+         previous_outpoints=mine, output_details=[out(0, "bcrt1qfirst", 100000, False),
+                                                  out(1, "bcrt1qchange", 1000, True),
+                                                  out(2, "bcrt1qsecond", 200000, False)]),
+]
+print(json.dumps({"transactions": txs}))
+EOF
+onproof() { # txid html [extra args]
+  local txid="$1" html="$2"; shift 2
+  : >"$tmp/calls"
+  env -i PATH="$tmp/bin:$PATH" HOME="$tmp" XDG_CONFIG_HOME="$tmp" FAKE_CHAIN="$tmp/chain.json" \
+    FAKE_CALLS="$tmp/calls" FAKE_NETWORK="${FAKE_NETWORK:-mainnet}" \
+    LN_CONTEXT=t LN_NAMESPACE=t LN_TARGET=deploy/t \
+    ./lnpay proof-onchain "$txid" --html "$html" "$@"
+}
+
+onproof "$(tx a)" "$tmp/oc.html" >"$tmp/out" 2>&1 && rc=0 || rc=$?
+desc="proof-onchain: a confirmed send renders (exit 0)"
+check test "$rc" -eq 0
+desc="proof-onchain: amount, BTC figure, fee and payee address come from the paid output"
+check grep -qF -- '250,000<small>sats</small>' "$tmp/oc.html"
+check grep -qF -- '<dd>250,000 sat <span>(0.00250000 BTC)</span></dd>' "$tmp/oc.html"
+check grep -qF -- '<dd>155 sat <span>(paid by the sender)</span></dd>' "$tmp/oc.html"
+check grep -qF -- '<span>Paid to (output 0)</span><code>bcrt1qpayee</code>' "$tmp/oc.html"
+check test "$(grep -cF -- 'bcrt1qchange' "$tmp/oc.html")" -eq 0
+desc="proof-onchain: without --to the recipient is the address"
+check grep -qF -- '<dd>bcrt1qpayee</dd>' "$tmp/oc.html"
+desc="proof-onchain: confirmed shows block height and confirmations at issue"
+check grep -qF -- 'Confirmed in block 2,000,123 · 6 confirmations at issue' "$tmp/oc.html"
+check grep -qF -- 'confirmed in block 2,000,123 and had 6 confirmations when this receipt was issued' "$tmp/oc.html"
+check test "$(grep -cF -- 'awaiting confirmation' "$tmp/oc.html")" -eq 0
+desc="proof-onchain: says what it proves, gives a self-check and the raw tx"
+check grep -qF -- 'not who controls it' "$tmp/oc.html"
+check grep -qF -- 'has no preimage' "$tmp/oc.html"
+check grep -qF -- "bitcoin-cli getrawtransaction $(tx a) true" "$tmp/oc.html"
+check grep -qF -- "<a href=\"https://mempool.space/tx/$(tx a)\">" "$tmp/oc.html"
+check grep -qF -- '<p class="mono">02000000000101deadbeef</p>' "$tmp/oc.html"
+desc="proof-onchain: send time is written out, no placeholder left, no fiat without --fiat"
+check grep -qF -- 'seventeenth day of September, 2026, at 00:51:23 UTC' "$tmp/oc.html"
+check test "$(grep -cE -- '\{\{[a-z_]+\}\}' "$tmp/oc.html")" -eq 0
+check test "$(grep -cF -- 'class="fiat"' "$tmp/oc.html")" -eq 0
+desc="proof-onchain: reads the node through listchaintxns and getinfo only"
+check test "$(cut -d'|' -f1 "$tmp/calls" | sort | tr '\n' ' ')" = 'getinfo listchaintxns '
+
+FAKE_NETWORK=regtest onproof "$(tx b)" "$tmp/unconf.html" >"$tmp/out" 2>&1 && rc=0 || rc=$?
+desc="proof-onchain: an unconfirmed send renders (exit 0)"
+check test "$rc" -eq 0
+desc="proof-onchain: unconfirmed says broadcast, awaiting confirmation, and names no block"
+check grep -qF -- '<dd>Broadcast, awaiting confirmation (as of' "$tmp/unconf.html"
+check grep -qF -- 'It was broadcast, awaiting confirmation' "$tmp/unconf.html"
+check test "$(grep -cF -- 'in block' "$tmp/unconf.html")" -eq 0
+desc="proof-onchain: the outside output is found past a change output with no output_index"
+check grep -qF -- '<span>Paid to (output 1)</span><code>bcrt1qpayee&lt;b&gt;</code>' "$tmp/unconf.html"
+desc="proof-onchain: regtest gets no public explorer link"
+check grep -qF -- 'no public explorer for regtest' "$tmp/unconf.html"
+check test "$(grep -cF -- 'mempool.space' "$tmp/unconf.html")" -eq 0
+
+for bad in \
+  "$(tx c)::was not sent by this wallet" \
+  "$(tx f)::is not a transaction of this node wallet" \
+  "$(tx d)::change only" \
+  "$(tx e)::pick one with --vout" \
+  "$(tx e):--vout 1:pays this wallet own address (change)" \
+  "$(tx e):--vout 7:has no output 7" \
+  ; do
+  txid=${bad%%:*}; rest=${bad#*:}; args=${rest%%:*}; msg=${rest#*:}
+  # shellcheck disable=SC2086
+  onproof "$txid" "$tmp/refused.html" $args >"$tmp/out" 2>&1 && rc=0 || rc=$?
+  desc="proof-onchain ${txid:0:4}… $args: refuses (exit 1, says '$msg', writes nothing)"
+  check test "$rc" -eq 1
+  check grep -qF -- "$msg" "$tmp/out"
+  check test ! -e "$tmp/refused.html"
+done
+onproof "$(tx e)" "$tmp/multi.html" >"$tmp/out" 2>&1 && rc=0 || rc=$?
+desc="proof-onchain: the multi-output refusal lists the outside outputs"
+check grep -qF -- 'pays 2 outside outputs (0, 2)' "$tmp/out"
+onproof "$(tx e)" "$tmp/multi.html" --vout 2 >"$tmp/out" 2>&1 && rc=0 || rc=$?
+desc="proof-onchain: --vout picks one of several outside outputs (exit 0)"
+check test "$rc" -eq 0
+check grep -qF -- '<span>Paid to (output 2)</span><code>bcrt1qsecond</code>' "$tmp/multi.html"
+check grep -qF -- '200,000<small>sats</small>' "$tmp/multi.html"
+
+onproof "$(tx a | tr a A)" "$tmp/labels.html" --to '<script>x</script>' --fiat 'R$ 1.234,56 <b>' >"$tmp/out" 2>&1 && rc=0 || rc=$?
+desc="proof-onchain: an upper-case txid and both labels render (exit 0)"
+check test "$rc" -eq 0
+desc="proof-onchain: --to and --fiat are escaped, never injected"
+check grep -qF -- '<dd>&lt;script&gt;x&lt;/script&gt;</dd>' "$tmp/labels.html"
+check grep -qF -- '<p class="fiat">R$ 1.234,56 &lt;b&gt;</p>' "$tmp/labels.html"
+check grep -qF -- '(0.00250000 BTC)</span> <span class="nowrap">(R$ 1.234,56 &lt;b&gt;)</span></dd>' "$tmp/labels.html"
+check grep -qF -- 'satoshis, worth <span class="nowrap">R$ 1.234,56 &lt;b&gt;</span>, to' "$tmp/labels.html"
+check test "$(grep -cF -- '<script>x' "$tmp/labels.html")" -eq 0
+for flag in --to --fiat; do
+  for bad in "" --png; do
+    onproof "$(tx a)" "$tmp/badlabel.html" "$flag" "$bad" >"$tmp/out" 2>&1 && rc=0 || rc=$?
+    desc="proof-onchain: $flag '$bad' is refused before the node is asked (exit 1, writes nothing)"
+    check test "$rc" -eq 1
+    check grep -qF -- "$flag requires a value" "$tmp/out"
+    check test ! -s "$tmp/calls"
+    check test ! -e "$tmp/badlabel.html"
+  done
+done
+for bad in "xyz:64 hex characters" "$(tx a)0:64 hex characters"; do
+  txid=${bad%%:*}; msg=${bad#*:}
+  onproof "$txid" "$tmp/badtx.html" >"$tmp/out" 2>&1 && rc=0 || rc=$?
+  desc="proof-onchain: txid '${txid:0:6}…' is refused before the node is asked (exit 1)"
+  check test "$rc" -eq 1
+  check grep -qF -- "$msg" "$tmp/out"
+  check test ! -s "$tmp/calls"
+done
+onproof "$(tx a)" "$tmp/same.oc" --png "$tmp/same.oc" >"$tmp/out" 2>&1 && rc=0 || rc=$?
+desc="proof-onchain: --html and --png on the same path is refused"
+check test "$rc" -eq 1
+check grep -qF -- 'must be different paths' "$tmp/out"
 
 # The routing fee ceiling is a money-path default; pin it so a silent change reddens.
 env -i PATH="$tmp/bin:$PATH" HOME="$tmp" XDG_CONFIG_HOME="$tmp" \

@@ -914,6 +914,164 @@ cmd_proof() {
   fi
 }
 
+# Fills assets/proof-of-payment-onchain.html from one transaction in `lncli listchaintxns`
+# (stdin). The node's wallet is the source of truth, not an explorer: it knows which outputs
+# are its own change, so it can tell the payee's output apart.
+render_onchain_html() {
+  python3 -c '
+import sys, json, html, re, datetime
+tpl_path, out_path, txid, vout, sender, to, fiat, network = sys.argv[1:9]
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit("lnpay: listchaintxns did not return JSON")
+found = [t for t in d.get("transactions") or [] if t.get("tx_hash") == txid]
+if not found:
+    sys.exit("lnpay: %s is not a transaction of this node wallet - nothing to prove" % txid)
+t = found[0]
+
+# A certificate must only ever describe a payment this wallet made. lnd nets credits against
+# debits, so a send is negative; an incoming payment is positive and is not ours to certify.
+prev = t.get("previous_outpoints") or []
+if int(t.get("amount") or 0) >= 0 or (prev and not any(p.get("is_our_output") for p in prev)):
+    sys.exit("lnpay: %s was not sent by this wallet - nothing to prove" % txid)
+
+outs = t.get("output_details") or []
+# proto3 JSON may omit zero values: a missing output_index is output 0.
+idx = lambda o: int(o.get("output_index") or 0)
+if vout:
+    sel = [o for o in outs if idx(o) == int(vout)]
+    if not sel:
+        sys.exit("lnpay: %s has no output %s" % (txid, vout))
+    if sel[0].get("is_our_address"):
+        sys.exit("lnpay: output %s pays this wallet own address (change) - nothing to prove" % vout)
+    o = sel[0]
+else:
+    paid = [o for o in outs if not o.get("is_our_address")]
+    if not paid:
+        sys.exit("lnpay: %s has no output outside this wallet (change only) - nothing to prove" % txid)
+    if len(paid) > 1:
+        sys.exit("lnpay: %s pays %d outside outputs (%s) - pick one with --vout" % (
+            txid, len(paid), ", ".join(str(idx(p)) for p in paid)))
+    o = paid[0]
+address, amount = o.get("address") or "", int(o.get("amount") or 0)
+if not address or amount <= 0:
+    sys.exit("lnpay: output %d has no address or no amount - nothing to prove" % idx(o))
+raw = t.get("raw_tx_hex") or ""
+if not re.fullmatch(r"(?:[0-9a-fA-F]{2})+", raw):
+    sys.exit("lnpay: listchaintxns gave no raw transaction for %s" % txid)
+
+def sat(n):
+    return "{:,}".format(n)
+
+confs, height = int(t.get("num_confirmations") or 0), int(t.get("block_height") or 0)
+sent = datetime.datetime.fromtimestamp(int(t.get("time_stamp") or 0), datetime.timezone.utc)
+issued = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+if confs > 0:
+    status_short = "Confirmed in block %s · %s at issue (%s)" % (
+        sat(height), "1 confirmation" if confs == 1 else "%s confirmations" % sat(confs), issued)
+    status_prose = "It was confirmed in block %s and had %s when this receipt was issued." % (
+        sat(height), "1 confirmation" if confs == 1 else "%s confirmations" % sat(confs))
+else:
+    status_short = "Broadcast, awaiting confirmation (as of %s)" % issued
+    status_prose = "It was broadcast, awaiting confirmation: when this receipt was issued it was in no block yet."
+
+ords = ("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth "
+        "thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth").split()
+day = ords[sent.day - 1] if sent.day <= 20 else "twenty-" + ords[sent.day - 21] if sent.day < 30 else ["thirtieth", "thirty-first"][sent.day - 30]
+
+filled = {k: html.escape(v) for k, v in {
+    "amount_sat": sat(amount),
+    "amount_btc": "%d.%08d" % divmod(amount, 100000000),
+    "fee_sat": sat(int(t.get("total_fees") or 0)),
+    "sender": sender,
+    "recipient": to or address,
+    "sent_prose": "%s day of %s, %d, at %s UTC" % (day, sent.strftime("%B"), sent.year, sent.strftime("%H:%M:%S")),
+    "sent_utc": sent.strftime("%Y-%m-%d %H:%M:%S UTC"),
+    "status_short": status_short,
+    "status_prose": status_prose,
+    "vout": str(idx(o)),
+    "txid": txid,
+    "address": address,
+    "raw_tx": raw.lower(),
+}.items()}
+# Only the public networks have a public explorer; a regtest link would point at nothing.
+paths = {"": "", "mainnet": "", "testnet": "testnet/", "testnet4": "testnet4/", "signet": "signet/"}
+if network in paths:
+    url = "https://mempool.space/%stx/%s" % (paths[network], txid)
+    filled["explorer"] = "<a href=\"%s\">%s</a>" % (html.escape(url), html.escape(url[len("https://"):]))
+else:
+    filled["explorer"] = "no public explorer for %s - ask a node on that network" % html.escape(network)
+# --fiat is a label the operator supplies for what the payment was worth; lnd knows nothing of it.
+f = html.escape(fiat)
+filled["fiat_figure"] = "<p class=\"fiat\">%s</p>" % f if fiat else ""
+filled["fiat_amount"] = " <span class=\"nowrap\">(%s)</span>" % f if fiat else ""
+filled["fiat_worth"] = ", worth <span class=\"nowrap\">%s</span>," % f if fiat else ""
+
+tpl = open(tpl_path).read()
+wanted = set(re.findall(r"\{\{(\w+)\}\}", tpl))
+if wanted != set(filled):
+    sys.exit("lnpay: template placeholders %s do not match the data %s" % (sorted(wanted), sorted(filled)))
+# One pass, so a value that happens to contain {{name}} is never substituted again.
+with open(out_path, "w") as fh:
+    fh.write(re.sub(r"\{\{(\w+)\}\}", lambda m: filled[m.group(1)], tpl))
+' "$@"
+}
+
+cmd_proof_onchain() {
+  local txid="" vout="" to="" fiat="" html="" png=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --vout) need_value "$@"; need_uint "$1" "$2" 0 1000000; vout="$2"; shift 2;;
+      # Same guard as sendonchain --label, for both labels: `--to --png x` must not take
+      # `--png` as the recipient, and an empty label must not be dropped in silence.
+      --to|--fiat)
+        need_value "$@"
+        case "${2:-}" in ""|-*) die "$1 requires a value, got '${2:-}'";; esac
+        if [ "$1" = --to ]; then to="$2"; else fiat="$2"; fi
+        shift 2;;
+      --html) need_value "$@"; html="$2"; shift 2;;
+      --png) need_value "$@"; png="$2"; shift 2;;
+      -*) die "unknown flag: $1";;
+      *) [ -z "$txid" ] && { txid="$1"; shift; } || die "unexpected arg: $1";;
+    esac
+  done
+  [ -n "$txid" ] && [ -n "$html$png" ] ||
+    die "usage: lnpay proof-onchain <txid> [--vout N] [--to LABEL] [--fiat LABEL] [--html PATH] [--png PATH]"
+  [ "$html" != "$png" ] || die "--html and --png must be different paths"
+  case "$txid" in
+    *[!0-9a-fA-F]*) die "txid must be 64 hex characters, got '$txid'";;
+  esac
+  [ "${#txid}" -eq 64 ] || die "txid must be 64 hex characters, got '$txid'"
+  txid="$(printf '%s' "$txid" | tr 'A-F' 'a-f')"
+
+  local template
+  template="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../assets/proof-of-payment-onchain.html"
+  local chain info sender network
+  chain="$(lncli listchaintxns)" || die "listchaintxns failed"
+  info="$(lncli getinfo)" || die "getinfo failed"
+  sender="${LN_LOCAL_ALIAS:-}"
+  [ -n "$sender" ] || sender="$(printf '%s' "$info" | jget alias)"
+  network="$(printf '%s' "$info" | python3 -c '
+import sys, json
+try:
+    print(((json.load(sys.stdin).get("chains") or [{}])[0]).get("network", ""))
+except Exception:
+    print("")
+')"
+
+  # Global, not local: the EXIT trap runs after this function returns (see cmd_proof).
+  LNPAY_PROOF_WORK="$(mktemp -d)"
+  trap 'rm -rf -- "$LNPAY_PROOF_WORK"' EXIT
+  local html_out="${html:-$LNPAY_PROOF_WORK/proof.html}"
+  printf '%s' "$chain" | render_onchain_html "$template" "$html_out" "$txid" "$vout" "$sender" "$to" "$fiat" "$network" || exit 1
+  if [ -n "$html" ]; then echo "proof_html: $html"; fi
+  if [ -n "$png" ]; then
+    render_proof_png "$html_out" "$png" "$LNPAY_PROOF_WORK"
+    echo "proof_png:  $png"
+  fi
+}
+
 usage() {
   cat <<EOF
 lnpay - send and receive Lightning and on-chain payments via kubectl exec + lncli
@@ -939,6 +1097,9 @@ Commands:
   lnpay proof <payment_hash|bolt11>       proof-of-payment certificate for a
         [--to LABEL] [--fiat LABEL]              settled send
         [--html PATH] [--png PATH]
+  lnpay proof-onchain <txid>              proof-of-payment certificate for an
+        [--vout N] [--to LABEL]                  on-chain send (no preimage)
+        [--fiat LABEL] [--html PATH] [--png PATH]
 
 Config:
   Required: LN_CONTEXT, LN_NAMESPACE, and LN_TARGET (or LN_DEPLOY).
@@ -971,6 +1132,7 @@ case "$cmd" in
   track) cmd_track "$@";;
   watch) cmd_watch "$@";;
   proof) cmd_proof "$@";;
+  proof-onchain) cmd_proof_onchain "$@";;
   ""|help|-h|--help) usage;;
   *) err "unknown command: $cmd"; usage; exit 2;;
 esac

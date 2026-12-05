@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bitcoin Payment Receipt</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=IM+Fell+English+SC&family=Libre+Caslon+Text:ital,wght@0,400;0,700;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+  /* Same broadside look as the Lightning proof-of-payment certificate. */
+  :root {
+    color-scheme: light;
+    --field: #23271a;
+    --paper: #e9bd3a;
+    --paper-deep: #d9a923;
+    --ink: #1d1a12;
+    --ink-soft: #4a4127;
+    --rust: #7f2a12;
+    --display: "IM Fell English", "Iowan Old Style", Georgia, serif;
+    --display-sc: "IM Fell English SC", "Iowan Old Style", Georgia, serif;
+    --body: "Libre Caslon Text", Georgia, "Times New Roman", serif;
+    --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  }
+  body {
+    margin: 0;
+    background: var(--field);
+    color: var(--ink);
+    font-family: var(--body);
+    font-size: 17px;
+    line-height: 1.6;
+    padding-inline: 16px;
+    padding-block: 40px 64px;
+  }
+  .sheet {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 10px;
+    background-color: var(--paper);
+    background-image: repeating-linear-gradient(0deg, rgba(29, 26, 18, .035) 0 1px, transparent 1px 4px);
+    box-shadow: 0 30px 60px -20px rgba(0, 0, 0, .6);
+  }
+  .frame { border: 5px double var(--ink); padding: clamp(22px, 5vw, 52px); display: grid; gap: 40px; }
+  .masthead { text-align: center; display: grid; gap: 14px; justify-items: center; }
+  .eyebrow { font-family: var(--display-sc); font-size: .95rem; letter-spacing: .18em; color: var(--ink-soft); margin: 0; }
+  .motto {
+    font-family: var(--display-sc);
+    font-size: clamp(1.05rem, 3.2vw, 1.35rem);
+    letter-spacing: .3em;
+    padding: 4px 18px 4px calc(18px + .3em);
+    border-block: 2px solid var(--ink);
+    margin: 0;
+  }
+  h1 { font-family: var(--display); font-weight: 400; font-size: clamp(2.3rem, 8vw, 4.1rem); line-height: 1.02; margin: 6px 0 0; text-wrap: balance; }
+  h1 em { display: block; font-style: italic; }
+  .figure { font-size: clamp(2.6rem, 10vw, 4.6rem); line-height: 1; margin: 8px 0 0; font-variant-numeric: lining-nums tabular-nums; overflow-wrap: anywhere; }
+  .figure small { font-family: var(--display-sc); font-size: .38em; letter-spacing: .12em; margin-left: .25em; }
+  .fiat { font-size: clamp(1.3rem, 4.5vw, 1.9rem); color: var(--ink-soft); margin: -4px 0 0; font-variant-numeric: lining-nums tabular-nums; }
+  .proclamation { max-width: 62ch; margin: 0 auto; }
+  .proclamation p { margin: 0; overflow-wrap: anywhere; }
+  .proclamation p::first-letter { font-family: var(--display); float: left; font-size: 3.4em; line-height: .8; padding: 6px 4px 0 0; }
+  h2 { font-family: var(--display-sc); font-weight: 400; font-size: 1.45rem; letter-spacing: .08em; margin: 0 0 16px; display: flex; align-items: center; gap: 14px; }
+  h2::after { content: ""; flex: 1; border-top: 1px solid var(--ink); }
+  .terms { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 20px 28px; margin: 0; }
+  .terms div { display: grid; gap: 2px; min-width: 0; }
+  .terms dt { font-family: var(--display-sc); font-size: .85rem; letter-spacing: .14em; color: var(--ink-soft); }
+  .terms dd { margin: 0; font-size: 1.12rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .terms dd span { color: var(--ink-soft); font-size: .9rem; }
+  .terms .wide { grid-column: 1 / -1; }
+  .proof { display: grid; grid-template-columns: 190px 1fr; gap: 28px; align-items: start; }
+  .seal { width: 190px; max-width: 100%; aspect-ratio: 1; transform: rotate(-9deg); }
+  .proof p { margin: 0 0 16px; max-width: 58ch; }
+  .proof > div { min-width: 0; }
+  .field { display: grid; gap: 4px; margin: 0 0 14px; }
+  .field span { font-family: var(--display-sc); font-size: .85rem; letter-spacing: .14em; color: var(--ink-soft); }
+  code, .mono { font-family: var(--mono); font-size: .86rem; line-height: 1.5; overflow-wrap: anywhere; word-break: break-all; }
+  .field code { background: rgba(29, 26, 18, .08); padding: 6px 8px; }
+  a { color: var(--rust); }
+  details { border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); padding: 10px 0; }
+  summary { cursor: pointer; font-family: var(--display-sc); letter-spacing: .08em; font-size: 1.05rem; }
+  summary:focus-visible { outline: 3px solid var(--rust); outline-offset: 3px; }
+  details .mono { margin: 12px 0 4px; }
+  details p { margin: 12px 0 0; font-size: .92rem; color: var(--ink-soft); }
+  blockquote { margin: 0 auto; max-width: 50ch; text-align: center; font-family: var(--display); font-style: italic; font-size: clamp(1.35rem, 3.6vw, 1.7rem); line-height: 1.35; }
+  blockquote footer { margin-top: 10px; font-family: var(--display-sc); font-style: normal; font-size: .95rem; letter-spacing: .12em; color: var(--ink-soft); }
+  .colophon { text-align: center; border-top: 5px double var(--ink); padding-top: 18px; display: grid; gap: 4px; }
+  .colophon p { margin: 0; }
+  .colophon .big { font-family: var(--display-sc); letter-spacing: .16em; font-size: 1.05rem; }
+  .colophon .small { font-family: var(--display); font-style: italic; color: var(--ink-soft); }
+  .print summary { list-style: none; pointer-events: none; }
+  .print summary::-webkit-details-marker { display: none; }
+  @media (max-width: 560px) {
+    body { font-size: 16px; padding-block: 16px 32px; }
+    .proof { grid-template-columns: 1fr; justify-items: center; }
+    .proof > div { justify-self: stretch; }
+    .seal { width: 160px; }
+  }
+</style>
+</head>
+<body>
+<main class="sheet">
+  <div class="frame">
+    <header class="masthead">
+      <p class="eyebrow">Bitcoin · On-Chain Payment Receipt</p>
+      <p class="motto">Don't Trust · Verify</p>
+      <h1>Paid in Full,<em>Written in the Chain</em></h1>
+      <p class="figure">{{amount_sat}}<small>sats</small></p>
+      {{fiat_figure}}
+    </header>
+
+    <section class="proclamation">
+      <p>Be it known that on the {{sent_prose}}, the node <b>{{sender}}</b> sent {{amount_sat}} satoshis{{fiat_worth}} to <b>{{recipient}}</b>. {{status_prose}} There was no clearing house and no bank holiday, and nobody's permission was needed.</p>
+    </section>
+
+    <section>
+      <h2>The Terms</h2>
+      <dl class="terms">
+        <div><dt>Amount</dt><dd>{{amount_sat}} sat <span>({{amount_btc}} BTC)</span>{{fiat_amount}}</dd></div>
+        <div><dt>Network fee</dt><dd>{{fee_sat}} sat <span>(paid by the sender)</span></dd></div>
+        <div><dt>Sent</dt><dd>{{sent_utc}}</dd></div>
+        <div><dt>Recipient</dt><dd>{{recipient}}</dd></div>
+        <div class="wide"><dt>Status</dt><dd>{{status_short}}</dd></div>
+      </dl>
+    </section>
+
+    <section>
+      <h2>The Proof</h2>
+      <div class="proof">
+        <canvas class="seal" id="seal" role="img" aria-label="Seal generated from the transaction id, marked Paid"></canvas>
+        <div>
+          <p>A Bitcoin payment is a public transaction. Anyone can look up the transaction id below in any block explorer, or in their own node, and see that output {{vout}} pays exactly {{amount_sat}} satoshis to the address shown. It proves that the coins went to that address, not who controls it: the names on this page are labels. An on-chain payment has no preimage, so unlike a Lightning receipt this page does not show that a particular invoice was settled.</p>
+          <div class="field"><span>Transaction id</span><code id="txid">{{txid}}</code></div>
+          <div class="field"><span>Paid to (output {{vout}})</span><code>{{address}}</code></div>
+          <div class="field"><span>Look it up</span><code>{{explorer}}</code></div>
+          <div class="field"><span>Check it yourself</span><code>bitcoin-cli getrawtransaction {{txid}} true</code></div>
+          <p>That command needs a node that has the transaction: in its mempool, or with <code>txindex=1</code> once it is confirmed.</p>
+        </div>
+      </div>
+    </section>
+
+    <details>
+      <summary>The signed transaction (raw hex)</summary>
+      <p class="mono">{{raw_tx}}</p>
+      <p>Any Bitcoin transaction decoder (<code>bitcoin-cli decoderawtransaction</code>) reads the same outputs and the same transaction id from it.</p>
+    </details>
+
+    <blockquote>
+      “It's very attractive to the libertarian viewpoint if we can explain it properly. I'm better with code than with words though.”
+      <footer>Satoshi Nakamoto · Cryptography mailing list, November 2008</footer>
+    </blockquote>
+
+    <footer class="colophon">
+      <p class="big">Issued by no authority · Verifiable by anyone</p>
+      <p class="small">Laissez faire, laissez passer.</p>
+    </footer>
+  </div>
+</main>
+
+<script>
+  if (location.hash === '#print') {
+    document.documentElement.classList.add('print');
+    document.querySelector('details').open = true;
+  }
+  const bytes = document.getElementById('txid').textContent.trim().match(/../g).map(h => parseInt(h, 16));
+  function drawSeal() {
+    const c = document.getElementById('seal');
+    const S = c.clientWidth || 190, dpr = window.devicePixelRatio || 1;
+    c.width = S * dpr; c.height = S * dpr;
+    const x = c.getContext('2d');
+    x.scale(dpr, dpr);
+    const ink = getComputedStyle(document.documentElement).getPropertyValue('--rust').trim();
+    const cx = S / 2, cy = S / 2;
+    x.strokeStyle = ink; x.fillStyle = ink;
+    x.lineWidth = 0.55;
+    for (let ring = 0; ring < 3; ring++) {
+      const base = S * (0.2 + ring * 0.09);
+      const k1 = 6 + bytes[ring] % 10, k2 = 18 + bytes[ring + 3] % 20;
+      const a1 = S * 0.03, a2 = S * 0.012;
+      for (let i = 0; i < 12; i++) {
+        const ph = (i / 12) * (Math.PI * 2);
+        x.beginPath();
+        for (let s = 0; s <= 720; s++) {
+          const t = (s / 720) * Math.PI * 2;
+          const r = base + a1 * Math.sin(k1 * t + ph) + a2 * Math.sin(k2 * t);
+          const px = cx + r * Math.cos(t), py = cy + r * Math.sin(t);
+          s ? x.lineTo(px, py) : x.moveTo(px, py);
+        }
+        x.stroke();
+      }
+    }
+    x.lineWidth = 1.6;
+    for (const r of [0.14, 0.455, 0.475]) { x.beginPath(); x.arc(cx, cy, S * r, 0, Math.PI * 2); x.stroke(); }
+    x.font = `${S * 0.085}px "IM Fell English SC", Georgia, serif`;
+    x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText('PAID', cx, cy + 1);
+  }
+  drawSeal();
+  document.fonts?.ready.then(drawSeal);
+</script>
+</body>
+</html>
