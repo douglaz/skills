@@ -46,8 +46,9 @@ Copy fastlane's task template, changing only these combined-session details:
   detect grok and neon and read grok-missing and neon-missing in that same output. Never wait on an earlier round's
   exit files or on fable. Put suspended test-only findings in deferred-tests.md and P2/P3 in
   followups.md. Use fastlane's fixed entry format for all follow-ups.
-  Take owner calls before lowering a reviewer's P0/P1 or leaving a raised P0/P1 open outside the
-  cap rule. Finish independent work, look ahead for other owner decisions, and batch the calls with
+  Never lower a reviewer's P0/P1 yourself: end the turn with the proposed lowering and its
+  file:line evidence for the assistant, who may settle it or take it to the owner. Take owner calls
+  before leaving a raised P0/P1 open outside the cap rule. Finish independent work, look ahead for other owner decisions, and batch the calls with
   a recommendation and evidence for each. Read <PKT>/notes.md if present before each review round,
   each repair and the handoff. Collect and judge every required reader
   you launched before ending, unless that wait would pass the turn's limit."
@@ -88,7 +89,9 @@ An owner decision the note relays is also added, in the owner's words and dated,
 
 A review repair names only verified P0/P1 within the cap rule, never P2/P3 or suspended test-only
 findings. The session judges first; the assistant reads each round's `judgement.md` and overrules a
-rating only through this note, with file:line evidence to lower a P0/P1.
+rating only through this note, with file:line evidence to lower a P0/P1. A P0/P1 lowering the
+session proposes with file:line evidence may be settled the same way, without the owner; the
+assistant then tells the owner in one line each time.
 
 ## Review brief (`PKT/review-brief.md`)
 

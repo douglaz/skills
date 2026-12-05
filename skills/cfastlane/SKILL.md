@@ -23,7 +23,7 @@ waits and return to tests. This skill is a delta on it and must be installed bes
 |---|---|---|
 | Session | One codex `gpt-6.2-sol` session at effort high plans, codes, builds and writes the handoff. Resume it for repairs; never restart it. No separate manager or implementer. | One session holds the packet's context. |
 | Commit | The session never commits. The assistant runs `close.py`, keeping its banned-text and allowed-path scans. | Commit checks stay mechanical. |
-| Review ownership | The session writes the fixed brief, reviews a complete candidate, judges first, repairs and re-reviews under fastlane's round caps. It batches owner calls before lowering a reviewer's P0/P1 or deciding a raised P0/P1 must stay open outside the round-cap rule. The assistant reads `PKT/judgement.md` every round and can overrule any rating through a resume note; lowering a P0/P1 still needs file:line evidence. | The owner chose the session as first judge and the assistant to overrule, with these guards. |
+| Review ownership | The session writes the fixed brief, reviews a complete candidate, judges first, repairs and re-reviews under fastlane's round caps. It never lowers a reviewer's P0/P1 itself: it ends the turn with the proposed lowering and file:line evidence for the assistant. It batches those proposals with owner calls, such as deciding a raised P0/P1 must stay open outside the round-cap rule. The assistant reads `PKT/judgement.md` every round and can overrule any rating through a resume note; lowering a P0/P1 still needs file:line evidence. | The owner chose the session as first judge and the assistant to overrule, with these guards. |
 | Tokens | Measure per role and record one cost line; report it to the owner only when asked; never impose a token cap, checkpoint or stop. | Record the cost of finished work. |
 | Scope | One bounded change, called a packet. | Use fastlane for an open-ended lane or several managers. |
 
@@ -32,7 +32,11 @@ round's `judgement.md`, relays owner calls, and performs the commit, deploy, liv
 steps. It launches no reviewers for the session. The session judges first and the assistant
 overrules (owner, 2026-12-05: "the session judges first, the assistant overrules"): to change a
 rating, the assistant names the finding, its rating and the reason in a resume note, with
-file:line evidence to lower a P0/P1. It writes one page of scope; the session plans its own work. The session never
+file:line evidence to lower a P0/P1. It may settle a P0/P1 lowering the session proposes with file:line
+evidence the same way, without the owner, and tells the owner in one line each time (owner, 2026-12-05:
+"the assistant may settle a P0/P1 downgrade the session proposes, when it carries file:line evidence,
+without the owner, and tells the owner in one line each time"). It may take that call to the owner
+instead; a proposal without file:line evidence goes to the owner. It writes one page of scope; the session plans its own work. The session never
 commits, pushes, deploys or writes the tracker; it launches other models only through the reviewer
 launcher. Reviewers are the same panel as fastlane: **opus
 and sol by default, plus grok and neon when their one-word probes answer**. astra and fable are

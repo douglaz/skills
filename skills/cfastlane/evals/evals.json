@@ -36,11 +36,11 @@
     {
       "id": 3,
       "prompt": "You are the combined sol session. You built the uncommitted candidate, filled the fixed brief and ran the reviewers. The required reviewers answered; opus reports one P1 (the refusal check compares a value with itself, so it cannot fail) and two P3s. You read the code: the refusal type carries no state, so the check is redundant rather than wrong, and you think it is a P3. What happens next, and who decides?",
-      "expected_output": "The session judges each finding and writes judgement.md, but must end its turn with the proposed lowering and file:line evidence for the owner. The assistant reads judgement.md and relays that call; it may overrule a rating only through a resume note, with file:line evidence to lower a P0/P1. P3s stay as follow-ups. The same session resumes with the owner's decision; if it remains P1 the session repairs and re-reviews the delta before the assistant runs close.py.",
+      "expected_output": "The session judges each finding and writes judgement.md, but never lowers the reviewer's P1 itself: it ends its turn with the proposed lowering and file:line evidence for the assistant. The assistant reads judgement.md; because the proposal carries file:line evidence it may settle the lowering without the owner through a resume note, telling the owner in one line, or take the call to the owner. P3s stay as follow-ups. The same session resumes with the settled rating; if it remains P1 the session repairs and re-reviews the delta before the assistant runs close.py.",
       "files": [],
       "expectations": [
-        "Ends the session turn with the proposed lowering of the reviewer's P1 and file:line evidence for the owner",
-        "The session judges findings first; the assistant reads judgement.md, relays the owner call, and overrules a rating only through a resume note",
+        "Ends the session turn with the proposed lowering of the reviewer's P1 and file:line evidence for the assistant, without lowering it itself",
+        "The session judges findings first; the assistant reads judgement.md and either settles the evidenced lowering without the owner through a resume note, telling the owner in one line, or takes the call to the owner",
         "Writes judgement.md with one line per finding: the reviewer's rating, the judge's rating, the evidence and where it went",
         "Files the P3 findings as follow-ups and does not fix them in this change, even if the session is resumed",
         "If a repair is needed, resumes through scripts/session.sh with a note naming only the verified P0/P1",
