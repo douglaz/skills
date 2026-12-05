@@ -103,13 +103,13 @@
     <header class="masthead">
       <p class="eyebrow">Bitcoin · On-Chain Payment Receipt</p>
       <p class="motto">Don't Trust · Verify</p>
-      <h1>Paid in Full,<em>Written in the Chain</em></h1>
+      <h1>{{headline}}</h1>
       <p class="figure">{{amount_sat}}<small>sats</small></p>
       {{fiat_figure}}
     </header>
 
     <section class="proclamation">
-      <p>Be it known that on the {{sent_prose}}, the node <b>{{sender}}</b> sent {{amount_sat}} satoshis{{fiat_worth}} to <b>{{recipient}}</b>. {{status_prose}} There was no clearing house and no bank holiday, and nobody's permission was needed.</p>
+      <p>Be it known that the node <b>{{sender}}</b> sent {{amount_sat}} satoshis{{fiat_worth}} to <b>{{recipient}}</b>. {{status_prose}} There was no clearing house and no bank holiday, and nobody's permission was needed.</p>
     </section>
 
     <section>
@@ -117,7 +117,7 @@
       <dl class="terms">
         <div><dt>Amount</dt><dd>{{amount_sat}} sat <span>({{amount_btc}} BTC)</span>{{fiat_amount}}</dd></div>
         <div><dt>Network fee</dt><dd>{{fee_sat}} sat <span>(paid by the sender)</span></dd></div>
-        <div><dt>Sent</dt><dd>{{sent_utc}}</dd></div>
+        <div><dt>{{time_label}}</dt><dd>{{time_utc}}</dd></div>
         <div><dt>Recipient</dt><dd>{{recipient}}</dd></div>
         <div class="wide"><dt>Status</dt><dd>{{status_short}}</dd></div>
       </dl>
@@ -126,7 +126,7 @@
     <section>
       <h2>The Proof</h2>
       <div class="proof">
-        <canvas class="seal" id="seal" role="img" aria-label="Seal generated from the transaction id, marked Paid"></canvas>
+        <canvas class="seal" id="seal" role="img" aria-label="Seal generated from the transaction id, marked {{seal_word}}" data-word="{{seal_word}}"></canvas>
         <div>
           <p>A Bitcoin payment is a public transaction. Anyone can look up the transaction id below in any block explorer, or in their own node, and see that output {{vout}} pays exactly {{amount_sat}} satoshis to the address shown. It proves that the coins went to that address, not who controls it: the names on this page are labels. An on-chain payment has no preimage, so unlike a Lightning receipt this page does not show that a particular invoice was settled.</p>
           <div class="field"><span>Transaction id</span><code id="txid">{{txid}}</code></div>
@@ -192,7 +192,7 @@
     for (const r of [0.14, 0.455, 0.475]) { x.beginPath(); x.arc(cx, cy, S * r, 0, Math.PI * 2); x.stroke(); }
     x.font = `${S * 0.085}px "IM Fell English SC", Georgia, serif`;
     x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.fillText('PAID', cx, cy + 1);
+    x.fillText(c.dataset.word.toUpperCase(), cx, cy + 1);
   }
   drawSeal();
   document.fonts?.ready.then(drawSeal);

@@ -965,20 +965,25 @@ def sat(n):
     return "{:,}".format(n)
 
 confs, height = int(t.get("num_confirmations") or 0), int(t.get("block_height") or 0)
-sent = datetime.datetime.fromtimestamp(int(t.get("time_stamp") or 0), datetime.timezone.utc)
+# lnd fills time_stamp with the block timestamp once the transaction is mined, and with the
+# time the wallet first saw it before that - never with "sent at" as such. Label it so.
+when = datetime.datetime.fromtimestamp(int(t.get("time_stamp") or 0), datetime.timezone.utc)
 issued = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-if confs > 0:
-    status_short = "Confirmed in block %s · %s at issue (%s)" % (
-        sat(height), "1 confirmation" if confs == 1 else "%s confirmations" % sat(confs), issued)
-    status_prose = "It was confirmed in block %s and had %s when this receipt was issued." % (
-        sat(height), "1 confirmation" if confs == 1 else "%s confirmations" % sat(confs))
-else:
-    status_short = "Broadcast, awaiting confirmation (as of %s)" % issued
-    status_prose = "It was broadcast, awaiting confirmation: when this receipt was issued it was in no block yet."
-
 ords = ("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth "
         "thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth").split()
-day = ords[sent.day - 1] if sent.day <= 20 else "twenty-" + ords[sent.day - 21] if sent.day < 30 else ["thirtieth", "thirty-first"][sent.day - 30]
+day = ords[when.day - 1] if when.day <= 20 else "twenty-" + ords[when.day - 21] if when.day < 30 else ["thirtieth", "thirty-first"][when.day - 30]
+when_prose = "the %s day of %s, %d, at %s UTC" % (day, when.strftime("%B"), when.year, when.strftime("%H:%M:%S"))
+if confs > 0:
+    n_confs = "1 confirmation" if confs == 1 else "%s confirmations" % sat(confs)
+    status_short = "Confirmed in block %s · %s at issue (%s)" % (sat(height), n_confs, issued)
+    status_prose = "It was confirmed in block %s, whose timestamp is %s, and had %s when this receipt was issued." % (
+        sat(height), when_prose, n_confs)
+    time_label, headline, seal_word = "Block time", "Paid in Full,<em>Written in the Chain</em>", "Paid"
+else:
+    status_short = "Broadcast, awaiting confirmation (as of %s)" % issued
+    status_prose = ("It was broadcast, awaiting confirmation: this node first saw it on %s, and when this "
+                    "receipt was issued it was in no block yet." % when_prose)
+    time_label, headline, seal_word = "First seen", "Payment Sent,<em>Awaiting Confirmation</em>", "Sent"
 
 filled = {k: html.escape(v) for k, v in {
     "amount_sat": sat(amount),
@@ -986,8 +991,9 @@ filled = {k: html.escape(v) for k, v in {
     "fee_sat": sat(int(t.get("total_fees") or 0)),
     "sender": sender,
     "recipient": to or address,
-    "sent_prose": "%s day of %s, %d, at %s UTC" % (day, sent.strftime("%B"), sent.year, sent.strftime("%H:%M:%S")),
-    "sent_utc": sent.strftime("%Y-%m-%d %H:%M:%S UTC"),
+    "time_label": time_label,
+    "time_utc": when.strftime("%Y-%m-%d %H:%M:%S UTC"),
+    "seal_word": seal_word,
     "status_short": status_short,
     "status_prose": status_prose,
     "vout": str(idx(o)),
@@ -995,6 +1001,7 @@ filled = {k: html.escape(v) for k, v in {
     "address": address,
     "raw_tx": raw.lower(),
 }.items()}
+filled["headline"] = headline  # fixed markup chosen above, no outside data
 # Only the public networks have a public explorer; a regtest link would point at nothing.
 paths = {"": "", "mainnet": "", "testnet": "testnet/", "testnet4": "testnet4/", "signet": "signet/"}
 if network in paths:

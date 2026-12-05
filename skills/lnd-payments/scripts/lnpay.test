@@ -333,8 +333,14 @@ desc="proof-onchain: without --to the recipient is the address"
 check grep -qF -- '<dd>bcrt1qpayee</dd>' "$tmp/oc.html"
 desc="proof-onchain: confirmed shows block height and confirmations at issue"
 check grep -qF -- 'Confirmed in block 2,000,123 · 6 confirmations at issue' "$tmp/oc.html"
-check grep -qF -- 'confirmed in block 2,000,123 and had 6 confirmations when this receipt was issued' "$tmp/oc.html"
-check test "$(grep -cF -- 'awaiting confirmation' "$tmp/oc.html")" -eq 0
+check grep -qF -- 'confirmed in block 2,000,123, whose timestamp is the seventeenth day of September, 2026, at 00:51:23 UTC, and had 6 confirmations when this receipt was issued' "$tmp/oc.html"
+check test "$(grep -ciF -- 'awaiting confirmation' "$tmp/oc.html")" -eq 0
+desc="proof-onchain: a confirmed receipt says paid and written in the chain"
+check grep -qF -- '<h1>Paid in Full,<em>Written in the Chain</em></h1>' "$tmp/oc.html"
+check grep -qF -- 'data-word="Paid"' "$tmp/oc.html"
+desc="proof-onchain: lnd's time_stamp is shown as the block time once confirmed, never as a send time"
+check grep -qF -- '<dt>Block time</dt><dd>2026-09-17 00:51:23 UTC</dd>' "$tmp/oc.html"
+check test "$(grep -cF -- '<dt>Sent</dt>' "$tmp/oc.html")" -eq 0
 desc="proof-onchain: says what it proves, gives a self-check and the raw tx"
 check grep -qF -- 'not who controls it' "$tmp/oc.html"
 check grep -qF -- 'has no preimage' "$tmp/oc.html"
@@ -355,6 +361,13 @@ desc="proof-onchain: unconfirmed says broadcast, awaiting confirmation, and name
 check grep -qF -- '<dd>Broadcast, awaiting confirmation (as of' "$tmp/unconf.html"
 check grep -qF -- 'It was broadcast, awaiting confirmation' "$tmp/unconf.html"
 check test "$(grep -cF -- 'in block' "$tmp/unconf.html")" -eq 0
+desc="proof-onchain: an unconfirmed receipt claims neither the chain nor paid in full"
+check grep -qF -- '<h1>Payment Sent,<em>Awaiting Confirmation</em></h1>' "$tmp/unconf.html"
+check grep -qF -- 'data-word="Sent"' "$tmp/unconf.html"
+check test "$(grep -cE -- 'Written in the Chain|Paid in Full|data-word="Paid"' "$tmp/unconf.html")" -eq 0
+desc="proof-onchain: an unconfirmed time_stamp is shown as when the node first saw it"
+check grep -qF -- '<dt>First seen</dt><dd>2026-09-17 00:51:23 UTC</dd>' "$tmp/unconf.html"
+check grep -qF -- 'this node first saw it on the seventeenth day of September, 2026' "$tmp/unconf.html"
 desc="proof-onchain: the outside output is found past a change output with no output_index"
 check grep -qF -- '<span>Paid to (output 1)</span><code>bcrt1qpayee&lt;b&gt;</code>' "$tmp/unconf.html"
 desc="proof-onchain: regtest gets no public explorer link"

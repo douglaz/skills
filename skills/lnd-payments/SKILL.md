@@ -359,8 +359,10 @@ Use `scripts/lnpay proof-onchain <txid> --to <label> --html out.html --png out.p
 for a receipt of a send made with `sendonchain` (the `txid` it reported). It
 fills `assets/proof-of-payment-onchain.html` from the node's own wallet record
 (`lncli listchaintxns`), not from an explorer: amount and address of the paid
-output, network fee, send time, confirmation status, and the raw signed
-transaction.
+output, network fee, confirmation status, and the raw signed transaction. lnd
+dates a mined transaction by its block's timestamp and an unconfirmed one by
+when the wallet first saw it, so the page labels the time "Block time" or
+"First seen", never a send time.
 
 - The paid output is the one that does not pay this wallet's own address. When
   the transaction pays several outside addresses, it refuses and lists their
@@ -370,7 +372,8 @@ transaction.
   has no output outside the wallet (change only), or `--vout` names a missing
   output or this wallet's own change.
 - An unconfirmed transaction can be certified; the page then says "broadcast,
-  awaiting confirmation". A confirmed one shows the block height and the
+  awaiting confirmation" and its headline and seal say sent, not paid in the
+  chain. A confirmed one shows the block height and the
   confirmation count at the time the receipt was issued.
 - The page says what it proves: the coins went to that address, not who
   controls it, and there is no preimage, so it does not show that a particular
