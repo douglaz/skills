@@ -1006,7 +1006,8 @@ filled["headline"] = headline  # fixed markup chosen above, no outside data
 paths = {"": "", "mainnet": "", "testnet": "testnet/", "testnet4": "testnet4/", "signet": "signet/"}
 if network in paths:
     url = "https://mempool.space/%stx/%s" % (paths[network], txid)
-    filled["explorer"] = "<a href=\"%s\">%s</a>" % (html.escape(url), html.escape(url[len("https://"):]))
+    # The visible text is the whole URL: a receipt never shortens the txid or the address.
+    filled["explorer"] = "<a href=\"%s\">%s</a>" % (html.escape(url), html.escape(url))
 else:
     filled["explorer"] = "no public explorer for %s - ask a node on that network" % html.escape(network)
 # --fiat is a label the operator supplies for what the payment was worth; lnd knows nothing of it.
