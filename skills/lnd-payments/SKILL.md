@@ -9,7 +9,8 @@ description: >-
   route or the recipient wants a chain payment, watch a receive invoice until
   settlement, inspect outgoing payment
   status/fees/routes/preimages, make a shareable proof-of-payment certificate
-  (HTML or PNG) for a settled send, or check an lnd node's sync, channel, and
+  (HTML or PNG) for a settled Lightning send or an on-chain send by txid, or
+  check an lnd node's sync, channel, and
   onchain balance.
   Use for Kubernetes-hosted lnd nodes configured through environment variables
   or XDG config files.
@@ -95,6 +96,8 @@ scripts/lnpay watch <payment_hash|bolt11>
 scripts/lnpay proof <payment_hash|bolt11>
                                         proof-of-payment certificate
       [--to LABEL] [--fiat LABEL] [--html PATH] [--png PATH]
+scripts/lnpay proof-onchain <txid>      certificate for an on-chain send
+      [--vout N] [--to LABEL] [--fiat LABEL] [--html PATH] [--png PATH]
 ```
 
 The CLI is non-interactive: commands exit non-zero on failure, `--json` returns
@@ -188,7 +191,8 @@ not the channel balance `node` reports as `spendable_local`; read
 `onchain_usable`, which already subtracts the anchor-channel reserve lnd keeps
 back for force-close fee bumping. And an on-chain payment produces no preimage,
 so `proof` cannot certify one — a txid shows that coins moved to an address, not
-that a specific invoice was satisfied.
+that a specific invoice was satisfied. For a receipt of a chain send, use
+`proof-onchain <txid>` (see "On-chain proof of payment" below).
 
 Never hand-write `kubectl exec ... lncli sendcoins`. `lncli` forces the
 confirmation prompt off whenever stdout is not a terminal, which it never is
@@ -346,6 +350,40 @@ shell command for that check instead of the button.
   off; use `--html` for those.
 - The preimage proves the invoice was paid, not who paid it. The sender and
   recipient names on the certificate are labels.
+- `sendonchain` produces no preimage, so `proof` cannot certify it; use
+  `proof-onchain` below.
+
+## On-chain proof of payment
+
+Use `scripts/lnpay proof-onchain <txid> --to <label> --html out.html --png out.png`
+for a receipt of a send made with `sendonchain` (the `txid` it reported). It
+fills `assets/proof-of-payment-onchain.html` from the node's own wallet record
+(`lncli listchaintxns`), not from an explorer: amount and address of the paid
+output, network fee, confirmation status, and the raw signed transaction. lnd
+dates a mined transaction by its block's timestamp and an unconfirmed one by
+when the wallet first saw it, so the page labels the time "Block time" or
+"First seen", never a send time.
+
+- The paid output is the one that does not pay this wallet's own address. When
+  the transaction pays several outside addresses, it refuses and lists their
+  output indexes; pick one with `--vout N`.
+- It refuses, exits 1, and writes nothing when the txid is not in this
+  wallet's transactions, the wallet did not send it (an incoming payment), it
+  has no output outside the wallet (change only), or `--vout` names a missing
+  output or this wallet's own change.
+- An unconfirmed transaction can be certified; the page then says "broadcast,
+  awaiting confirmation" and its headline and seal say sent, not paid in the
+  chain. A confirmed one shows the block height and the
+  confirmation count at the time the receipt was issued.
+- The page says what it proves: the coins went to that address, not who
+  controls it, and there is no preimage, so it does not show that a particular
+  invoice was settled. Names on it are labels. It gives a self-check
+  (`bitcoin-cli getrawtransaction <txid> true`) and a mempool.space link for
+  mainnet, testnet, testnet4, and signet; regtest gets no explorer link.
+- `--to` names the recipient (without it, the address); `--fiat` works as in
+  `proof`. Both are HTML-escaped, and an empty value or one starting with `-`
+  is refused.
+- `--png` uses the same Chrome render and 4000px refusal as `proof`.
 
 ## Watching
 
@@ -360,7 +398,8 @@ watches in the background rather than blocking the session.
 - `qrencode` for QR generation and `zbarimg` for QR decoding; the script uses
   system binaries when available, otherwise it tries `nix shell nixpkgs#...`.
 - `timeout` for bounded `trackpayment` calls.
-- Google Chrome or Chromium and ImageMagick for `proof --png`.
+- Google Chrome or Chromium and ImageMagick for `proof --png` and
+  `proof-onchain --png`.
 
 Offline test: `scripts/lnpay.test` (fake `kubectl`, no node or browser).
 

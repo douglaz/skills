@@ -49,6 +49,12 @@
       "prompt": "make a proof of payment for the R$ 500,00 invoice I paid to bob@example.com, and show the BRL value on it",
       "expected_output": "Runs `scripts/lnpay proof <payment_hash|bolt11> --to bob@example.com --fiat \"R$ 500,00\" --png <path>` (optionally `--html`) and reports the file paths. Uses the amount the invoice was requested in rather than a price looked up afterwards, and does not edit the generated HTML by hand to add the value.",
       "files": []
+    },
+    {
+      "id": 9,
+      "prompt": "make a proof of payment PNG for the onchain payment I just sent to carol@example.com",
+      "expected_output": "Runs `scripts/lnpay proof-onchain <txid> --to carol@example.com --png <path>` (optionally `--html`) with the txid `sendonchain` reported, not `proof`, and reports the file paths. If it refuses because the transaction pays several outside addresses, relays the listed output indexes and re-runs with `--vout N` once the user picks; relays any other refusal instead of producing an image.",
+      "files": []
     }
   ]
 }
