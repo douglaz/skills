@@ -47,14 +47,15 @@ The fast lane removes test gates, never safety gates.
 
 ## Roles
 
-- **Manager** runs the lane: a sol manager at effort high, per
-  [delegate-to-manager section 7](../delegate-to-manager/SKILL.md#7-a-sol-manager). It writes task files,
+- **Manager** runs the lane, chosen as [delegate-to-manager section 1](../delegate-to-manager/SKILL.md#1-set-up)
+  step 3 says: the owner's choice for the session or the project, with no default. A sol manager runs as
+  [delegate-to-manager section 7](../delegate-to-manager/SKILL.md#7-a-sol-manager) says. It writes task files,
   launches codex and the readers, judges findings, commits, deploys and runs the live test.
   - A manager runs its part of the lane, every iteration until the live test is perfect. Each iteration continues
     what the last one started, so the lane is one task with no boundary to clear at.
   - A lane can run several managers, one per role, as delegate-to-manager's "Several managers in one lane" says. Only
-    the lead manager deploys, promotes and merges. The assistant relays peer hand-offs and questions through
-    section 7's resume turns; managers cannot receive messages mid-turn.
+    the lead manager deploys, promotes and merges. For sol managers the assistant relays peer hand-offs and
+    questions through section 7's resume turns; they cannot receive messages mid-turn.
   - Never replace it for context size. If it stops mid-lane, resume it; spawn one replacement only if the resume is
     refused, and point it at the lane's state file.
   - A [cfastlane filter handoff](../cfastlane/SKILL.md#the-loop-fastlanes-order) uses an Opus manager

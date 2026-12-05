@@ -23,13 +23,16 @@ waits and return to tests. This skill is a delta on it and must be installed bes
 |---|---|---|
 | Session | One codex `gpt-6.2-sol` session at effort high plans, codes, builds and writes the handoff. Resume it for repairs; never restart it. No separate manager or implementer. | One session holds the packet's context. |
 | Commit | The session never commits. The assistant runs `close.py`, keeping its banned-text and allowed-path scans. | Commit checks stay mechanical. |
-| Review ownership | The session writes the fixed brief, reviews a complete candidate, judges, repairs and re-reviews under fastlane's round caps. It batches owner calls before lowering a reviewer's P0/P1 or deciding a raised P0/P1 must stay open outside the round-cap rule. | The owner chose the session as judge, with these guards. |
-| Tokens | Measure and report per role; never impose a token cap, checkpoint or stop. | Report the cost of finished work. |
+| Review ownership | The session writes the fixed brief, reviews a complete candidate, judges first, repairs and re-reviews under fastlane's round caps. It batches owner calls before lowering a reviewer's P0/P1 or deciding a raised P0/P1 must stay open outside the round-cap rule. The assistant reads `PKT/judgement.md` every round and can overrule any rating through a resume note; lowering a P0/P1 still needs file:line evidence. | The owner chose the session as first judge and the assistant to overrule, with these guards. |
+| Tokens | Measure per role and record one cost line; report it to the owner only when asked; never impose a token cap, checkpoint or stop. | Record the cost of finished work. |
 | Scope | One bounded change, called a packet. | Use fastlane for an open-ended lane or several managers. |
 
-The assistant starts and resumes the session, reads its report and final review round, relays owner
-calls, and performs the commit, deploy, live-test and close-out steps. It neither launches reviewers
-nor judges findings. It writes one page of scope; the session plans its own work. The session never
+The assistant starts and resumes the session, reads its report, its final review round and each
+round's `judgement.md`, relays owner calls, and performs the commit, deploy, live-test and close-out
+steps. It launches no reviewers for the session. The session judges first and the assistant
+overrules (owner, 2026-12-05: "the session judges first, the assistant overrules"): to change a
+rating, the assistant names the finding, its rating and the reason in a resume note, with
+file:line evidence to lower a P0/P1. It writes one page of scope; the session plans its own work. The session never
 commits, pushes, deploys or writes the tracker; it launches other models only through the reviewer
 launcher. Reviewers are the same panel as fastlane: **opus
 and sol by default, plus grok and neon when their one-word probes answer**. astra and fable are
@@ -101,7 +104,9 @@ Write `PKT/config.json` (only `name` and `worktree` are required):
 ```
 
 Write `PKT/task.md` using [references/prompts.md](references/prompts.md) and keep fastlane's test
-suspension with its exception for task-required checks.
+suspension with its exception for task-required checks. When the assistant relays an owner decision
+to the session, it also adds it, in the owner's words and dated, to the task's `## Owner decisions`
+section (owner, 2026-12-05), so every later turn and resume reads it.
 
 ## The loop: fastlane's order
 
@@ -131,8 +136,15 @@ live-run output directories each round; keep earlier findings and judgments for 
    also exits 4, move the packet and its existing work to fastlane with an Opus manager.
    The assistant does this directly and tells the owner in one line.
    The assistant may append to `PKT/notes.md` during a turn. The session reads it before each
-   review round, each repair and its handoff. For an urgent change, stop the session unit with
-   `systemctl --user stop UNIT`, then resume with a note. A wait exiting 1 after that stop is expected.
+   review round, each repair and its handoff. The assistant may also edit the worktree itself,
+   carefully, and tells the session through `notes.md` or the next resume note. For an urgent
+   change, stop the session unit with `systemctl --user stop UNIT`, then resume with a note. A wait
+   exiting 1 after that stop is expected.
+   While a turn runs, the assistant watches it with delegate-to-manager section 4's silence check:
+   the codex turn's `out`, or on the Claude engine, which writes no `out` (bead skl-qlgo), the
+   transcript of the session id in the turn's `err`: `~/.claude/projects/<worktree path, each
+   character other than a letter or digit as ->/<session id>.jsonl`, where `scripts/meter.py` finds
+   it. 30 quiet minutes means look first, not stop.
 2. **Review** (step 3), by the session, once the candidate is complete (see "Stopping early"):
    Before each review, put the required check commands and exits for its candidate in
    `PKT/handoff.md`. Refresh checks a repair can affect before re-review.
@@ -189,22 +201,24 @@ live-run output directories each round; keep earlier findings and judgments for 
    `scripts/close.py PKT commit` again before filing follow-ups. Any resulting product fix goes through
    review, script commit and live test again. Push, PR and merge only as the project's rule
    allows. The merge lane uses [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
-   Take the readings below and report the result, findings, missing seats and cost.
+   Take the readings below, write them as the packet's one cost line in `brief-log.md`, and report
+   the result, findings and missing seats. Give the owner the cost only when asked (owner,
+   2026-12-05).
 
 Use fastlane's wait record and busy check unchanged: session and review units are `other`, and
 nothing about naming the lane folder a packet changes the guards. Set `FASTLANE_MANAGER` to the
-coordinator's name for recorded waits. `wait.sh` takes seconds. Pass `3300` for 55 minutes. Use its
+assistant's name for recorded waits. `wait.sh` takes seconds. Pass `3300` for 55 minutes. Use its
 bounded polling and wait hand-off rules, re-arming on 124. Never override a busy deploy or live run.
 
 ## Measuring tokens
 
-Measure without limiting anything. At close-out, report new tokens (uncached input plus output)
-for each role, with total tokens as a diagnostic:
+Measure without limiting anything. At close-out, record new tokens (uncached input plus output)
+for each role, with total tokens as a diagnostic, in the cost line:
 
 - `scripts/meter.py PKT`: the combined session.
 - `scripts/meter.py PKT --phase review`: reviewers, including earlier rounds (keep `review-start`).
 - `scripts/meter.py --claude-transcript <your transcript> --since <packet start, ISO UTC>`:
-  the coordinating session when it is Claude. For a different transcript format use the
+  the assistant's session when it is Claude. For a different transcript format use the
   project's token ledger.
 
 The meter selects the combined session by its recorded session ID and excludes that ID from

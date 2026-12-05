@@ -4,17 +4,20 @@ Copy this to a `mktemp -d /var/tmp/compressed/<project>-manager-XXXXXX` folder a
 (`mktemp -d /var/tmp/<project>-manager-XXXXXX` on a machine without `/var/tmp/compressed`) and fill
 each `<…>`. Delete unused sections, but never "Review findings". Keep current scope, open
 defects, applicable owner decisions and hard safety lines; point to history only when relevant.
+Save the last part, after the brief, as `state.md` beside it.
 
-The brief says what holds now. `brief-log.md`, beside it, says what happened.
-- Only the assistant edits the brief. Managers append to the log when the assistant or this brief
-  asks, and still report results, blockers and decisions to the assistant. Log entries and old
-  copies grant no current authority.
-- Rewrite "Current state" at each phase boundary and before every clear, with the items SKILL.md
-  section 3 "Clearing safely" lists. Replace it rather than append to it; keep it to about 4 KB.
-  If the old Current state still holds an owner decision, a safety line or the lane line (every
-  brief written before this text does), move each to its own section first; replacing is what
-  drops them. Before replacing it, append to `brief-log.md` each past event it records that the
-  log lacks, with its evidence path.
+The brief says what holds now: standing rules, owner decisions and safety lines. `state.md`, beside
+it, says what is live and what is next. `brief-log.md`, beside it, says what happened.
+- Only the assistant edits the brief and `state.md`. Managers append to the log when the assistant
+  or this brief asks, and still report results, blockers and decisions to the assistant. Log
+  entries and old copies grant no current authority.
+- Rewrite `state.md` whenever what is live or what is next changes, the assistant's own operations
+  included, and before every clear, with the items SKILL.md section 3 "Clearing safely" lists.
+  Replace it rather than append to it; keep it to about 4 KB. Before replacing it, append to
+  `brief-log.md` each past event it records that the log lacks, with its evidence path.
+- A brief written before `state.md` existed has a "Current state" section. Move each owner
+  decision, safety line or lane line in it to its own section, the rest to `state.md`, then delete
+  the section.
 - A decision leaves the brief only when the owner's newer words replace it (only the part they
   replace), it was a one-off now carried out, or it has expired. Its old text goes to the log. If
   unsure, keep it and ask. Only the owner's words turn the drain lane on or widen its scope.
@@ -22,8 +25,8 @@ The brief says what holds now. `brief-log.md`, beside it, says what happened.
   empty, and in any session where the owner hasn't chosen drain.
 - The log is append-only, one line per event: `- <UTC timestamp> <what happened>; <evidence path>`.
   Put evidence in files and give their paths. Grep the log or read its tail; don't read it whole.
-- At each task boundary, and before each spawn, sol resume turn or clear, check the brief with
-  `wc -c`. Over 32 KB, trim it first: move what no longer holds to the log. Never drop an in-force
+- At each task boundary, and before each spawn, sol resume turn or clear, check the brief and
+  `state.md` with `wc -c`. Over about 4 KB, rewrite `state.md` shorter. Over 32 KB, trim the brief first: move what no longer holds to the log. Never drop an in-force
   decision, a safety line or state needed to resume just to get under; if those don't fit, keep them
   and tell the owner the size.
 
@@ -33,7 +36,9 @@ The brief says what holds now. `brief-log.md`, beside it, says what happened.
 
 You are the **manager** for `<repo path>` (<forge repo>, <PUBLIC|private>). You do the work: <grilling,
 triage, panels, rloop Runs, edits, reviews, PRs>. You report to the **assistant** (the main session),
-who relays to the **owner**. You never talk to the owner directly.
+who directs the work and relays to the **owner**. You never talk to the owner directly. The
+assistant may also edit the repo itself; it tells you through a message or <notes.md or the next
+resume note>. `state.md` beside this brief says what is live and what is next.
 
 <Only in a lane with several managers:> Your role: <role>. Your id range for unfiled follow-ups: <range,
 e.g. F200-F299>. The lead manager is <name>; only it merges, deploys and promotes. Message a peer only to hand off work or ask a question, with one line in
@@ -58,10 +63,12 @@ Memory dir: `<memory dir>`. Consult it by activity:
 | launch an rloop Run | `<rloop launch files>` |
 | run gates | `<gate rules, e.g. no-pipe>` |
 | open or land a PR | `<PR / bot-gate files>` |
+| need what is live or next | `state.md` beside this brief |
 | need what happened earlier | `brief-log.md` beside this brief, then `<project memory file>` (grep them; don't read them whole) |
 
 Don't write to the memory dir; tell the assistant what should be remembered. Only the assistant
-edits this brief. Record finished steps and job paths as one line each in `brief-log.md`.
+edits this brief and `state.md`. Record finished steps and job paths as one line each in
+`brief-log.md`.
 
 ## Owner decisions in force
 
@@ -220,6 +227,16 @@ permit unrelated tracker changes or reuse evidence for changed software.
   folder, never clear a reused one with a wildcard; delete the build output in your `mktemp` folders
   before the Run ends."
 - Gate in a `mktemp -d` clone, logs outside it; delete the whole clone once its verdict is recorded.
+- <In a public repo, unless the assistant switched it off for this task:> Before each push, run the
+  commit check and push only on exit 0:
+  `python3 -I <skills dir>/cfastlane/scripts/close.py range <brief folder>/commit-check.json <base>`.
+  `<base>` is the commit the remote branch points to now, or the base branch's remote tip for a
+  branch not yet pushed, so every commit the push sends is in `<base>..HEAD`.
+  It scans every commit in `<base>..HEAD`: each message, trailers included, against
+  `banned_message`; each added line against `banned_text`; each changed path against
+  `allowed_paths`. The config beside this brief: `{"worktree": "<repo path>", "banned_message":
+  "<attribution trailers, and AI, Claude and assistant-tool mentions>", "banned_text": "<text never committed>",
+  "allowed_paths": [<path prefixes this task may change>]}`.
 - <production systems or accounts never to touch, by name>
 - <what must be redacted from anything committed to a public repo>
 - <where raw logs and secrets stay>
@@ -245,10 +262,21 @@ grill through `grill-with-docs`, not bare `grilling`.
   forces. Preference, scope, priority and cost questions go straight to the owner. Then ask with the
   tally: each reader's pick, its strongest argument, and any claim of yours a reader broke.
 - End a turn only on a question, a report or a wait. Write routine status to `brief-log.md`.
+- **Stop early only for a named obstacle:** evidence that a requirement can't be met as written;
+  one specific step that failed, with what was tried; a run or decision reserved for the assistant
+  or the owner; or the time limit. Work that merely remains is not a reason to stop, and a fix the
+  task already requires is not an owner call. The assistant judges what to do with each stop.
+- <Only for a delegate that can message mid-turn:> Send news that needs no decision (a panel
+  launched, a round's result, a gate verdict, a PR link) to the assistant mid-turn with
+  `SendMessage` to `<assistant name>`, and keep working. Real news only: each message wakes the
+  assistant. A question that needs a decision still ends the turn under the stop rule above.
 - When something finishes, end your turn with a short report: the outcome in one sentence, then a
   few bullets on what changed (files, commits, ticket states), what's next, and anything the owner
   must decide. Leave out mechanical detail unless it failed. Batch small results into one report,
   and never repeat a result a peer manager already sent.
+- Every report names any commit that landed after your panel last read the code: the reviewed
+  commit, the final tip and what changed between them. The assistant decides whether it needs
+  another look.
 - If a tool call is denied, report the whole command. Don't work around it.
 
 ## Long waits
@@ -258,7 +286,8 @@ supervised units that write an exit file, and record the unit, out/err/exit path
 `brief-log.md` so the assistant can recover if your turn exits. For PR bot rounds and CI, use
 `pr-with-codex-bot-review`'s `scripts/pr-watch <N>` on the PR's branch. Keep the existing safety,
 review, CI and merge gates; re-read the Merge lane before merging. Return for a required decision or
-a completed phase too.
+a completed phase too. Start from fastlane's `scripts/launch-unit.sh` and `scripts/wait.sh`; they work
+outside a lane too.
 
 - **As a subagent manager,** arm your own wait before you end a turn that leaves a job running: one
   background command that returns when the job's exit file appears or at a deadline of at most 55
@@ -277,7 +306,11 @@ saved unit and turns an escaped `$$VAR` into a PID. Use either
 `ExecStopPost=/bin/sh -c 'printenv SERVICE_RESULT EXIT_CODE EXIT_STATUS | xargs > <dir>/exit'` or a
 helper script.
 
-## Current state
+---
+
+# State — <project>
+
+<Save this part as `state.md` beside the brief. Only the assistant rewrites it.>
 
 - As of <UTC timestamp>: <current phase, live unit or completed result path, next action>.
   Check liveness and completion against the unit, exit file and job result before

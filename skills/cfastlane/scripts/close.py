@@ -3,6 +3,16 @@
 
   close.py PKT check    print the scans, commit nothing (exit 1 with the reasons when a scan blocks)
   close.py PKT commit   the same scans, then commit and write the commit id to PKT/candidate
+  close.py range CONFIG BASE
+                        the commit check for a delegate that commits itself: scan every commit in
+                        BASE..HEAD before it is pushed, commit nothing (exit 1 with the reasons)
+
+Range mode reads CONFIG, a JSON file ("worktree"; optional "banned_text", matched without case
+against each commit's added lines; optional "banned_message", matched without case against each
+commit's full message, trailers included, and defaulting to "banned_text"; optional
+"allowed_paths", path prefixes every changed file must fall under). It has no PKT/base or
+candidate precondition. Each commit is scanned against its first parent (a root commit against
+the empty tree), so a line added and removed again within the range is still caught.
 
 Reads PKT/config.json ("worktree"; optional "banned_text", a regular expression matched without
 case against added lines and the commit message; optional "allowed_paths", a list of path prefixes
@@ -24,7 +34,75 @@ import sys
 from pathlib import Path
 
 
+EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
+
+def check_range(config, base):
+    """Scan every commit in BASE..HEAD: messages, added lines and changed paths. Commits nothing."""
+    cfg = json.loads(Path(config).read_text())
+    wt = cfg['worktree']
+
+    def git(*args):
+        done = subprocess.run(['git', '-C', wt, *args], capture_output=True)
+        if done.returncode:
+            sys.exit(f'git {" ".join(args)} failed: ' + done.stderr.decode(errors='replace').strip())
+        return done.stdout
+
+    head = git('rev-parse', '--verify', 'HEAD^{commit}').decode().strip()
+    base = git('rev-parse', '--verify', base + '^{commit}').decode().strip()
+    commits = git('rev-list', '--reverse', f'{base}..{head}').decode().split()
+    banned = cfg.get('banned_text')
+    banned_message = cfg.get('banned_message', banned)
+    allowed = cfg.get('allowed_paths')
+    print(f'== {len(commits)} commits in {base[:12]}..{head[:12]}')
+    blocked = []
+    for sha in commits:
+        parents = git('rev-list', '--parents', '-n', '1', sha).decode().split()[1:]
+        parent = parents[0] if parents else EMPTY_TREE
+        short = sha[:12]
+        message = git('log', '-1', '--format=%B', sha).decode(errors='replace')
+        subject = message.splitlines()[0] if message.strip() else ''
+        print(f'-- {short} {subject}')
+        if banned_message:
+            hits = [l for l in message.splitlines() if re.search(banned_message, l, re.I)]
+            if hits:
+                print('   banned text in the message:\n' + '\n'.join('     ' + l for l in hits))
+                blocked.append(f'{short}: banned text in the commit message')
+        if banned:
+            # --text: a file git would call binary (a NUL byte, a -diff attribute, a binary driver)
+            # still shows its added lines.
+            diff = git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--text', '--no-renames',
+                       '--ignore-submodules=none', '-U0', parent, sha)
+            # Added lines are the `+` lines inside hunks; `+++ b/path` headers come before the first
+            # `@@` of each file, so content that itself starts with `++` is still scanned. Split on
+            # newlines only: a carriage return inside a line must not start a new record.
+            added, in_hunk = [], False
+            for l in diff.decode(errors='replace').split('\n'):
+                if l.startswith('diff --git '):
+                    in_hunk = False
+                elif l.startswith('@@'):
+                    in_hunk = True
+                elif in_hunk and l.startswith('+'):
+                    added.append(l)
+            # Match the content without git's `+` and a CRLF file's line-ending CR, so `$` anchors hold.
+            hits = [l for l in added if re.search(banned, l[1:].removesuffix('\r'), re.I)]
+            if hits:
+                print('   banned text in added lines:\n' + '\n'.join('     ' + l for l in hits))
+                blocked.append(f'{short}: banned text in added lines')
+        if allowed:
+            names = git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', parent, sha).split(b'\0')
+            outside = [os.fsdecode(n) for n in names if n and not any(os.fsdecode(n).startswith(p) for p in allowed)]
+            if outside:
+                print('   files outside the allowed paths:\n' + '\n'.join('     ' + repr(f)[1:-1] for f in outside))
+                blocked.append(f'{short}: files outside the allowed paths')
+    if blocked:
+        sys.exit('blocked: ' + '; '.join(blocked))  # exit status 1 with the reasons on stderr
+    print('commit check passed')
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == 'range':
+        return check_range(sys.argv[2], sys.argv[3])
     if len(sys.argv) != 3 or sys.argv[2] not in ('check', 'commit'):
         sys.exit(__doc__)
     pkt, mode = Path(sys.argv[1]).resolve(), sys.argv[2]
