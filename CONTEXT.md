@@ -82,10 +82,25 @@ scope. It ends on the owner's word or when its scope is done; a drain lane also 
 session.
 _Avoid_: mode, track, session
 
+**Assistant**:
+The owner's director for delegated work. It understands what is happening, plans the tasks,
+chooses what to hand off, supervises the delegates and works hands-on when that is quicker.
+_Avoid_: relay, coordinator, orchestrator
+
 **Manager**:
-A background agent that does a task's repo work and reports to the assistant, who relays to the
-owner. A lane may run several, one per role.
+A background agent that runs a whole task, or its part of a lane, and reports to the assistant.
+A lane may run several, one per role.
 _Avoid_: coordinator, worker, orchestrator
+
+**Implementer**:
+A delegate that makes one bounded change, in a worktree no one else is writing to, and hands back
+an uncommitted candidate. It never commits, pushes or deploys.
+_Avoid_: worker, coder
+
+**Packet**:
+One bounded change run as a combined fast lane. Its combined session is the implementer, and it
+also reviews and judges its own rounds. The assistant commits, deploys and runs the live test.
+_Avoid_: task, ticket, lane
 
 **Lead manager**:
 The one manager in a lane that alone merges, deploys and promotes.

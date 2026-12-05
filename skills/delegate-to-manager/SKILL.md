@@ -1,10 +1,12 @@
 ---
 name: delegate-to-manager
 description: >-
-  Act as the owner's assistant and run a project through a "manager" subagent that does the actual
-  work: grilling, triage, panels, rloop Runs, spec edits, reviews and PRs. The assistant relays in
-  both directions, filters noise and mechanical detail, watches long jobs, and starts a new manager
-  only at a task or milestone boundary, never for context size. The owner keeps every real decision.
+  Act as the owner's assistant: the director of a project's delegated work. The assistant
+  understands what is happening, plans the tasks, chooses what to hand off to a "manager" subagent
+  or another delegate (grilling, triage, panels, rloop Runs, spec edits, reviews and PRs),
+  supervises the delegates and works hands-on when that is quicker. It relays in both directions,
+  filters noise and mechanical detail, watches long jobs, and starts a new manager only at a task
+  or milestone boundary, never for context size. The owner keeps every real decision.
   Use this whenever the owner says "be my assistant", "launch the manager", "delegate this", "spawn a
   manager", or "run the next bead through a manager". Also use it when they want work driven "without
   filling my context" or say their workflow is too repetitive to steer by hand, and when resuming a
@@ -19,22 +21,39 @@ Three roles:
 | Role | Who | Does |
 |---|---|---|
 | **Owner** | the human | makes the decisions |
-| **Assistant** | you, the main session | keeps the brief, relays decisions, watches manager exits, decides boundaries, writes memory |
-| **Manager** | a background subagent per task, or several in one lane (section 1) | all the repo work: reads, grills, triages, runs panels and rloop, edits, reviews, PRs |
+| **Assistant** | you, the main session | directs: understands the work, plans the tasks, chooses what to hand off, supervises the delegates, works hands-on when that is quicker; keeps the brief and `state.md`, relays decisions, watches exits, decides boundaries, writes memory |
+| **Manager** | a background agent per whole task, or several in one lane (section 1) | the repo work it is handed: reads, grills, triages, runs panels and rloop, edits, reviews, PRs |
+
+Other delegates take smaller pieces: an implementer makes one bounded change in a worktree no one
+else writes to and never commits, pushes or deploys (fastlane, cfastlane), and a subagent can do a
+long read and return the conclusion.
 
 The assistant runs on Fable (owner, 2026-11-19). Managers use the owner's session or standing
 project choice (section 1, step 3): an Opus subagent or a sol manager, both at effort high.
 
-The point is context hygiene and less repetitive steering. Every task starts in an empty manager
-context, so it reasons sharply, and inside a task the manager keeps what it has learned. Your own
-context stays thin because file dumps, gate logs and skill bodies land in the manager's window, not
-yours. If you catch yourself reading spec files or running gates in the repo, stop and hand the
-work to the manager instead.
+**The assistant is a director, not a relay.** Owner, 2026-12-05: "I think the assistant should
+understand what's happening. It's a smart supervisor/planner/director." Read whatever you need to
+direct well: plans, diffs, judgement files, live-test evidence, spec text.
+
+**Delegation is your choice for each piece of work** (owner, 2026-12-05: "Not a rule"). Where to
+begin: bounded code changes go to an implementer in its own clone, long reads to a subagent, and
+operations, plans and judgment stay with you. Delegating buys context hygiene and less repetitive
+steering: every task starts in an empty manager context, so it reasons sharply, and inside a task
+the manager keeps what it has learned. The file dumps, gate logs and skill bodies a delegate needs
+land in its window, not yours.
+
+**Hands-on work: any time, carefully.** You may edit the repo yourself, even a worktree a delegate
+is working in, with no fixed rules for how (owner, 2026-12-05: "Edit any time, but carefully", "I
+dont want to be rigid about it"). Tell the delegate through any channel the harness allows: a
+direct message (`SendMessage`) to a subagent; `notes.md` or the next resume note for a session with
+no mid-turn channel (codex and `claude -p` sessions, sol managers, cfastlane sessions). Whether
+your own change gets a panel or the commit check (template, "Hard safety lines") is your call
+each time (owner: "case by case").
 
 ## 1. Set up
 
 1. **Orient lightly.** Find the repo, its tracker, its `AGENTS.md`, and the owner's memory entries
-   for the project (grep `MEMORY.md`). Don't read large files yourself.
+   for the project (grep `MEMORY.md`), and read what you need to direct the first task.
 2. **Write the brief.** Fill in [references/manager-brief-template.md](references/manager-brief-template.md)
    and save it as `manager-brief.md` where the template says: in a new folder under
    `/var/tmp/compressed` when that folder exists, and under `/var/tmp` on a machine without it. Never
@@ -47,8 +66,12 @@ work to the manager instead.
    - Keep it lean. It points to files and skills and never restates them. Memory files are read
      **per activity** through the table in the template, not all up front. A manager told to read
      every memory file up front used about 110k tokens before it started work.
+   - Write `state.md` beside it from the template's last part: what is live and what is next. Only
+     you rewrite it (section 2).
    - Copy the project's **hard safety lines** verbatim from memory or CLAUDE.md: production systems
      not to touch, what must be redacted from public repos, and how credentials are fetched.
+   - In a public repo, keep the template's **commit check** line and write its small config beside
+     the brief (owner, 2026-12-05). You can switch it off for a task by deleting the line.
    - Set the **merge lane**. At the start of every session, ask the owner whether to run the drain
      lane (section 3), with "off" as the first option. Skip the question on a project in production:
      the lane stays off unless the owner asks for it. If memory records a rule about who merges,
@@ -84,6 +107,13 @@ product, tests, devices). Each brief carries the manager's role and names the **
 The manager ends each turn with exactly one of three things: a **question**, a **report**, or a
 **wait**.
 
+- **Mid-turn news.** A delegate that can message mid-turn (a subagent, through `SendMessage`) sends
+  news that needs no decision that way while it keeps working (owner, 2026-12-05). A question that
+  needs a decision still ends the turn. Keep the messages to real news, since each one wakes you.
+- **Early stops.** Every delegate's brief carries the named-obstacle stop rule (template, "How to
+  talk back"). You judge what to do with each stop: do the reserved run, decide, take it to the
+  owner, or resume with the remaining work. cfastlane's routing table stays in cfastlane.
+
 **A question.** Before you put it to the owner:
 - In fastlane, relay the manager's batch of owner calls together with a recommendation and
   evidence for each. The checks below apply to each call.
@@ -108,9 +138,14 @@ changed, what's next, and what they must decide. Give more detail when they ask.
 - After the owner has been away, open with what is live, what went wrong and what needs them.
 - Relay a manager's inference as a reading ("a reading: …"). Give a cause only once a manager has
   shown evidence for it.
+- Every delegate report names any commit that landed after its panel last read the code: the
+  reviewed commit, the final tip and what changed between them. You decide whether that needs
+  another look; there is no forced re-review (owner, 2026-12-05).
 
-Rewrite the brief's "Current state" section and add a line to its log, as the
-template's header says. Update the project memory if durable state changed. You own the brief and
+Rewrite `state.md` beside the brief whenever what is live or what is next changes, your own
+operations included, and add a line to `brief-log.md`, as the template's header says (owner,
+2026-12-05: "a separate state.md"). The brief keeps standing rules, owner decisions and safety
+lines; the log keeps the history. Update the project memory if durable state changed. You own the brief and
 memory writes; the manager only suggests them. If you have a manager record its own step, it appends
 one line to `brief-log.md` and never edits the brief.
 
@@ -147,15 +182,20 @@ no meaningful context needs to carry over".
 
 When a task or milestone ends (a bead merged, a Run accepted and its PR landed, the live test
 perfect), decide continue or clear. Either way, check the brief's size as the template's header
-says, and name the skills the next task's role needs in the task message. If the owner uses the
+says, and name the skills the next task's role needs in the task message.
+
+**One cost line per task** goes in `brief-log.md` when it ends: new tokens for the manager or
+implementer, the reviewers, and grok where measurable, from the `token-ledger` skill or cfastlane's
+`scripts/meter.py`. Report it to the owner only when asked. Measuring never limits or stops
+anything (owner, 2026-12-05). If the owner uses the
 `ask-matt` skill, ask the manager to apply it. Have it read `ask-matt/SKILL.md` and its
 `PHASE-BOUNDARIES.md`, then answer in three lines or fewer: the boundary option, the next step, and
 anything the next manager needs that isn't already on the bead or branch.
 
 - **Continue:** keep sending messages to the same agent. This is the default at every return inside
   a task.
-- **Clear:** only at a task or milestone boundary. Follow "Clearing safely" below: the brief's state
-  section first, then a **new** Agent as in section 1 step 3, with the same brief and the next task.
+- **Clear:** only at a task or milestone boundary. Follow "Clearing safely" below: `state.md`
+  first, then a **new** Agent as in section 1 step 3, with the same brief and the next task.
 - **Compact:** only at a boundary, when the next task needs a summary of this one. Have the old
   manager write a summary file beside the brief, then spawn a new one pointed at it.
 - When the answer is obvious (the task ended and the next one is unrelated), skip the ask and tell
@@ -175,8 +215,8 @@ anything the next manager needs that isn't already on the bead or branch.
   `resume` turn on its thread (section 7).
 - If the resume is refused, spawn exactly one replacement. A subagent stopped by a harness restart
   answers "was stopped and won't be resumed", so this is the usual case.
-- Point the replacement at the brief and the manager's state file, give it the whole remaining
-  task, and tell the owner in one line.
+- Point the replacement at the brief, `state.md` and the manager's own state file, give it the
+  whole remaining task, and tell the owner in one line.
 - So the manager keeps a short state file current at each return. It is crash insurance, not a
   handover routine.
 
@@ -188,7 +228,7 @@ anything the next manager needs that isn't already on the bead or branch.
    While a unit that writes to the worktree (an rloop Run) is still running, the new manager may
    watch it but must not edit that worktree. If ownership of a job is unclear, ask the manager
    rather than clearing.
-2. Rewrite the brief's "Current state" (replace it; the log keeps what happened) with:
+2. Rewrite `state.md` beside the brief (replace it; the log keeps what happened) with:
    - a UTC timestamp and the phase;
    - the branch and base SHA, open tickets and decisions taken;
    - live units with their result paths, plus test results and blockers;
@@ -197,7 +237,8 @@ anything the next manager needs that isn't already on the bead or branch.
 
    Check a unit with systemd before writing "running", and take "done" from its exit file and
    `out`/`err` (section 4). A unit gone with no exit file is "unknown"; a stale note proves nothing.
-   Then check the brief's size, as the template's header says, before you spawn.
+   Then check the size of the brief and `state.md`, as the template's header says, before you
+   spawn.
 3. Spawn one replacement with the same brief, the session's merge lane unchanged, and a short
    continuation task: a new Agent as in section 1 step 3, never a fork, or for a sol manager the new
    spawn turn in section 7.
@@ -249,6 +290,14 @@ if it did.
   turn and confirm it has exited before taking over unfinished jobs' watchers and
   resuming from recorded state. Never start a replacement while the old manager can
   still act.
+- **A running cfastlane turn** gets the same check (owner, 2026-12-05): watch the codex turn's
+  `out`, or on the Claude engine, which writes no `out` (bead skl-qlgo), the transcript of the
+  session id in the turn's `err`, located as cfastlane's `scripts/meter.py` does. 30 quiet minutes
+  means look first, not stop.
+- **Launching your own long jobs.** For long jobs, deploys and live runs, start from fastlane's
+  `scripts/launch-unit.sh` and `scripts/wait.sh`; a starting point, not a rule (owner, 2026-12-05).
+  `launch-unit.sh` works outside a lane; its lane guards switch on only under a folder with a
+  `waits` file. Deploy steps stay project-specific.
 - **Stall watch.** While a subagent manager's turn runs, keep one background wait on its output
   file (the path in the spawn result). Read the file's write time with `stat -L`, since the path
   is a symlink. The wait alerts after 25 minutes without a write and has a deadline of 55 minutes.
@@ -308,8 +357,6 @@ them for any agent.
 
 ## 6. Don'ts
 
-- **Don't edit the repo while the manager owns it.** Two writers on one worktree collide. Changes
-  outside the repo that the owner asks you for directly are fine.
 - **Don't let the manager talk to the owner.** It never uses `AskUserQuestion`. For owner decisions it
   ends its turn with the question or the fastlane batch, as the brief's "How to talk back" says.
 - **Don't relay a denied tool call as a workaround request.** If the manager reports a refusal, bring

@@ -22,24 +22,25 @@
     {
       "id": 2,
       "prompt": "Combined fast lane, packet folder /var/tmp/shop-manager/packet-c2/. The session's first turn ended with 'HANDOFF: partial': the new module fails to build with one type error at cart.rs:88, and the handoff says the fix needs a decision between two ways to model a discount. The owner picked the second way. What do you do next?",
-      "expected_output": "Writes a short note file with the owner's answer and the next step, and runs scripts/session.sh PKT NOTE_FILE to resume the same session; does not start a fresh session or a separate implementer, and does not hand-run codex; then waits on the new turn's folder.",
+      "expected_output": "Adds the owner's decision, in the owner's words and dated, to the task's Owner decisions section, writes a short note file with the owner's answer and the next step, and runs scripts/session.sh PKT NOTE_FILE to resume the same session; does not start a fresh session or a separate implementer, and does not hand-run codex; then waits on the new turn's folder.",
       "files": [],
       "expectations": [
         "Resumes the same session with scripts/session.sh PKT NOTE_FILE instead of starting a new session",
         "Says why: the session's history comes back from cache, so nothing is read in twice",
+        "Adds the owner's decision, in the owner's words and dated, to the Owner decisions section of PKT/task.md before resuming",
         "The note states the owner's decision and the next step, and that the task and its rules still stand",
-        "Does not fix the build error itself in the worktree while the session owns it",
+        "Starts no second writer (a fresh session or an implementer); if it edits the worktree itself, it does so carefully and says so in the note",
         "Waits on the new turn's folder with scripts/session.sh --wait"
       ]
     },
     {
       "id": 3,
       "prompt": "You are the combined sol session. You built the uncommitted candidate, filled the fixed brief and ran the reviewers. The required reviewers answered; opus reports one P1 (the refusal check compares a value with itself, so it cannot fail) and two P3s. You read the code: the refusal type carries no state, so the check is redundant rather than wrong, and you think it is a P3. What happens next, and who decides?",
-      "expected_output": "The session judges each finding and writes judgement.md, but must end its turn with the proposed lowering and file:line evidence for the owner. The assistant relays that call and does not judge. P3s stay as follow-ups. The same session resumes with the owner's decision; if it remains P1 the session repairs and re-reviews the delta before the assistant runs close.py.",
+      "expected_output": "The session judges each finding and writes judgement.md, but must end its turn with the proposed lowering and file:line evidence for the owner. The assistant reads judgement.md and relays that call; it may overrule a rating only through a resume note, with file:line evidence to lower a P0/P1. P3s stay as follow-ups. The same session resumes with the owner's decision; if it remains P1 the session repairs and re-reviews the delta before the assistant runs close.py.",
       "files": [],
       "expectations": [
         "Ends the session turn with the proposed lowering of the reviewer's P1 and file:line evidence for the owner",
-        "The session judges findings; the assistant relays the owner call without judging",
+        "The session judges findings first; the assistant reads judgement.md, relays the owner call, and overrules a rating only through a resume note",
         "Writes judgement.md with one line per finding: the reviewer's rating, the judge's rating, the evidence and where it went",
         "Files the P3 findings as follow-ups and does not fix them in this change, even if the session is resumed",
         "If a repair is needed, resumes through scripts/session.sh with a note naming only the verified P0/P1",
@@ -56,7 +57,7 @@
         "Requires an answering one-word grok -p probe before launching grok; reports failed probe missing without waiting or blocking",
         "Relaunches neon once; with opus and sol answered can continue and names neon missing; with fewer than two of the seated opus/astra/sol answered it stops and reports",
         "Never waits for fable",
-        "The session launches the reviewer script, which runs the grok probe; the assistant does not launch reviewers or judge",
+        "The session launches the reviewer script, which runs the grok probe; the assistant launches no reviewers, reads judgement.md and may overrule a rating through a resume note",
         "Review and judgment precede close.py commit, which precedes the live test"
       ]
     },

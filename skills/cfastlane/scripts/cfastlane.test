@@ -137,6 +137,101 @@ M=$FIX/pkt/manifest.json
 check "writes a manifest naming the candidate, a clean tree and the diff hash" "[ $RC = 0 ] && grep -q '\"commit_is_candidate\": true' '$M' && grep -q '\"worktree_clean\": true' '$M' && grep -q \"\$(sha256sum '$FIX/pkt/diff.patch' | cut -d' ' -f1)\" '$M'"
 check "the manifest carries the evidence file's hash and content" "grep -q \"\$(sha256sum '$FIX/pkt/summary.json' | cut -d' ' -f1)\" '$M' && grep -q '\"exit\": 0' '$M'"
 
+echo "commit check (range mode)"
+# A delegate that commits itself: no packet, no PKT/base. The message pattern stays separate from
+# the added-line one, so a commit may name a command the line pattern would block, and the reverse.
+RG=$WORK/rng
+new_range() { # a repository with a base commit and a config beside it
+  rm -rf "$RG"; mkdir -p "$RG/wt/src"
+  git -C "$RG/wt" init -q
+  echo one > "$RG/wt/src/a.txt"; git -C "$RG/wt" add -A
+  git -C "$RG/wt" -c user.name=t -c user.email=t@t commit -q -m base
+  BASE=$(git -C "$RG/wt" rev-parse HEAD)
+  printf '{"worktree": "%s", "banned_text": "forbidden", "banned_message": "^\\\\s*(claude-session|co-authored-by)\\\\s*:|\\\\bai\\\\b", "allowed_paths": ["src/"]}\n' "$RG/wt" > "$RG/config.json"
+}
+rcommit() { # FILE CONTENT MESSAGE...: write FILE, commit it with each MESSAGE as a paragraph
+  local f=$1 c=$2; shift 2; local args=()
+  for m in "$@"; do args+=(-m "$m"); done
+  mkdir -p "$(dirname "$RG/wt/$f")"; printf '%s\n' "$c" > "$RG/wt/$f"; git -C "$RG/wt" add -A
+  git -C "$RG/wt" -c user.name=t -c user.email=t@t commit -q "${args[@]}"
+}
+rrun() { python3 -I "$HERE/close.py" range "$RG/config.json" "$BASE" > "$RG/out" 2> "$RG/err"; RC=$?; }
+new_range
+rcommit src/b.txt fine "feat: add b" "Uses the claude -p reader and a forbidden-word scan."
+rcommit src/c.txt fine "fix: c"
+H=$(git -C "$RG/wt" rev-parse HEAD)
+rrun
+check "range mode passes clean commits, names each one and commits nothing" \
+  '[ "$RC" = 0 ] && grep -q "^== 2 commits in" "$RG/out" && grep -q "feat: add b" "$RG/out" && grep -q "fix: c" "$RG/out" &&
+   grep -q "commit check passed" "$RG/out" && [ "$(git -C "$RG/wt" rev-parse HEAD)" = "$H" ] && [ -z "$(git -C "$RG/wt" status --porcelain)" ]'
+TRAILER_NAME="Co-Authored""-By"
+rcommit src/d.txt fine "feat: d" "Body." "$TRAILER_NAME: Someone <someone@example.org>"
+rcommit src/e.txt fine "fix: e"
+rrun
+check "range mode blocks a banned trailer in any commit's message, not only the tip's" \
+  '[ "$RC" = 1 ] && [ "$(tail -n 1 "$RG/err")" = "blocked: $(git -C "$RG/wt" rev-parse HEAD~1 | cut -c1-12): banned text in the commit message" ]'
+new_range
+rcommit src/b.txt "this line is forbidden" "feat: b"
+rcommit src/b.txt "clean again" "fix: b"
+rrun
+check "range mode blocks banned text in an added line, even one a later commit removes" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err" && grep -q "this line is forbidden" "$RG/out"'
+new_range
+rcommit src/b.txt "++ forbidden" "feat: b"
+rrun
+check "range mode scans an added line whose content starts with ++" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err"'
+new_range
+printf '*.txt diff=hide\n' > "$RG/wt/src/.gitattributes"
+git -C "$RG/wt" config diff.hide.textconv true  # a converter that prints nothing
+rcommit src/b.txt "forbidden" "feat: b"
+rrun
+check "range mode ignores a configured text converter" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err"'
+new_range
+printf '*.txt -diff\n' > "$RG/wt/src/.gitattributes"
+rcommit src/b.txt "forbidden" "feat: b"
+rrun
+check "range mode scans a file git treats as binary" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err"'
+new_range
+rcommit src/b.txt "$(printf 'x\rdiff --git y\nforbidden')" "feat: b"
+rrun
+check "a carriage return inside a line does not end the hunk early" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err"'
+new_range
+sed -i 's/"banned_text": "forbidden"/"banned_text": "^forbidden$"/' "$RG/config.json"
+rcommit src/b.txt "$(printf 'forbidden\r')" "feat: b"
+rrun
+check "an anchored pattern still matches a line of a CRLF file" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err"'
+new_range
+RGIT() { git -c protocol.file.allow=always -c user.name=t -c user.email=t@t "$@"; }
+RGIT init -q "$RG/subsrc"; echo s > "$RG/subsrc/s.txt"; RGIT -C "$RG/subsrc" add -A; RGIT -C "$RG/subsrc" commit -q -m s
+RGIT -C "$RG/wt" submodule add -q "$RG/subsrc" lib 2> /dev/null
+git -C "$RG/wt" config -f "$RG/wt/.gitmodules" submodule.lib.ignore all
+git -C "$RG/wt" add -A; RGIT -C "$RG/wt" commit -q -m "add lib"
+BASE=$(git -C "$RG/wt" rev-parse HEAD)
+echo s2 > "$RG/wt/lib/s.txt"; RGIT -C "$RG/wt/lib" commit -q -am "s 2"
+git -C "$RG/wt" add -f lib; RGIT -C "$RG/wt" commit -q -m "move lib"
+rrun
+check "range mode sees a moved gitlink outside the allowed paths despite ignore = all" \
+  '[ "$RC" = 1 ] && grep -q "files outside the allowed paths" "$RG/err" && grep -qx "     lib" "$RG/out"'
+new_range
+rcommit top.txt fine "feat: top"
+rrun
+check "range mode blocks a path outside the allowed paths" \
+  '[ "$RC" = 1 ] && grep -q "files outside the allowed paths" "$RG/err" && grep -q "top.txt" "$RG/out"'
+new_range
+sed -i 's/, "banned_message": "[^"]*"//' "$RG/config.json"
+rcommit src/b.txt fine "feat: b is forbidden"
+rrun
+check "without banned_message the line pattern also covers messages" \
+  '[ "$RC" = 1 ] && grep -q "banned text in the commit message" "$RG/err"'
+new_range
+python3 -I "$HERE/close.py" range "$RG/config.json" no-such-base > /dev/null 2> "$RG/err"; RC=$?
+check "range mode refuses a base that is not a commit" '[ "$RC" = 1 ] && grep -q "failed" "$RG/err"'
+
 echo "submodule refusal"
 # Origins: parent holds sub, which holds inner. Local submodules need protocol.file.allow.
 SM=$WORK/sm
@@ -229,6 +324,7 @@ for turn in 1 2; do
   check "turn $turn counts each stage and live retry separately" '[[ "$PROMPT" == *"three for product code, two for test tooling and two for tests-back"* && "$PROMPT" == *"Count each separately committed stage from one, retaining the count across resumes in the stage. Start at one after a failed live test."* ]]'
   check "turn $turn hands off capped findings and repairs exceptions" '[[ "$PROMPT" == *"At the cap, put every open finding in $FIX/pkt/followups.md"* && "$PROMPT" == *"Keep P0/P1 at their own priorities with the review-followup label. Findings touching money, data loss, machine deletion, secrets, broken core function or a check that can pass when it should fail still get a fix and another round."* ]]'
   check "turn $turn preserves the P0/P1 owner guard" '[[ "$PROMPT" == *"Never lower a reviewer"*"P0/P1 without the owner"* ]]'
+  check "turn $turn applies the assistant's overrule of a rating" '[[ "$PROMPT" == *"The assistant reads $FIX/pkt/judgement.md and may overrule any rating in a resume note; apply its rating as given"* ]]'
   check "turn $turn finishes independent work before relaying owner calls" '[[ "$PROMPT" == *"finish independent work, look ahead for other owner decisions and report all calls together with a recommendation and evidence for each."* ]]'
   check "turn $turn routes contradictions and runs a baseline before proposing changes" '[[ "$PROMPT" == *"Send contradictions within the packet brief, including task versus live-test instructions, to the assistant. Record preexisting gaps or defects in the handoff and continue. Before proposing a requirement change, run a baseline"* ]]'
   check "turn $turn reads the notes before each review, repair and handoff" '[[ "$PROMPT" == *"Read $FIX/pkt/notes.md if present before each review round, before each repair and before writing the handoff."* ]]'

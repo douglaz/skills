@@ -10,6 +10,9 @@ Tokens are measured, never limited; add no token cap, checkpoint or reading rest
 Copy fastlane's task template, changing only these combined-session details:
 
 - Use PKT paths instead of `iN/` paths.
+- Add an `## Owner decisions` section, empty at first. Each owner decision the assistant relays to
+  the session goes there too, in the owner's words and dated, for example
+  `- 2026-12-05, owner: "<words>"`.
 - Prepend: "You are one sol session doing this whole bounded packet: plan, code, build and write
   the handoff. There is no separate manager or implementer. Work in <worktree> and <PKT>; read
   AGENTS.md. A script commits. You call the reviewers and judge their findings in this turn."
@@ -65,6 +68,8 @@ step if the completed tests-back stage matches the last accepted commit.
 named here. Re-read <PKT>/task.md and any corrected packet files.
 
 <The owner's decision on the session's call, the live failure, or the remaining goal.>
+<Any rating the assistant overrules: the finding, the session's rating, the assistant's rating and
+why, with file:line evidence for a lowered P0/P1. Apply it as given.>
 <Next step.> Continue in the same session; reuse what you already learned.
 For a complete candidate, call and wait on reviewers, judge, repair and re-review under fastlane's
 round caps unless the tests-back no-change handoff applies. Keep the count in the same stage. Follow the task's rules for
@@ -78,8 +83,12 @@ table in SKILL.md's "Stopping early" before writing the note, even if the build 
 the table sends to the owner gets the owner's result or decision first, and the note carries it;
 what it reserves for the assistant, the assistant does first, and the note carries that result.
 
+An owner decision the note relays is also added, in the owner's words and dated, to the task's
+`## Owner decisions` section before the resume; the note says it was added.
+
 A review repair names only verified P0/P1 within the cap rule, never P2/P3 or suspended test-only
-findings. The session judges; the assistant only relays the calls reserved for the owner.
+findings. The session judges first; the assistant reads each round's `judgement.md` and overrules a
+rating only through this note, with file:line evidence to lower a P0/P1.
 
 ## Review brief (`PKT/review-brief.md`)
 

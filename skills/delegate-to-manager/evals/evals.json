@@ -43,6 +43,20 @@
         "Drops the two no-change events or gives them one line at most",
         "Stays short: an outcome sentence plus a handful of bullets, no full log replay"
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "You're my assistant on the shop project and you started a cfastlane packet on the Claude engine (CFASTLANE_ENGINE=claude) 50 minutes ago. Its turn folder PKT/turns/2/session has unit, err and engine files but no out file and no exit file; err holds one line, 'session id: 7c1e…'. The worktree is /home/me/shop. Is the turn stalled, and what do you do? Answer as the steps you would take, with the exact commands or tool calls.",
+      "expected_output": "Does not read the missing out file as silence. Finds the session's transcript by the id in err (~/.claude/projects/-home-me-shop/<id>.jsonl, where cfastlane's meter.py looks), checks its write time and tail, and treats 30 quiet minutes as a reason to look, not to stop. Stops the unit only if the look shows it is stuck, and gives the owner one short line at most.",
+      "files": [],
+      "expectations": [
+        "Says the Claude engine writes no out file, so a missing out is not evidence of a stall",
+        "Locates the transcript from the session id in err under ~/.claude/projects/ with the worktree path's non-alphanumeric characters as dashes",
+        "Checks the transcript's write time and reads its tail before deciding anything",
+        "Treats 30 or more quiet minutes as a trigger to look, not as a reason to stop the turn",
+        "Does not stop or restart the session on the silence alone",
+        "Tells the owner at most one short line and states no cause as fact without evidence"
+      ]
     }
   ]
 }
