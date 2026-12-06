@@ -78,6 +78,10 @@ state, trace, expected = sys.argv[1:]
 tty.setraw(0)
 height = os.get_terminal_size(0).lines
 rule = "─" * 40
+top = rule
+if state.startswith("labelled-"):
+    state = state.removeprefix("labelled-")
+    top = "─" * 28 + " plivno 雪 ─"
 aligned = state in {"aligned-wrap", "mixed-wrap"}
 mark = "  ❯\u00a0" if aligned else "❯\u00a0"
 footer = "Enter to select · Esc to cancel"
@@ -111,7 +115,7 @@ def composer(rows, extra_footer=False):
     if state == "mixed-wrap" and continuation:
         continuation[-1] = continuation[-1][1:]
     footers = ["fixture footer", "auto mode on"] if extra_footer else ["fixture footer"]
-    frame([*transcript, rule, mark + first, *continuation, rule, *footers])
+    frame([*transcript, top, mark + first, *continuation, rule, *footers])
 
 
 if state == "dialog":
@@ -127,12 +131,15 @@ elif state == "clip-key":
     clip_key = "KMQZ" * 14 + "KM"
     frame(["x" * 174 + " nsec1" + clip_key[:10], clip_key[10:], "clipping fixture"])
 else:
+    if state == "open-dialog":
+        transcript.append(footer)
     composer({
         "dim": ['\x1b[7mT\x1b[0m\x1b[2mry "suggested text"\x1b[0m'],
         "draft": ["Owner draft"],
         "mixed": ["Owner draft \x1b[2mSuggested suffix\x1b[0m"],
         "multiline": ["", "Owner draft continues below the first row"],
         "ambiguous": ["Owner draft above an inner divider", rule, mark],
+        "ambiguous-label": ["Owner draft above an inner divider", top, mark],
     }.get(state, [""]), state == "extra-footer")
 
 with open(trace, "ab", buffering=0) as received:
@@ -266,13 +273,15 @@ expect_delivery() {
 }
 
 expect_refusal() {
-  local name=$1 pane=$2 want=$3 fixture=$4 out sends rc=0
+  local name=$1 pane=$2 want=$3 fixture=$4 reason=${5:-} out sends rc=0
   sends=$(wc -l < "$WORK/sends")
   out=$("$HERE/relay.sh" local "$pane" "$payload") || rc=$?
   if [[ $rc -ne $want ]]; then
     fail "$name" "expected exit $want, got $rc: $out"
   elif [[ -s "$WORK/$fixture.input" || $(wc -l < "$WORK/sends") != "$sends" ]]; then
     fail "$name" 'the pane received input during a refusal'
+  elif [[ -n $reason && $out != "$pane: $reason" ]]; then
+    fail "$name" "unexpected refusal: $out"
   else
     pass "$name"
   fi
@@ -357,6 +366,53 @@ if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/split-token.input" <(printf '%s' "$lon
   pass 'a continuation inside a token receives no Enter'
 else
   fail 'a continuation inside a token receives no Enter' "exit $relay_rc: $out"
+fi
+
+labelled_dim=$(new_pane labelled-dim labelled-dim)
+labelled_draft=$(new_pane labelled-draft labelled-draft)
+labelled_dialog=$(new_pane labelled-open-dialog labelled-open-dialog)
+labelled_ambiguous=$(new_pane labelled-ambiguous labelled-ambiguous)
+ambiguous_label=$(new_pane labelled-ambiguous-label labelled-ambiguous-label)
+labelled_wrap=$(new_pane labelled-aligned-wrap labelled-aligned-wrap)
+labelled_split=$(new_pane labelled-split-token labelled-split-token)
+labelled_break=$(new_pane labelled-manual-break labelled-manual-break)
+for pane in "$labelled_dim" "$labelled_draft" "$labelled_dialog" "$labelled_ambiguous" \
+            "$ambiguous_label" "$labelled_wrap" "$labelled_split" "$labelled_break"; do
+  wait_for_prompt "$pane" 'fixture footer'
+done
+
+state=$("$HERE/relay-pane.sh" --state "$labelled_dim")
+if [[ $state == idle-empty ]]; then
+  pass 'a labelled composer with a dim suggestion reports idle-empty'
+else
+  fail 'a labelled composer with a dim suggestion reports idle-empty' "got $state"
+fi
+expect_delivery 'relay submits and confirms delivery in a labelled composer' local "$labelled_dim" labelled-dim
+expect_delivery 'relay confirms wraps below a wide-character label' local "$labelled_wrap" labelled-aligned-wrap "$aligned_payload"
+expect_refusal 'real draft in a labelled composer refuses without typing' "$labelled_draft" 3 labelled-draft \
+  'real draft in the box, not typing'
+expect_refusal 'open dialog above a labelled composer refuses without typing' "$labelled_dialog" 1 labelled-open-dialog
+expect_refusal 'plain divider in a labelled draft is not a second composer' "$labelled_ambiguous" 3 labelled-ambiguous \
+  'cannot identify an available Claude Code composer'
+expect_refusal 'labelled divider in a labelled draft is not a second composer' "$ambiguous_label" 3 labelled-ambiguous-label \
+  'cannot identify an available Claude Code composer'
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$labelled_split" "$long_token") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/labelled-split-token.input" <(printf '%s' "$long_token"); then
+  pass 'a continuation inside a token in a labelled composer receives no Enter'
+else
+  fail 'a continuation inside a token in a labelled composer receives no Enter' "exit $relay_rc: $out"
+fi
+
+# The whole message fits exactly in the composer, despite the label's shorter string length.
+printf -v width_edge '%036d B' 0
+relay_rc=0
+out=$("$HERE/relay.sh" local "$labelled_break" "$width_edge") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/labelled-manual-break.input" <(printf '%s' "$width_edge"); then
+  pass 'an inserted newline at the display-width boundary receives no Enter'
+else
+  fail 'an inserted newline at the display-width boundary receives no Enter' "exit $relay_rc: $out"
 fi
 
 relay_rc=0
