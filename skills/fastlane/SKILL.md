@@ -1,41 +1,36 @@
 ---
 name: fastlane
 description: >-
-  Ship a change fast by iterating against a live end-to-end test instead of rloop Runs and test
-  suites. A manager writes a short task file and calls codex directly to implement it. opus
+  Ship a change fast by iterating against a live end-to-end test.
+  A manager writes a short task file and calls codex directly to implement it. opus
   and sol review the diff, with grok and neon when available; astra and fable join only when named. The manager commits, deploys and
   runs the live test: the system exercised exactly the way a real user would. The loop repeats
   until the live test is perfect. Tests stay suspended except for checks required by the task. For spec-only work
   the lane is about writing the spec, and there is no live test. Use this whenever the owner says
-  "fastlane", "fast lane", "suspend rloops", "skip the Runs", "focus on live testing", "suspend the
-  test suite", "the manager calls codex directly", "just get it working live", or otherwise trades
-  the full review-and-test loop for speed, even when they don't name the skill.
+  "fastlane", "fast lane", "focus on live testing", "suspend the test suite",
+  "the manager calls codex directly", or "just get it working live".
 ---
 
 # Fast lane
 
-The normal lane, rloop Runs with five reviewers and a full suite every round, is thorough but slow.
-One Round took over an hour before any reviewer read a line. The evidence that settles whether a
-change works is a real user's journey through the real system. The fast lane cuts everything that
-isn't on the path to that journey passing, and brings the rest back once it passes.
+The fast lane iterates on a real user's journey through the deployed system. Run the checks the
+task requires during the loop and bring suspended tests back once the live test passes.
 
-Owner, 2026-11-15, verbatim: "Suspend rloops. We need a fastlane. The manager now calls codex
-directly for impl. Reviewers are opus, astra and sol. We suspend test fix and execution until the
-live test is perfect". The same day: "For other projects 'live test' may mean different things, but
+Owner, 2026-11-15: "For other projects 'live test' may mean different things, but
 the idea is to execute a full end to end test that exercises the system the same way a real user
 would. As general rule keep fable optional by default". And: "For spec only work the focus is
 writing it". On 2026-11-30: "we should stop calling fable and astra for review". The default
 seats are now opus and sol, plus grok and neon when available; astra and fable join only when named.
 
-## What changes
+## How the lane works
 
-| | Normal lane | Fast lane |
-|---|---|---|
-| Implementation | rloop Run: instruction, panel, Implementer, Rounds | Manager writes a task file; codex implements it directly |
-| Review | Five rloop Reviewer seats every Round | opus and sol read the diff; grok and neon when available; astra and fable only when named |
-| Tests | Suite, per-round checks, qualification | Only task-required checks run before the live test is perfect |
-| Gate | Round acceptance plus CI | The live test, run on the deployed candidate |
-| Builds | Everything | Only what gets deployed: codex compiles that |
+| | Fast lane |
+|---|---|
+| Implementation | Manager writes a task file for codex to implement directly |
+| Review | opus and sol read the diff, joined by available grok and neon plus any explicitly named astra or fable |
+| Tests | Only task-required checks run before the live test is perfect |
+| Gate | The live test runs on the deployed candidate |
+| Builds | codex compiles only what gets deployed |
 
 Some things don't change:
 - The project's hard safety lines: secrets, spending approvals, public-text rules, production limits.
@@ -96,9 +91,10 @@ The fast lane removes test gates, never safety gates.
    - `waits`: the wait record, empty at first (see Waits).
    - One `iN/` directory per iteration.
 3. **Record the switch.** Note in the brief and memory that the project is in the fast lane, quoting the owner.
-   - If an rloop Run is live, stop it: `systemctl --user stop <unit>`.
-   - Keep its uncommitted work as the starting candidate. Save a resume copy of the dirty tree before anything
-     changes it.
+   - rloop was deprecated on 2026-12-05, and an already-running Run may finish or be stopped.
+   - Confirm that any prior worktree writer has exited before reusing its worktree or taking a
+     resume copy. Keep any inherited uncommitted work as the starting candidate, and save the
+     copy before changing it.
 
 ## The loop
 

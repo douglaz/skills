@@ -103,7 +103,8 @@ The canonical text is in
 the installed skill directory and substitute literally. For example:
 
 ```bash
-GATE="$GATE" python3 -B - "$SKILL_DIR/references/discipline-block.md" <<'PY' > /tmp/block.md
+block_dir=$(mktemp -d) || exit 1
+GATE="$GATE" python3 -B - "$SKILL_DIR/references/discipline-block.md" <<'PY' > "$block_dir/block.md"
 import os, sys
 from pathlib import Path
 source = Path(sys.argv[1]).read_text()
@@ -120,6 +121,8 @@ assert gate in text if gate else "Gate for this repo:" not in text
 sys.stdout.write(text)
 PY
 ```
+
+Use `"$block_dir/block.md"` for the edit below, then remove the scratch file and its directory.
 
 - **No block yet** → append it at the end of `AGENTS.md`, or create the file with
   a `# AGENTS.md` heading if there is none.

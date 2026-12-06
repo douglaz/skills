@@ -50,8 +50,7 @@ EOF
 - A per-turn analysis of all 2026-11-04..06 delegate managers matched 300 returns with a median
   difference of 468 tokens.
 
-The tag is not documented as a contract, so re-run the check after a Claude Code upgrade. If it
-fails, section 3's "reading unavailable" rule applies.
+The tag is not documented as a contract, so re-run the check after a Claude Code upgrade.
 
 ## Auto-compaction fires about 33k below the configured window
 

@@ -135,7 +135,8 @@ the same PR:
    clear it: on 8 merged PRs it stayed `true` after every thread was resolved, and on
    provisiond #18 it still read `true` after both finding comments were hidden and a
    requested round on the same tip came back clean. Gating on it would deadlock a PR
-   whose P2 was answered without a push (ADR 0004, 2026-10-21 amendment).
+   whose P2 was answered without a push. See the 2026-10-21 amendment in
+   [ADR 0004](../../archive/docs/adr/0004-the-bot-gate-claims-absence-of-evidence-not-clearance.md).
 
 6. **Finding as a plain PR comment** — authored by `chatgpt-codex-connector[bot]` and
    marked `<!-- codex-code-review-finding:v1 -->`,
@@ -174,9 +175,9 @@ is also done. CodeRabbit's signals:
 
    **A rate limit or a paused review means nobody reviewed anything.** The check is green
    because CodeRabbit never ran. `bot-gate` prints that and does **not** block on it — it
-   stopped gating on CodeRabbit entirely (ADR 0004), so this is information for you, not a
-   wait state. `@coderabbitai resume` (it auto-pauses on fast-moving branches) or
-   `@coderabbitai review` if you want its opinion before merging.
+   reports CodeRabbit's status without gating on it. `@coderabbitai resume` (it auto-pauses
+   on fast-moving branches) or `@coderabbitai review` if you want its opinion before merging.
+   See [ADR 0004](../../archive/docs/adr/0004-the-bot-gate-claims-absence-of-evidence-not-clearance.md).
 
    **A "Files skipped from review" list is a narrower claim**: CodeRabbit ran, judged some
    files trivial or similar to previous changes, and did not read them. Every file on that
@@ -225,23 +226,14 @@ appear in the rollup; nothing to wait on. Skip this section.
 
 ### 1. Local gates before push
 
-The point of running local gates is to fail fast before CI burns minutes. Use the
-exact commands CI uses (without `--all-targets` for clippy unless CI does):
+The point of running local gates is to fail fast before CI burns minutes. Run the
+repository's own gate as named in its `AGENTS.md`. For example, this skills repository
+names `./check.sh` as its gate.
 
-```bash
-nix develop -c cargo fmt --check
-nix develop -c cargo clippy --locked -- -D warnings    # match CI flags exactly
-nix develop -c cargo test --features test-stub --locked
-nix build                                              # authoritative gate
-```
-
-If the project uses a feature flag for stub backends (common pattern: `test-stub`), pass
-it. Forgetting it can produce phantom test failures in tests that exercise mocked
-backends. CI's exact command lives in the workflow file (`.github/workflows/`); copy it.
-
-If clippy fails on `clippy::items-after-test-module` only when `--all-targets` is set,
-that's a pre-existing artifact and CI doesn't use that flag — confirm against CI before
-reformatting code to fix it.
+When reproducing a CI job, use its exact commands and flags from the workflow file
+(`.github/workflows/`). Use any stub-backend feature flag the job sets, since omitting it
+can cause tests that exercise mocked backends to fail. If a linter failure appears only
+with extra flags, confirm it against CI's flags before changing the code.
 
 ### 2. Local second reviewer before you push
 
@@ -302,6 +294,10 @@ stdout it needs to suppress flows straight into the variable.
 
 If no ladder candidate answers, likewise skip and say so. No reachable model here means
 no pre-review happened — a thing to report, not to work around.
+
+On a fork clone, resolve and fetch the actual base as described in
+[multi-reviewer-loop Preflight](../multi-reviewer-loop/SKILL.md#1-preflight) and substitute
+that ref for the block's `origin/<base>` before running the review.
 
 ```bash
 BASE=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)
@@ -423,9 +419,7 @@ is not a mechanism — an unreachable model is indistinguishable from a slow rev
 while you watch it, and the measured behaviour is that it does not exit on its own.
 
 Every reviewer invocation *this skill and the panel skills own* is bounded for the same
-reason. The archived `orchestrating-with-rb-lite` skill documented three unbounded
-reviewer calls that rb-lite itself dispatches; they hang on exactly the failure this
-change removes elsewhere and are tracked in #51 rather than claimed as covered here.
+reason.
 
 Triage it exactly like a bot finding: verify and re-rate every finding on the
 rubric above; a Reviewer's or bot's tag is evidence, not a verdict. Lowering a
@@ -476,15 +470,10 @@ later rounds; already listed follow-ups are not findings again unless rated
 P0/P1 with a reason. Use "None" if empty.>
 
 ## Test plan
-- [x] `nix develop -c cargo test --features test-stub --locked` passes
-- [x] `nix develop -c cargo clippy --locked -- -D warnings` clean
-- [x] `nix develop -c cargo fmt --check` clean
-- [x] `nix build` succeeds
+- [ ] Repository gate from `AGENTS.md` (<exact command and observed exit status>)
 - [x] Local review (claude/<model>, high effort): <N findings addressed / clean>
 - [ ] CI green
 - [ ] Codex bot review
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ```
 
 Open with `gh pr create --title "<imperative title under 70 chars>" --body "$(cat <<'EOF'
@@ -506,10 +495,11 @@ current PR.
 
 ### 5. Wait for the bot to finish a round
 
-Run `<skill-dir>/scripts/pr-watch <N>` on the PR's branch under the phase's
-supervisor. It collects bot and CI state, handles the supported review requests,
-and exits when someone must act. Use its documented exit code to decide the next
-step; do not add a competing reaction poll or duplicate `@codex review` requests.
+Run `<skill-dir>/scripts/pr-watch <N>` in the background on the PR's branch and
+watch its exit status. It collects bot and CI state, posts a wake-up request if no
+round names the tip after its wait, and can post the fresh same-tip request in § 7
+after the previous request has an answer. Let it handle those requests and use its
+documented exit code to decide the next step. Use this watcher as the sole poll.
 If the watcher fails or is unavailable, report that failure rather than replacing
 it with a timing or reaction heuristic.
 
@@ -652,12 +642,12 @@ condition:
      `@codex review` request left unanswered — one newer than the wrapper has not reported,
      and one older than it only counts as answered when a completed round separates it from
      any earlier round-start (a trigger comment, a mark-ready, a head force-push since the
-     bot often re-reviews a push, or a dated `eyes` reaction, which marks the moment a
+     bot usually starts a round on a push, or a dated `eyes` reaction, which marks the moment a
      round began), because rounds carry no identity and the wrapper after a request can
      otherwise be an already-running round's submission — round *ends* are the bot's
      submitted wrappers on any commit, not just the tip's, EXCEPT when clearing a base
      mutation, where only a wrapper naming the current tip may anchor the gap: a prior-tip
-     anchor implies a push since, and a normal push starts an automatic round that emits no
+     anchor implies a push since, and a normal push can start an automatic round that emits no
      timeline event at all, so the interval it would certify as quiet can contain exactly
      the round whose wrapper is then credited to the request; no `eyes` reaction
      post-dating the wrapper; no base mutation not followed by such a provably-fresh
@@ -681,7 +671,8 @@ condition:
      `success`/"Review completed" on a commit 75 seconds after it was pushed, with none of
      its comments anchored there. The gate prints its state, its rate-limit and paused
      markers, and its skipped-files list, and lets you decide. Its review *threads* still
-     gate, because those are head-anchored and carry disposition. See ADR 0004.
+     gate, because those are head-anchored and carry disposition.
+     See [ADR 0004](../../archive/docs/adr/0004-the-bot-gate-claims-absence-of-evidence-not-clearance.md).
 
      **Know what exit 0 claims, because it is weaker than "the bots cleared this."** The
      verdict is `NO_PENDING_EVIDENCE`, and it means: across API reads finishing at a
@@ -786,8 +777,9 @@ condition:
      (exit 1). A push does not get out of it: the request is counted against whatever
      tip is current and a prior-tip clean comment is not an anchor, so the push's fresh
      Completed row lands after the request and leaves the same exit 1. What clears it is
-     a **second `@codex review` on the same tip**, posted after the first request's clean
-     `**Reviewed commit:**` comment has arrived: that comment is the second request's
+     a **second `@codex review` on the same tip**, posted by `pr-watch` when the gate
+     asks for a fresh request after the first request's clean `**Reviewed commit:**`
+     comment has arrived: that comment is the second request's
      pre-request anchor, and its own clean round answers it (exit 0). Both outcomes are
      fixture-measured in `bot-gate.test` (the P1 and P2 checks), not observed live. Three
      honesty notes:
@@ -857,22 +849,18 @@ Don't merge when:
 - Codex bot has unaddressed line comments (`P0`/`P1`/`P2`/`P3`) referencing the current head.
   A comment answered under the severity policy and resolved counts as addressed.
 - A codex finding comment (channel 6) is not hidden — see § 6.
-- No wrapper for the current tip yet — `@codex review` to wake it up. (A missing *reaction*
-  is not itself a blocker; see the merge conditions above.)
+- No wrapper for the current tip yet. Let `pr-watch` post the wake-up request as in § 5.
 - CodeRabbit left unresolved review threads on the current head — those DO gate, because
   a thread is head-anchored and carries your disposition.
 - (CodeRabbit's *status* — `PENDING`, `FAILURE`, or a `SUCCESS` nobody earned because it
   was rate-limited or paused — does **not** gate, and is not on this list. It is a
   PR-level signal that lands on whatever head exists when the bot posts it, so waiting on
   it can deadlock a PR that is otherwise ready: on a repo where CodeRabbit stays paused,
-  that wait never ends. `bot-gate` prints the state; you decide. ADR 0004.)
+  that wait never ends. `bot-gate` prints the state for you to interpret.
+  See [ADR 0004](../../archive/docs/adr/0004-the-bot-gate-claims-absence-of-evidence-not-clearance.md).)
 - CI failed and you haven't determined whether it's flaky or real.
-- You force-pushed and no wrapper names the new tip yet — wait, or `@codex review` (and
-  `@coderabbitai review`) to re-trigger. Reactions carry no SHA, so the wrapper is the
-  only thing that can tell you which tree was read.
 
-**The wrapper is what matters; clock-time waits are a code smell that suggests you're
-ignoring the actual signal.**
+**The wrapper identifies the tree the bot read. Use the gate's round and finding checks.**
 
 ### 8. Squash-merge and clean up
 
@@ -880,7 +868,7 @@ Load exact companion skill
 [`pr-with-codex-bot-review-merge`](../pr-with-codex-bot-review-merge/SKILL.md)
 before merging. It contains the required gate re-check, repository disambiguation,
 base-freshness and retarget checks, merge-queue wait, evidence capture, safe branch
-reset, and post-merge build. Use its `scripts/gate-and-merge` procedure for the normal
+reset, and post-merge gate. Use its `scripts/gate-and-merge` procedure for the normal
 `NO_PENDING_EVIDENCE` path. For a deliberate `BLOCKED_UNATTRIBUTED` degraded merge,
 start at the companion's [Degraded merge](../pr-with-codex-bot-review-merge/SKILL.md#degraded-merge)
 section and complete its repository disambiguation first. When its
@@ -896,8 +884,8 @@ A PR closed without merging files only its older P0/P1 items, each that still ho
 
 ### 8a. The merge report must quote the gate
 
-Whatever you report after merging — to the user, in a `DRIVE.md` entry, in a comment —
-**quote `bot-gate`'s actual output**: the `verdict`, the `tip`, and the observation window.
+When reporting a merge, **quote `bot-gate`'s actual output**, including the `verdict`,
+the `tip`, and the observation window.
 
 ```text
 merged <N> at <REVIEWED_TIP>
@@ -906,9 +894,8 @@ gate: NO_PENDING_EVIDENCE  (observed 2026-08-06T20:43:04Z .. 2026-08-06T20:43:08
 
 This is not paperwork. It is the only part of the procedure an agent that **skipped the
 gate cannot fake without lying outright** — every other step leaves an artifact the agent
-could plausibly reconstruct after the fact, and "I checked the reactions and it looked
-fine" is exactly the report that preceded the merge described at the top of this file. If
-you cannot produce the quote, you did not run the gate, and the merge is unevidenced
+could plausibly reconstruct after the fact. "I checked the reactions and it looked fine"
+does not establish that the gate ran. Without the quote, the merge is unevidenced
 regardless of how it turned out.
 
 Report the verdict you actually got. `BLOCKED_UNATTRIBUTED` merged under § 8b is a
@@ -929,8 +916,8 @@ did.
 
 | Gate says | Means | Do |
 |---|---|---|
-| `BLOCKED`, wrapper 0, no other signal | the bot has not reviewed this tip | wait, or `@codex review` |
-| `BLOCKED_UNATTRIBUTED` (exit 4) | a round *completed* — its 👍 post-dates the tip — but nothing says which tree it read | `@codex review` first, knowing the request may not be credited: the summary (§ 5) holds only the latest round, so the request can lose its pre-request anchor and the gate stays at "request not provably answered". A push does not clear that; a second `@codex review` on the same tip, after the first one's clean comment has arrived, does (fixture-measured in `bot-gate.test`, not observed live). If no wrapper comes, go on |
+| `BLOCKED`, wrapper 0, no other signal | the bot has not reviewed this tip | let `pr-watch` handle the wake-up request |
+| `BLOCKED_UNATTRIBUTED` (exit 4) | a round *completed* — its 👍 post-dates the tip — but nothing says which tree it read | `pr-watch` returns exit 4 to you. Post the first `@codex review`. The latest-round summary (§ 5) can erase its pre-request anchor. If the first request's clean comment arrives and the gate still reports "request not provably answered", run `pr-watch` to post the second request on the same tip (§ 7). `bot-gate.test` demonstrates the remedy in fixtures. If no wrapper comes, go on |
 
 Exit 4 is still a refusal. It changes what you do next, never whether the gate approved.
 And it is not proof of an outage: the 👍 is sticky and bounded only by the tip's local
@@ -1025,8 +1012,8 @@ forbid them." Both findings were correct — the second only became visible afte
 the first was fixed.
 
 **Pattern**: when a fix changes the shape of nearby schemas/types, expect a
-follow-up round. Run `@codex review` after force-push and read the new findings
-fresh, not "by analogy" with the prior round.
+follow-up round. Run `pr-watch` after pushing and judge the new findings against
+the new diff.
 
 ### "Bot looks silent — but is actually `+1` already"
 
@@ -1045,12 +1032,11 @@ so an old one may never refresh. Evidence about *this* head is the § 7 check: a
 whose `.commit_id` equals the tip, with no unresolved threads from either gated bot. Do not
 require the reaction to post-date anything — § 7 explains why that deadlocks.
 
-### "Force-pushing breaks the bot's auto-trigger"
+### "No round names the new tip after a push"
 
-Saw on PR #189 → after `git push --force-with-lease`, the bot stayed on the
-prior commit's review. Comment `@codex review` to point it at the new SHA. The
-bot's behavior is to lock onto a `Reviewed commit:` SHA in its review body —
-force-pushing changes the SHA and the bot doesn't always notice automatically.
+A push usually starts a review round. On PR #189, the bot stayed on the prior
+commit after `git push --force-with-lease`. Run `pr-watch` to post a wake-up
+request if no round names the new tip after its wait.
 
 ### "Body update fails with GitHub Projects classic deprecation warning"
 
@@ -1071,11 +1057,11 @@ the commit message anyway, so the PR title is mostly cosmetic.
   isn't your fault. The bot review pass is a sanity check, not just bureaucracy.
 - **Don't reply "no it's fine" to a P1 finding without evidence.** If you reject
   it, link to the specific code/test that disproves the concern.
-- **Don't pile up multiple `@codex review` comments.** One ping is enough; spam
-  doesn't move the bot faster and clutters the PR.
-- **Don't merge while the bot is mid-review** (the boilerplate review is in
-  `state: COMMENTED` but no line comments yet, less than 30 min after a fresh
-  push). Findings often arrive in a second wave.
+- **Don't post another `@codex review` while a request is unanswered.** Let
+  `pr-watch` post a fresh request when the previous one has an answer and the
+  gate still requires a new round (§ 7).
+- **Run `bot-gate` before merging.** Use its round and finding checks in § 7,
+  without adding a settle window after a push.
 - **Don't use the PR as your first reviewer.** Opening a rough diff to "see what
   the bot says" spends 5–30 minutes per round on findings a local review would
   have handed you in one, and every round costs a force-push that resets the

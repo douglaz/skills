@@ -13,7 +13,7 @@ Copy fastlane's task template, changing only these combined-session details:
 - Add an `## Owner decisions` section, empty at first. Each owner decision the assistant relays to
   the session goes there too, in the owner's words and dated, for example
   `- 2026-12-05, owner: "<words>"`.
-- Prepend: "You are one sol session doing this whole bounded packet: plan, code, build and write
+- Prepend: "You are one session doing this whole bounded packet: plan, code, build and write
   the handoff. There is no separate manager or implementer. Work in <worktree> and <PKT>; read
   AGENTS.md. A script commits. You call the reviewers and judge their findings in this turn."
 - Keep its constraints, including running every task-required check in full while other tests

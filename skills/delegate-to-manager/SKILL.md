@@ -3,7 +3,7 @@ name: delegate-to-manager
 description: >-
   Act as the owner's assistant: the director of a project's delegated work. The assistant
   understands what is happening, plans the tasks, chooses what to hand off to a "manager" subagent
-  or another delegate (grilling, triage, panels, rloop Runs, spec edits, reviews and PRs),
+  or another delegate (grilling, triage, panels, spec edits, reviews and PRs),
   supervises the delegates and works hands-on when that is quicker. It relays in both directions,
   filters noise and mechanical detail, watches long jobs, and starts a new manager only at a task
   or milestone boundary, never for context size. The owner keeps every real decision.
@@ -22,7 +22,7 @@ Three roles:
 |---|---|---|
 | **Owner** | the human | makes the decisions |
 | **Assistant** | you, the main session | directs: understands the work, plans the tasks, chooses what to hand off, supervises the delegates, works hands-on when that is quicker; keeps the brief and `state.md`, relays decisions, watches exits, decides boundaries, writes memory |
-| **Manager** | a background agent per whole task, or several in one lane (section 1) | the repo work it is handed: reads, grills, triages, runs panels and rloop, edits, reviews, PRs |
+| **Manager** | a background agent per whole task, or several in one lane (section 1) | the repo work it is handed: reads, grills, triages, runs panels, edits, reviews, PRs |
 
 Other delegates take smaller pieces: an implementer makes one bounded change in a worktree no one
 else writes to and never commits, pushes or deploys (fastlane, cfastlane), and a subagent can do a
@@ -80,8 +80,7 @@ each time (owner: "case by case").
 3. **Spawn the manager.** There is no default manager. If the owner named one in this session, or a
    memory rule records their standing choice for this project, use it and say which in one line.
    Otherwise ask with `AskUserQuestion`, no option marked recommended: an Opus subagent or a sol
-   manager (section 7). If the project runs rloop, settle its Manager (`--manager`,
-   `--manager-model`) the same way. Put the choices in the brief.
+   manager (section 7). Put the choice in the brief.
    For an Opus manager, use the Agent tool with `subagent_type: general-purpose`, `model: opus`,
    `effort: high` and `run_in_background: true`. Pass the effort explicitly: left out, the manager
    inherits the session's default, which may be `xhigh`. The prompt says: read the brief first and follow it all session, then
@@ -225,7 +224,7 @@ anything the next manager needs that isn't already on the bead or branch.
    still running, because their completion resumes it. If its own wait (section 2) is still armed,
    have it stop that wait first. Each unit it
    launched has finished or is named in its wait, with out/err/exit paths, and your watcher owns it.
-   While a unit that writes to the worktree (an rloop Run) is still running, the new manager may
+   While a unit that writes to the worktree is still running, the new manager may
    watch it but must not edit that worktree. If ownership of a job is unclear, ask the manager
    rather than clearing.
 2. Rewrite `state.md` beside the brief (replace it; the log keeps what happened) with:
@@ -244,7 +243,7 @@ anything the next manager needs that isn't already on the bead or branch.
    spawn turn in section 7.
 
 **Keep going in an authorised lane.** If the standing workflow already authorises the next step (for
-example, triage marked it ready-for-agent, so an rloop Run follows), start it, mention that you did,
+example, triage marked a bead ready for implementation), start it, mention that you did,
 and offer to hold. **Push and PR are always authorised:** once work is committed and reviewed, the
 manager pushes its branch and opens the PR without asking, and you report the link afterwards. Never
 hold that step for a yes. **Merging goes to the owner** unless the drain lane is on. Quote the merge
@@ -290,17 +289,17 @@ if it did.
   turn and confirm it has exited before taking over unfinished jobs' watchers and
   resuming from recorded state. Never start a replacement while the old manager can
   still act.
-- **A running cfastlane turn** gets the same check (owner, 2026-12-05): watch the codex turn's
-  `out`, or on the Claude engine, which writes no `out` (bead skl-qlgo), the transcript of the
-  session id in the turn's `err`, located as cfastlane's `scripts/meter.py` does. 30 quiet minutes
-  means look first, not stop.
+- **A running cfastlane turn** gets the same check (owner, 2026-12-05). Watch the turn's `err`
+  for progress and diagnostics on either engine. For Claude, also watch its transcript, located
+  by the session ID in `err` as [cfastlane](../cfastlane/SKILL.md#the-loop-fastlanes-order) describes.
+  After 30 quiet minutes, inspect the turn before deciding whether to stop it.
 - **Launching your own long jobs.** For long jobs, deploys and live runs, start from fastlane's
   `scripts/launch-unit.sh` and `scripts/wait.sh`; a starting point, not a rule (owner, 2026-12-05).
   `launch-unit.sh` works outside a lane; its lane guards switch on only under a folder with a
   `waits` file. Deploy steps stay project-specific.
 - **Stall watch.** While a subagent manager's turn runs, keep one background wait on its output
   file (the path in the spawn result). Read the file's write time with `stat -L`, since the path
-  is a symlink. The wait alerts after 25 minutes without a write and has a deadline of 55 minutes.
+  is a symlink. The wait alerts after 30 minutes without a write and has a deadline of 55 minutes.
   A manager whose turn ended on its own armed wait (it has a line in the wait record) is not
   stalled. On any other alert, look at the end of the output file for a tool call with no result.
   If there is one, it is a permission prompt: tell the owner, and leave the manager running.
@@ -401,7 +400,7 @@ systemd-run --user --unit=manager-$(basename $D) --collect --expand-environment=
   with one watcher, using deadlines of at most 55 minutes (3300 seconds), and re-arms
   on expiry. For waits expected within about an hour, the manager uses one bounded
   command per chunk, returning within 270 seconds (4.5 minutes), and re-arms until
-  the result arrives. For a longer wait, such as an rloop Run, it ends its turn with
+  the result arrives. For a longer wait, it ends its turn with
   a wait naming the unit, out/err/exit paths and next action. The assistant watches
   it and answers with a `resume` turn carrying the result. The assistant also takes
   over unfinished jobs if the manager unit exits. `success exited 0` means `$D/report` holds the turn's last
