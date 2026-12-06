@@ -24,6 +24,7 @@ tmux_command = ("tmux", "-S", socket) if socket else ("tmux",)
 sgr = re.compile(r"\x1b\[([0-9;:]*)m")
 prompt = re.compile(r"^[ \t]*❯(?:[ \t\u00a0]|$)")
 rule = re.compile(r"[─╌]{3,}")
+labelled_rule = re.compile(r"[─╌]+ (\S(?:.*\S)?) [─╌]+")
 dialog = re.compile(r"Esc to cancel|Enter to select|Enter to confirm")
 spinner = re.compile(r"…[ \t]*\([0-9]+[hms]|esc to interrupt")
 
@@ -71,18 +72,30 @@ def capture():
 
 def composer_box(lines, viewport):
     rules = [index for index in range(viewport, len(lines)) if rule.fullmatch(lines[index])]
-    if len(rules) < 2:
-        return None
-    top, bottom = rules[-2:]
+    if not rules:
+        return None, False
+    bottom = rules[-1]
     footer = [line for line in lines[bottom + 1:] if line]
-    if (bottom <= top + 1 or lines[top] != lines[bottom] or len(footer) > 4 or
-            any(prompt.match(line) for line in footer) or not prompt.match(lines[top + 1])):
-        return None
-    # An apparent composer inside another prompt can be part of a multiline draft.
-    if any(lines[index] == lines[bottom] and prompt.match(lines[index + 1])
-           for index in rules[:-2]):
-        return None
-    return top, bottom
+    if len(footer) > 4 or any(prompt.match(line) for line in footer):
+        return None, False
+
+    bottom_rule = lines[bottom]
+    width = columns(bottom_rule)
+    openings = []
+    for index in range(viewport, bottom - 1):
+        if not prompt.match(lines[index + 1]):
+            continue
+        line = lines[index]
+        label = labelled_rule.fullmatch(line)
+        if line == bottom_rule or (label and label[1].isprintable() and columns(line) == width):
+            openings.append(index)
+    if not openings:
+        return None, False
+    top = openings[0]
+    # A second opening or divider can be part of a draft. Its text cannot authorize Escape.
+    if len(openings) > 1 or (len(rules) > 1 and rules[-2] > top):
+        return None, True
+    return (top, bottom), False
 
 
 def inspect():
@@ -90,7 +103,7 @@ def inspect():
     if screen is None:
         return "gone", "", None, None, None
     command, styled, plain, viewport, identity = screen
-    box = composer_box(plain, viewport)
+    box, ambiguous = composer_box(plain, viewport)
     context = plain[viewport:box[0]] + plain[box[1] + 1:] if box else plain[viewport:]
     # A prior user message can quote the dialog labels verbatim.
     context = [line for line in context if line and not prompt.match(line)]
@@ -99,7 +112,8 @@ def inspect():
     question_id = ""
     if permission.search(recent):
         state = "permission"
-    elif (command == "claude" and box is None and not permission.search("\n".join(plain[viewport:]))
+    elif (command == "claude" and box is None and not ambiguous
+          and not permission.search("\n".join(plain[viewport:]))
           and "Enter to select" in bottom and "Esc to cancel" in bottom
           and any("Chat about this" in line for line in context)):
         state = "question"
@@ -175,10 +189,10 @@ def columns(text):
 
 
 def authorized_rows(lines, box, text):
-    top, _ = box
+    top, bottom = box
     rows = input_rows(lines, box)
     prompt_width = columns(prompt.match(lines[top + 1])[0])
-    width = columns(lines[top]) - prompt_width
+    width = columns(lines[bottom]) - prompt_width
     continuation = rows[1:]
     padding = " " * prompt_width
     # Some composers align every continuation with the text after the prompt.
@@ -247,7 +261,7 @@ screen = capture()
 if screen is None:
     finish(4, "submission not confirmed")
 command, _, after, viewport, _ = screen
-box = composer_box(after, viewport)
+box, _ = composer_box(after, viewport)
 if command != "claude" or box is None:
     finish(4, "submission not confirmed")
 new = added_rows(before, [line for line in after[:box[0]] if line])

@@ -92,6 +92,11 @@ import tty
 kind, trace = sys.argv[1:]
 tty.setraw(0)
 rule = "─" * 100
+labelled_top = "─" * 90 + " zarnovi ─"
+top = rule
+if kind == "labelled-idle":
+    top = labelled_top
+    kind = "idle"
 footer = "Enter to select · Esc to cancel"
 
 
@@ -100,7 +105,7 @@ def frame(*rows):
 
 
 def composer(text="", history=()):
-    frame(*history, rule, "❯ " + text, rule, "fixture footer")
+    frame(*history, top, "❯ " + text, rule, "fixture footer")
 
 
 def permission(*_):
@@ -119,6 +124,9 @@ if kind == "question":
     frame("Fixture picker", "Chat about this", footer)
 elif kind == "quoted":
     composer(history=("❯ Chat about this · Enter to select · Esc to cancel",))
+elif kind == "ambiguous-quote":
+    frame(labelled_top, "❯ Earlier transcript", rule, "❯ Owner draft",
+          "Chat about this", footer, rule, "fixture footer")
 elif kind == "permission":
     permission()
 elif kind == "wrapped-permission":
@@ -224,6 +232,13 @@ grep -Fxq 'nudged supervisor' "$work/nudged" || fail 'round request delivery was
 watch "$idle" > "$work/repeated"
 [[ $(wc -l < "$work/sends") == 2 && ! -s $work/repeated ]] || fail 'round request repeated early'
 passed 'stale idle pane is nudged once through the guarded relay'
+
+labelled=$(new_pane labelled labelled-idle 'fixture footer')
+SUPERVISOR_NUDGE_REPEAT_MIN=0 watch "$labelled" > "$work/labelled-nudge"
+cmp -s "$work/expected.keys" "$work/labelled.keys" ||
+  fail "labelled round request did not type the exact text and Enter: $(cat "$work/labelled-nudge")"
+grep -Fxq 'nudged supervisor' "$work/labelled-nudge" || fail 'labelled round request delivery was not confirmed'
+passed 'stale idle pane with a labelled composer is nudged through the guarded relay'
 
 : > "$work/sends"
 printf '%s\n' fixture-topic > "$config/ntfy-topic"
@@ -349,6 +364,12 @@ quoted=$(new_pane quoted quoted 'fixture footer')
 SUPERVISOR_QUESTION_MIN=0 watch "$quoted" > "$work/quoted"
 no_key 'permission or quoted question markers'
 [[ ! -e $state/question ]] || fail 'permission or quotation started a question timer'
+
+ambiguous_quote=$(new_pane ambiguous-quote ambiguous-quote 'fixture footer')
+SUPERVISOR_QUESTION_MIN=0 watch "$ambiguous_quote" > "$work/ambiguous-quote"
+[[ ! -s $work/sends && ! -s $work/ambiguous-quote.keys && ! -e $state/question ]] ||
+  fail "quoted dialog text in an ambiguous composer armed or sent Escape: $(cat "$work/ambiguous-quote")"
+passed 'quoted dialog text in an ambiguous composer never arms or sends Escape'
 
 changing=$(new_pane changing question 'Chat about this')
 pid=$(tmux display-message -p -t "$changing" '#{pane_pid}')
