@@ -316,6 +316,21 @@ while you keep only the decisions. `references/manager-brief-template.md` is the
 manager reads first. It keeps memory reads per activity, because a manager that read everything up
 front used about 110k tokens before starting work.
 
+### session-supervisor
+
+Scans Claude Code and Codex panes across machines for pending decisions, open dialogs,
+and idle work. It also checks Claude Code transcripts for questions missed by pane scans
+and can relay answers into guarded Claude Code panes.
+
+```text
+/session-supervisor check the other sessions for anything that needs me
+```
+
+Each machine keeps its own `~/.config/session-supervisor/fleet`. Use `local` for this machine
+and `name ssh-target` for each remote machine. The installer never writes that file.
+`scripts/session-supervisor.test`, run by `./check.sh`, exercises scanning and relaying on
+a throwaway tmux server with fixture transcripts and a local SSH stub.
+
 ### fastlane
 
 Trades the full implement-and-review loop for speed. Instead of rloop Runs, the manager writes a
@@ -589,6 +604,7 @@ directories created by `--migrate-existing`.
   and shrinks images. Its offline test in `./check.sh` needs only `python3`
 - `codex` and `claude` on `PATH`, `systemd-run --user`, GNU `timeout`, `date`
   and `df`, and `flock` for `fastlane` and `cfastlane`
+- `tmux`, `ssh` to the fleet machines, and `python3` for `session-supervisor`
 
 ## License
 
