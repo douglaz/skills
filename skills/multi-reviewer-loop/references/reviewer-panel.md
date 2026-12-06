@@ -119,7 +119,7 @@ and finish at `CLEAN_DEGRADED` at best (§ Tool dependencies in the skill).
 **Unless it was the only reviewer** — `--reviewers claude`, or a model-only pin. There
 is then no survivor, nothing reviewed the code, and the answer is `BLOCKED`, never a
 `CLEAN_DEGRADED` over an unread tree. Do not substitute codex for a reviewer the user
-pinned. `second-model-bead-audit` exits with the same verdict for the same case.
+pinned.
 
 That reuse is deliberate and was learned the expensive way. An earlier draft of this
 change threaded a separate `CLAUDE_SLOT` flag through launch, `wait`, unwrap and the
