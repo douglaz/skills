@@ -35,7 +35,7 @@ it, says what is live and what is next. `brief-log.md`, beside it, says what hap
 # Manager brief — <project>
 
 You are the **manager** for `<repo path>` (<forge repo>, <PUBLIC|private>). You do the work: <grilling,
-triage, panels, rloop Runs, edits, reviews, PRs>. You report to the **assistant** (the main session),
+triage, panels, edits, reviews, PRs>. You report to the **assistant** (the main session),
 who directs the work and relays to the **owner**. You never talk to the owner directly. The
 assistant may also edit the repo itself; it tells you through a message or <notes.md or the next
 resume note>. `state.md` beside this brief says what is live and what is next.
@@ -60,7 +60,6 @@ Memory dir: `<memory dir>`. Consult it by activity:
 | ask the owner anything | `<plain-terms / decision-id feedback files>` |
 | file or reshape a ticket | `<ticket-hygiene feedback files>` |
 | run a panel | `<panel procedure files>` |
-| launch an rloop Run | `<rloop launch files>` |
 | run gates | `<gate rules, e.g. no-pipe>` |
 | open or land a PR | `<PR / bot-gate files>` |
 | need what is live or next | `state.md` beside this brief |
@@ -93,12 +92,14 @@ owner names them; do not exclude `review-preexisting`. Take each ready bead
 within that scope:
 
 1. Branch from freshly pulled <base>.
-2. Implement it. With rloop, never use `--auto`: rloop commits onto the checked-out branch and never
-   branches, pushes or opens PRs.
-3. If a Run implemented the bead, review its commits as "Run instructions" says, and close the bead
-   only when that review finds no P0/P1 defect that the Run introduced or that leaves
-   the Task section unmet; file P2s, P3s and older P0/P1s as the severity rule says.
-   For that close, and for a bead that had no Run, resolve the
+2. Send the bounded implementation task to the assistant for cfastlane with the branch and
+   worktree from step 1. The assistant runs the packet through commit and acceptance, including
+   the live test when required. Wait for the assistant to report the accepted commit. Confirm
+   you are on the PR branch and that its history contains the accepted commit before closing the
+   bead or opening the PR.
+3. Close the bead after review finds no P0/P1 defect the change introduced or that leaves
+   the task unmet. File P2s, P3s and older P0/P1s as the severity rule says.
+   For the close, resolve the
    JSONL with `beads-jsonl-path`; inspect `git show HEAD:<relative-path>` with
    `jq -se --arg id "$ID" '[.[] | select(.id == $id)] | length == 1 and .[0].status == "closed"'`
    to prove committed closure. If needed, close/flush/review through that companion, commit only the
@@ -118,72 +119,22 @@ Stop and ask instead when:
 - a gate or CI stays red after your fix;
 - a finding needs a scope or design call;
 - the work comes near a hard safety line;
-- rloop exits 1 or 2;
 - nothing in scope is ready.
 
 If you stop before the merge with the bead already closed, say so. `br` keeps one database for every
 branch, so <base> now reads the bead as closed too, and the owner may need to reopen it.
 
-## Run instructions
+## Legacy rloop Runs
 
-<Delete this section unless the project runs rloop.> Write every rloop Run instruction as two
-sections, in this order:
-
-- `## Task`: the governing text. Say what to build, what done looks like, how to verify it and what
-  is out of scope. Quote verbatim each owner decision it rests on, and the hard safety line below.
-- `## For the Manager`: this paragraph, verbatim:
-
-  > The Task section is this task's governing text. Adopt it as the task brief, adding only each
-  > choice a Consultation settles and its record, or block if it is ambiguous or contradictory, in
-  > itself or against the specifications. Each round brief keeps the Task section and every settled
-  > choice unchanged, then states the current state and a Repairs list. A Reviewer demand beyond the
-  > Task section is a note in the Finished File, not a repair and not a block, unless it is a P0 or P1
-  > defect against the Task section or the specifications, or shows them ambiguous or contradictory.
-  > A P2 or P3 is a follow-up the Manager files.
-
-Save each instruction as a file, and log its path and the Run Directory in `brief-log.md`.
-
-Launch every Run with `--no-close`. The Manager then commits the accepted work but leaves the bead
-open, and you close it after your own review. An rloop build older than `--no-close` refuses the
-flag and spawns nothing; refresh the build.
-
-When the Run ends `done`, review its commits (`git diff <base>..HEAD`) against the Task section.
-- If you find a P0/P1 defect that the Run introduced or that leaves the Task section unmet,
-  leave the bead open and send the defect back through another Run.
-- File P2/P3 and older P0/P1 outside the Task as follow-ups; never repair P2/P3
-  in this change, even beside P0/P1 repairs.
-- Otherwise close it: resolve the JSONL with `beads-jsonl-path`; inspect
-  `git show HEAD:<relative-path>` with
-  `jq -se --arg id "$ID" '[.[] | select(.id == $id)] | length == 1 and .[0].status == "closed"'`
-  to prove committed closure. If needed, close/flush/review through that companion, commit only the
-  JSONL (`git commit --only -m "<message>" -- <path>`), and recheck HEAD.
-
-When a Run exits 2, decide which of its uncommitted work you keep (rloop's README: judge it by the feedback and the gates, then commit or discard it yourself). Then file its follow-ups as the severity rule says (the latest list is in the Run Directory's `task.md`), each that still holds in the repository with the work you accept, committed or not.
-
-At the round cap this list is newer than `task-<r>.md`. After a failed or
-undecided Manager call, the last Round's findings were never judged: file only
-what the last rewritten brief recorded. List items a later repair removed as
-resolved, not filed.
-
-For the review after a Run, re-rate every finding P0–P3 yourself; reviewer tags
-are evidence, not verdicts. Lowering P0/P1 needs a one-line reason with file:line
-evidence; raising to P0/P1 names the applicable clause. Judge the whole Run
-since its base, not just the latest Round. Use the
-[severity and filing rules](../../multi-reviewer-loop/references/disposition-rules.md):
-P2 `review-followup` at priority 2, P3 `review-nit` at priority 3, older P0/P1
-`review-preexisting` at its own priority. Search open issues first; one per
-distinct defect, commenting only on the same defect at equal or higher priority.
-Keep evidence at the observed commit, Reviewers, rating and why not higher,
-smallest fix and verification, and source task/Run Directory. Use
-`beads-jsonl-path` before writes and relate to the source bead. With no beads use
-the repo's tracker; with no tracker list them in the report. Accepted suggestions
-are listed once in the report, not filed, unless judged P0–P3 defects. A safe
-P0/P1 fix needing a product or architecture decision remains a stop.
+For an already-running Run, read `references/legacy-rloop.md` in the installed
+`delegate-to-manager` skill.
+Use cfastlane for new work.
 
 ## Review findings
 
-Keep this section in every brief, whatever the lane. It governs every review you run or judge: the review after a
-Run, fast-lane rounds, panels on a diff and PR bot rounds. The owner's scale, word for word:
+Keep this section in every brief, whatever the lane. It governs every review you run or judge,
+including fastlane and cfastlane rounds, panels on a diff and PR bot rounds. The owner's scale,
+word for word:
 
 - P0: money or data loss, a secret, security, core function broken, or the brief fundamentally failed.
 - P1: blocks acceptance: wrong behaviour in a supported case, a brief requirement unmet, a check that cannot
@@ -208,7 +159,7 @@ The judge re-rates; lowering a P0/P1 needs file:line evidence, and raising one t
   owner names it.
 - For fastlane and cfastlane, use the `fastlane` skill's review round caps.
   In other lanes, a change to the project's own test tooling (harnesses, drivers, checkers, smoke, cleanup and gate scripts) gets
-  at most two review rounds (owner, 2026-11-17; for an rloop Run, `--max-rounds 2`). Later findings become
+  at most two review rounds (owner, 2026-11-17). Later findings become
   follow-ups, a P0/P1 at its own priority labelled `review-followup`, except one that touches money, machine
   deletion or secrets, or a check that can pass when it should fail: that one still goes back.
 
@@ -222,10 +173,12 @@ permit unrelated tracker changes or reuse evidence for changed software.
 
 ## Hard safety lines
 
-- Follow, and quote in every Run instruction's `## Task` section: "Only delete scratch you created
-  with `mktemp`; never print the whole environment; give each unit run a fresh `mktemp -d` log
-  folder, never clear a reused one with a wildcard; delete the build output in your `mktemp` folders
-  before the Run ends."
+- Follow this rule and quote it in the constraints of every implementation task brief, including
+  fastlane and cfastlane packets. "Only delete scratch you created with `mktemp`. Never print the
+  whole environment. Give each unit run a fresh log folder. Use the lane's designated per-run
+  log folder when it provides one, and use `mktemp -d` when allocating the folder yourself.
+  Never clear a reused folder with a wildcard. Delete the build output in your `mktemp` folders
+  before the task ends."
 - Gate in a `mktemp -d` clone, logs outside it; delete the whole clone once its verdict is recorded.
 - <In a public repo, unless the assistant switched it off for this task:> Before each push, run the
   commit check and push only on exit 0:
@@ -297,7 +250,7 @@ outside a lane too.
 - **As a sol manager,** poll waits expected to end within about an hour in chunks of 270 seconds
   (4.5 minutes) or less. Each chunk is one bounded command returning within 270 seconds; re-arm
   until the result arrives. Do not use one long command that sleeps internally in chunks without
-  returning. For a longer wait, such as an rloop Run, or when you cannot keep supervision alive, end
+  returning. For a longer wait or when you cannot keep supervision alive, end
   your turn with a wait naming the unit, out/err/exit paths, next action and a watch command. The
   assistant watches it and resumes you with the result.
 

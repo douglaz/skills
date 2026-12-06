@@ -1,7 +1,7 @@
 ---
 name: cfastlane
 description: >-
-  Run fastlane for one bounded change with one combined sol session that plans, codes, builds and
+  Run fastlane for one bounded change with one combined session that plans, codes, builds and
   writes the handoff, resumed for repairs. All fastlane rules apply except the five listed role,
   commit, review ownership, token and scope differences. The session calls opus and sol before the script
   commits, with grok and neon when available and astra and fable only when named; then the live test decides. Task-required
@@ -21,7 +21,7 @@ waits and return to tests. This skill is a delta on it and must be installed bes
 
 | | cfastlane exception | Why |
 |---|---|---|
-| Session | One codex `gpt-6.2-sol` session at effort high plans, codes, builds and writes the handoff. Resume it for repairs; never restart it. No separate manager or implementer. | One session holds the packet's context. |
+| Session | One session at effort high plans, codes, builds and writes the handoff. The default is Codex `gpt-6.2-sol`. Resume the same session for repairs. No separate manager or implementer. | One session holds the packet's context. |
 | Commit | The session never commits. The assistant runs `close.py`, keeping its banned-text and allowed-path scans. | Commit checks stay mechanical. |
 | Review ownership | The session writes the fixed brief, reviews a complete candidate, judges first, repairs and re-reviews under fastlane's round caps. It never lowers a reviewer's P0/P1 itself: it ends the turn with the proposed lowering and file:line evidence for the assistant. It batches those proposals with owner calls, such as deciding a raised P0/P1 must stay open outside the round-cap rule. The assistant reads `PKT/judgement.md` every round and can overrule any rating through a resume note; lowering a P0/P1 still needs file:line evidence. | The owner chose the session as first judge and the assistant to overrule, with these guards. |
 | Tokens | Measure per role and record one cost line; report it to the owner only when asked; never impose a token cap, checkpoint or stop. | Record the cost of finished work. |
@@ -144,11 +144,13 @@ live-run output directories each round; keep earlier findings and judgments for 
    carefully, and tells the session through `notes.md` or the next resume note. For an urgent
    change, stop the session unit with `systemctl --user stop UNIT`, then resume with a note. A wait
    exiting 1 after that stop is expected.
-   While a turn runs, the assistant watches it with delegate-to-manager section 4's silence check:
-   the codex turn's `out`, or on the Claude engine, which writes no `out` (bead skl-qlgo), the
-   transcript of the session id in the turn's `err`: `~/.claude/projects/<worktree path, each
-   character other than a letter or digit as ->/<session id>.jsonl`, where `scripts/meter.py` finds
-   it. 30 quiet minutes means look first, not stop.
+   While a turn runs, use delegate-to-manager section 4's silence check. Watch the turn's `err`
+   for progress and diagnostics on either engine. For Claude, also watch
+   `~/.claude/projects/<encoded worktree path>/<session ID>.jsonl`. To encode the absolute
+   worktree path, replace every character outside `A–Z`, `a–z` and `0–9` with a hyphen.
+   `scripts/meter.py` uses that same path rule. The launcher writes Claude's session ID to
+   `err` and sends its final answer to `answer.md`. After 30 quiet minutes, inspect the
+   turn before deciding whether to stop it.
 2. **Review** (step 3), by the session, once the candidate is complete (see "Stopping early"):
    Before each review, put the required check commands and exits for its candidate in
    `PKT/handoff.md`. Refresh checks a repair can affect before re-review.

@@ -37,7 +37,8 @@ on an unraised question is the failure this skill exists to prevent.
   sessions for anything that needs the owner. Use ListAgents for status. On every fleet machine, capture the end
   of each Claude tmux pane, reading only. Look for open questions to the owner, permission prompts, dialogs,
   blocked work, failures and idle sessions. Report only new items, in one short line each, or one line saying
-  nothing is new. Relay the owner's answers as they give them. Never answer permission prompts."*
+  nothing is new. Relay the owner's answers as they give them. Answer permission prompts only
+  when a written owner rule allows it, within the limits in Permission prompts."*
 - **The owner's standing rules** live in their CLAUDE.md and memory (MEMORY.md). Read the entries on session checks,
   permission prompts, panel picks, merges and reports before the first round. They override the defaults below.
   [references/safety.md](references/safety.md) lists the lines that matter most while supervising.

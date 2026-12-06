@@ -247,7 +247,7 @@ review bot, with guidance for CodeRabbit when it is configured. Covers PR body
 drafting, local gates, a local Claude pre-review before push so the bots
 review the good version of the diff, bot re-triggers, review comment handling,
 force-push amends, and squash-merge cleanup. `scripts/pr-watch` waits on a PR's bot
-rounds and CI in the background. It posts `@codex review` itself when no round starts or
+rounds and CI in the background. It posts `@codex review` itself when no round names the tip or
 when `bot-gate` needs its second, anchoring request, and exits as soon as someone has to
 act.
 
@@ -294,7 +294,7 @@ a defect found in review, each shown to go red against the real bug.
 ### delegate-to-manager
 
 Turns the main Claude Code session into the owner's assistant, which runs on Fable. A background "manager" subagent,
-one per task, does the repo work: grilling, triage, panels, rloop Runs, edits, reviews and PRs. The
+one per task, handles grilling, triage, panels, edits, reviews and PRs. The
 assistant relays both ways and filters out mechanical noise. It answers a question itself only when a
 recorded decision already settles it, and says which one. Technical questions go to a reviewer panel
 before they reach the owner. The assistant watches long jobs and starts a new manager only at a task or
@@ -343,9 +343,9 @@ and local transport stubs.
 
 ### fastlane
 
-Trades the full implement-and-review loop for speed. Instead of rloop Runs, the manager writes a
-short task file and calls codex (`gpt-6.2-sol` at `high`) directly. opus and sol read the
-diff, joined by grok and neon when their one-word probes answer; astra and fable join only when named,
+The manager writes a short task file and calls codex (`gpt-6.2-sol` at `high`) directly.
+opus and sol read the diff, joined by grok and neon when their one-word probes answer.
+astra and fable join only when named,
 and fable is never waited on. The manager judges the findings,
 commits, deploys and runs the live test: one full end-to-end journey through the deployed system,
 driven the way a real user would drive it. The loop repeats until the live test is perfect. Tests
@@ -370,7 +370,7 @@ records ballots, applies the owner's 2026-11-05 vote rule and writes a synthesis
 
 ### cfastlane
 
-The fast lane for one bounded packet, inheriting its rules with five exceptions: one sol session
+The fast lane for one bounded packet, inheriting its rules with five exceptions: one session
 plans, codes, builds and writes the handoff; a script commits after scans; the session fills the
 fixed review brief, calls reviewers, waits, judges, repairs accepted P0/P1 and re-reviews in its
 turn, ending for the owner before lowering a reviewer's P0/P1 or when it raises one it believes

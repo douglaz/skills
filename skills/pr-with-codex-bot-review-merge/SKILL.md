@@ -224,9 +224,9 @@ R_URL="$R_URL.git"
 git fetch "$R_URL" "+refs/heads/$BASE:refs/remotes/upstream/$BASE" \
   || { echo "cannot fetch the merge target"; exit 1; }
 # `checkout -B` repoints the branch ref unconditionally, and a clean worktree does not
-# protect COMMITTED work: a local bead closure or DRIVE.md update on $BASE awaiting its
-# metadata PR — a state this skill's own LAND flow produces — becomes unreachable except
-# via reflog. The exception is a same-name fork PR: local $BASE is the verified feature
+# protect COMMITTED work. A local-only commit on $BASE, such as a bead closure awaiting
+# a metadata PR, becomes unreachable except via reflog.
+# The exception is a same-name fork PR: local $BASE is the verified feature
 # head, and a squash commit does not descend from it. Matching the reviewed OID distinguishes
 # that head from later local-only commits, which must still stop the reset.
 if git show-ref --verify --quiet "refs/heads/$BASE" \
@@ -248,15 +248,17 @@ _ST=$(git status --porcelain) || { echo "cannot re-read the worktree — not res
 [ -z "$_ST" ] || { echo "worktree changed while waiting for the merge — resolve that, then reset to $BASE by hand"; exit 1; }
 git checkout -B "$BASE" "refs/remotes/upstream/$BASE" \
   || { echo "cannot reset to the merge target — do NOT treat what follows as a check of it"; exit 1; }
-nix build                                    # confirm the base is healthy
 ```
 
-## File Follow-ups after the post-merge build
+On the freshly checked-out base, run the repository's own gate named in its
+`AGENTS.md`. Record the command and observed exit status. Continue after exit 0.
+
+## File Follow-ups after the post-merge gate
 
 File each item in the PR body's Follow-ups that still holds at the merged base, the commit the metadata PR's branch starts from; name each one that no longer holds there as resolved in the merge report, not filed.
 
 1. Read the source PR's body and retain its URL. After the successful post-merge
-   build, record the freshly fetched base commit and create a fresh metadata
+   gate, record the freshly fetched base commit and create a fresh metadata
    branch from that commit **before any tracker writes or commits**. Never
    commit or push directly to the local base: a local-only base commit would
    make the next safe reset refuse.
@@ -281,7 +283,7 @@ File each item in the PR body's Follow-ups that still holds at the merged base, 
    Report filed IDs/titles and items resolved at the filing reference state.
 
 For a PR closed without merging, enter only this filing section; do not run the
-merge, reset or post-merge build sequence above. Resolve the intended repository
+merge, reset or post-merge gate sequence above. Resolve the intended repository
 and PR explicitly, confirm its state is CLOSED and unmerged, fetch its base
 branch and branch from that base commit. File only older P0/P1 outside the
 brief that still hold on that base, never its P2/P3 items. Use that base as the
