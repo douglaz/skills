@@ -327,9 +327,19 @@ and can relay answers into guarded Claude Code panes.
 ```
 
 Each machine keeps its own `~/.config/session-supervisor/fleet`. Use `local` for this machine
-and `name ssh-target` for each remote machine. The installer never writes that file.
-`scripts/session-supervisor.test`, run by `./check.sh`, exercises scanning and relaying on
-a throwaway tmux server with fixture transcripts and a local SSH stub.
+and `name ssh-target` for each remote machine. The installer creates neither the config
+nor state folder.
+
+The watchdog runs outside the supervising session. It can request a stale round through
+the guarded relay, close the supervisor's overdue question dialog, and send heartbeats
+to an optional standby that alerts when rounds or heartbeats stop. Use
+`scripts/launch.sh [--dry-run] watchdog|standby` on the machine running that role. Set the
+pane, standby SSH target, and thresholds in `watchdog.conf` in the config folder or in the
+environment. Set `SUPERVISOR_TMUX_SOCKET` when the supervisor uses a different tmux server
+from the launcher. Alerts need an owner-created `ntfy-topic` file in the config folder.
+
+`./check.sh` runs the session-supervisor tests on private tmux servers with fixture data
+and local transport stubs.
 
 ### fastlane
 
@@ -604,7 +614,9 @@ directories created by `--migrate-existing`.
   and shrinks images. Its offline test in `./check.sh` needs only `python3`
 - `codex` and `claude` on `PATH`, `systemd-run --user`, GNU `timeout`, `date`
   and `df`, and `flock` for `fastlane` and `cfastlane`
-- `tmux`, `ssh` to the fleet machines, and `python3` for `session-supervisor`
+- `tmux`, `ssh` to the fleet machines, and `python3` for `session-supervisor`.
+  The watchdog and standby also use `flock`, `curl` for alerts, and `systemd-run --user`
+  when started through the launcher.
 
 ## License
 

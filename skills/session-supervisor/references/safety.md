@@ -23,6 +23,9 @@ an accident. The owner's own CLAUDE.md and memory win where they say more.
 - Type only the owner's answer, or a proceed-nudge inside an approved lane, attributed as relayed.
 - Never type into a pane with an open dialog. Never type over the owner's draft. `relay.sh` checks both. If it
   refuses, wait and try again next round.
+- The watchdog captures the pane again immediately before pressing Escape on its supervisor's expired question
+  dialog and logs each Escape it sends. A prompt can change in the short gap between the capture and the key.
+  A permission prompt that appears in that gap handles Escape only as cancel.
 - Never type approvals for config, CLAUDE.md, permission settings or production publishes unless they are the
   owner's own words for that exact action.
 - Don't send slash commands that change accounts or sessions (`/logout`, `/login`, `/clear`) on anyone's behalf.

@@ -8,7 +8,7 @@
 #   - "last messages": each interactive session's last assistant message age and the lines in it that ask the
 #     owner something (idle-questions.py), which catches what scrolled out of the pane.
 # Optional ~/.config/session-supervisor/extra-checks.sh runs first (machine-specific checks such as account
-# switchers). Emails and nostr keys are masked. Nothing is typed, killed or written.
+# switchers). Emails and nostr keys are masked. Only the local round heartbeat is written.
 here=$(cd "$(dirname "$0")" && pwd)
 fleet=${1:-$HOME/.config/session-supervisor/fleet}
 hours=${2:-72}
@@ -79,4 +79,14 @@ while read -r name target || [[ -n $name ]]; do
   else ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$target" "timeout 200 python3 -I - .claude/projects '$hours'" < "$here/idle-questions.py"
   fi 2>&1 | mask || failed=1
 done < "$fleet"
+# A round with a failed host still ran. Write the heartbeat after every host was attempted.
+source "$here/watchdog-common.sh"
+if ! (
+  umask 077
+  state=${XDG_STATE_HOME:-$HOME/.local/state}/session-supervisor
+  stamp=$(date +%s) && mkdir -p -- "$state" && save_state "$state/last-round" "$stamp"
+); then
+  echo 'could not write the round heartbeat' >&2
+  failed=1
+fi
 exit "$failed"

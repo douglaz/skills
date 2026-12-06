@@ -21,6 +21,7 @@ cleanup() {
 
 unset TMUX TMUX_PANE
 export HOME="$WORK/home" LC_ALL=C.UTF-8 TMUX_TMPDIR="$WORK"
+export XDG_STATE_HOME="$WORK/state"
 export SUPERVISOR_SOCKET="$WORK/tmux.sock"
 SUPERVISOR_TMUX=$(command -v tmux)
 export SUPERVISOR_TMUX
