@@ -39,9 +39,6 @@ Options:
 
 Examples:
   $(basename "$0")                                 # install all skills to Claude and Codex
-  $(basename "$0") --target codex plan-to-beads-transfer
-  $(basename "$0") --target codex --migrate-existing plan-to-beads-transfer
-  $(basename "$0") --target both bead-polish-loop second-model-bead-audit
   $(basename "$0") --target both --uninstall       # remove installed symlinks
 EOF
 }
@@ -115,7 +112,7 @@ companion_dependencies() {
     multi-reviewer-loop-delegating-edits)
       printf '%s\n' multi-reviewer-loop
       ;;
-    bead-polish-loop|plan-to-beads-transfer|fastlane)
+    fastlane)
       printf '%s\n' beads-jsonl-path
       ;;
     pr-with-codex-bot-review)

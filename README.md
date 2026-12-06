@@ -178,68 +178,6 @@ Codex:
 Use the browser-vm skill to open https://example.com/pricing and tell me what the Team plan costs.
 ```
 
-### plan-to-beads-transfer
-
-Translates a stable spec, PRD, or markdown plan into actual `br` beads with
-self-contained descriptions, explicit dependencies, and verification
-obligations.
-
-Claude Code:
-
-```text
-/plan-to-beads-transfer docs/PLAN.md
-```
-
-Codex:
-
-```text
-Use the plan-to-beads-transfer skill on docs/PLAN.md.
-```
-
-### bead-polish-loop
-
-Runs repeated bead-graph refinement rounds for coverage, deduplication,
-dependency repair, sizing, priority, and verification completeness until the
-graph converges. For every non-trivial graph, normal completion runs the
-`second-model-bead-audit` reviewer panel before implementation; a failed or
-conditional audit feeds accepted findings back into another focused polish round.
-
-Claude Code:
-
-```text
-/bead-polish-loop
-```
-
-Codex:
-
-```text
-Use the bead-polish-loop skill on the current bead graph.
-```
-
-### second-model-bead-audit
-
-Provides the default final audit of a polished bead graph against the plan, with
-blocking findings first and exact bead-level fixes when obvious. It runs a
-read-only reviewer panel in parallel — Codex `gpt-6.2-sol` at `high` plus a Claude
-reviewer at high effort — then merges findings as `BOTH`, `CODEX`, `CLAUDE`, or
-`CONFLICT` and reconciles them against the plan and graph. One unavailable
-reviewer produces a clearly labeled degraded audit; with neither external
-reviewer available, the audit is blocked rather than silently replaced by a
-self-review.
-
-Claude Code:
-
-```text
-/second-model-bead-audit docs/PLAN.md
-/second-model-bead-audit docs/PLAN.md --reviewers claude  # explicitly pin one reviewer
-```
-
-Codex:
-
-```text
-Use the second-model-bead-audit skill and give me a launch verdict.
-```
-
 ### pr-with-codex-bot-review
 
 Opens and lands GitHub pull requests through the `chatgpt-codex-connector`
@@ -496,7 +434,11 @@ crate for style, error handling, and logging quality.
 `drive`, `orchestrating-with-rb-lite`, `rb-lite-backlog-drain`, and
 `testing-with-rb-lite` live under `archive/` with their ADRs, specs, and last drive
 record. They are not installed and not gated; they grew too complex to keep honest,
-and a replacement approach has not been decided. See `archive/README.md`.
+and a replacement approach has not been decided.
+
+`plan-to-beads-transfer`, `bead-polish-loop`, and `second-model-bead-audit` were
+archived when the plan, polish, and audit pipeline was retired. No replacement
+has been decided. See [the archive](archive/README.md).
 
 ## Install
 
@@ -556,9 +498,6 @@ Install specific skills:
 ```bash
 ./install.sh multi-reviewer-loop
 ./install.sh --target claude multi-reviewer-loop
-./install.sh --target codex plan-to-beads-transfer bead-polish-loop second-model-bead-audit
-./install.sh plan-to-beads-transfer bead-polish-loop second-model-bead-audit
-./install.sh --target codex --migrate-existing plan-to-beads-transfer bead-polish-loop second-model-bead-audit
 ./install.sh --target codex complexity-reducer
 ./install.sh --target both voice-dna pr-with-codex-bot-review
 ```
@@ -578,26 +517,21 @@ directories created by `--migrate-existing`.
 
 - [Claude Code](https://claude.com/claude-code) for Claude installation targets
 - [OpenAI Codex CLI](https://github.com/openai/codex) for Codex installation targets
-- `codex` on `PATH` for the `multi-reviewer-loop` and `second-model-bead-audit`
-  panels
-- `claude` on `PATH` for the Claude reviewer in `multi-reviewer-loop`,
-  `second-model-bead-audit`, and `pr-with-codex-bot-review`.
+- `codex` on `PATH` for the `multi-reviewer-loop` panel
+- `claude` on `PATH` for the Claude reviewer in `multi-reviewer-loop` and
+  `pr-with-codex-bot-review`.
   When both reviewers are requested, either CLI alone runs the loops degraded;
   with both missing they stop. An explicitly pinned reviewer produces
   `PINNED PANEL` when healthy and `BLOCKED` when it fails.
-- `jq` on `PATH` to build `second-model-bead-audit` graph snapshots and unwrap
-  Claude reviewer JSON in `multi-reviewer-loop`, `second-model-bead-audit`,
-  and `pr-with-codex-bot-review`
-- `git` on `PATH` for `beads-jsonl-path` and `second-model-bead-audit`;
-  their native JSONL commands also require `jq`
+- `jq` on `PATH` to unwrap Claude reviewer JSON in `multi-reviewer-loop` and
+  `pr-with-codex-bot-review`
+- `git` and `jq` on `PATH` for `beads-jsonl-path`'s native JSONL commands
 - GNU `timeout` with `--kill-after` support (named `timeout`, or `gtimeout` from
   Homebrew coreutils) to bound each reviewer in `multi-reviewer-loop` — both CLIs can
-  hang with no output and no exit, and a backgrounded one has nothing to reap it —
-  and for `second-model-bead-audit` unconditionally
-- `br` on `PATH` (tested with 0.7.4; `vcs-status --json` schema
-  `br.vcs-export-status.v2` required), plus a repo that uses `.beads/`, for
-  `plan-to-beads-transfer`, `bead-polish-loop`, and `second-model-bead-audit`.
-- `bv` on `PATH` for `plan-to-beads-transfer` and `bead-polish-loop`
+  hang with no output and no exit, and a backgrounded one has nothing to reap it
+- `br` on `PATH` (tested with 0.7.4 and requiring the `br.vcs-export-status.v2`
+  schema for `vcs-status --json`) and a repository with a tracked Beads export for
+  `beads-jsonl-path` and fastlane's Beads follow-up filing
 - `gh` authenticated for `pr-with-codex-bot-review`
 - [gstack](https://github.com/garrytan/gstack) with its `browse` skill built
   (`gstack/browse/dist/browse` under one of the skills roots, or `BROWSE_BIN`)

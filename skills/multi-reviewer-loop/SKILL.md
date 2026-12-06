@@ -122,8 +122,7 @@ Parse in this order, so a flag never leaks into the focus text:
    before this change. Treating anything unrecognised as a model pin turns a typo into
    a silent one-reviewer run: `--reviewers codex,opsu` would pin a nonexistent model,
    fail its only rung, drop the Claude reviewer, and hand back a `DEGRADED` codex-only
-   loop without ever mentioning the typo. `second-model-bead-audit` carries the same
-   list; extend both together.
+   loop without ever mentioning the typo.
 
    A pin must actually reach the probe, which reads exactly one variable. Parsing it
    into a local and never exporting it is not a pin — the run then silently uses the
@@ -383,7 +382,7 @@ a reviewer.
    # 0022 umask a plain `mkdir -p` leaves it 0755. `mktemp -d` creates EXCLUSIVELY at 0700
    # — which `(umask 077; mkdir -p ...)` does not, since `-p` is "no error if existing"
    # and keeps an existing directory's mode, so on a shared host anyone can pre-create
-   # this otherwise predictable path. `second-model-bead-audit` already does it this way.
+   # this otherwise predictable path.
    REVIEW_DIR=$(mktemp -d "/tmp/review-${_PROJECT}-${_BRANCH:-detached}-${_TS}.XXXXXX") \
      || { echo "cannot create a private review directory"; exit 1; }
    printf 'None.\n' >"$REVIEW_DIR/follow-ups.md"
