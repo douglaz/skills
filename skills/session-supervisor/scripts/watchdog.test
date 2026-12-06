@@ -1,0 +1,434 @@
+#!/usr/bin/env bash
+# No real panes, units, hosts, or alerts. Run with the repository gate.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+real_tmux=$(command -v tmux)
+trap 'cleanup' EXIT
+cleanup() {
+  if [[ -S $work/server ]]; then
+    "$real_tmux" -S "$work/server" kill-server
+  fi
+  rm -rf -- "$work"
+}
+
+unset TMUX TMUX_PANE
+for setting in $(compgen -v SUPERVISOR_); do
+  unset "$setting"
+done
+export HOME="$work/home" XDG_STATE_HOME="$work/state" TMUX_TMPDIR="$work" LC_ALL=C.UTF-8
+export FIXTURE="$work" REAL_TMUX="$real_tmux"
+export FIXTURE_NOW
+FIXTURE_NOW=$(date +%s)
+state="$XDG_STATE_HOME/session-supervisor"
+config="$HOME/.config/session-supervisor"
+remote_state="$work/remote-state/session-supervisor"
+mkdir -p "$work/bin" "$work/remote-home" "$state" "$config" "$HOME/.claude/projects"
+touch "$work/"{sends,curl,ssh,systemd}
+ln -s "$(command -v python3)" "$work/bin/claude"
+
+cat > "$work/bin/tmux" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+private_tmux=("$REAL_TMUX" -S "$FIXTURE/server" -f /dev/null)
+if [[ $1 == -S ]]; then
+  [[ $2 == "$FIXTURE/server" ]] || exit 99
+  shift 2
+elif [[ ${FIXTURE_REQUIRE_SOCKET:-} == 1 ]]; then
+  exit 99
+fi
+if [[ $1 == send-keys ]]; then
+  [[ -f $FIXTURE/proved ]] || exit 99
+  printf '%s\n' "$*" >> "$FIXTURE/sends"
+fi
+"${private_tmux[@]}" "$@"
+# Deliver the first capture as-is, but change the pane before the caller can act on it.
+if [[ $1 == display-message && -f $FIXTURE/swap-pane ]]; then
+  read -r pane pid < "$FIXTURE/swap-pane"
+  rm -- "$FIXTURE/swap-pane"
+  kill -USR1 "$pid"
+  for ((attempt=0; attempt<50; attempt++)); do
+    capture=$("${private_tmux[@]}" capture-pane -p -t "$pane")
+    if [[ $capture == *'Do you want to proceed'* ]]; then
+      touch "$FIXTURE/swap-done"
+      exit 0
+    fi
+    sleep 0.02
+  done
+  exit 99
+fi
+STUB
+cat > "$work/bin/curl" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FIXTURE/curl"
+cat >> "$FIXTURE/curl"
+STUB
+cat > "$work/bin/ssh" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FIXTURE/ssh"
+[ "$1" = -o ] && [ "$2" = BatchMode=yes ] && [ "$3" = -o ] && [ "$4" = ConnectTimeout=20 ] &&
+  [ "$5" = -- ] && [ "$6" = standby.invalid ] || exit 1
+HOME="$FIXTURE/remote-home" XDG_STATE_HOME="$FIXTURE/remote-state" exec sh -c "$7"
+STUB
+cat > "$work/bin/systemd-run" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FIXTURE/systemd"
+exit 99
+STUB
+cat > "$work/bin/date" <<'STUB'
+#!/bin/sh
+[ "$*" = '+%s' ] || exit 99
+printf '%s\n' "$FIXTURE_NOW"
+STUB
+chmod +x "$work/bin/"{tmux,curl,ssh,systemd-run,date}
+export PATH="$work/bin:$PATH"
+
+cat > "$work/pane.py" <<'PY'
+import os
+import signal
+import sys
+import tty
+
+kind, trace = sys.argv[1:]
+tty.setraw(0)
+rule = "─" * 100
+footer = "Enter to select · Esc to cancel"
+
+
+def frame(*rows):
+    os.write(1, ("\x1b[H\x1b[J" + "\r\n".join(rows)).encode())
+
+
+def composer(text="", history=()):
+    frame(*history, rule, "❯ " + text, rule, "fixture footer")
+
+
+def permission(*_):
+    # A permission prompt can retain the question strings higher on the screen.
+    frame("Fixture picker", "Chat about this", footer, "Do you want to proceed?", "Tab to amend")
+
+
+signal.signal(signal.SIGUSR1, permission)
+def redraw_question(*_):
+    notices = ("Fixture pane update",) * 8 if os.path.exists(trace + ".hide-footer") else ()
+    frame("Fixture reconnect notice", "Fixture picker", "Chat about this", footer, *notices)
+
+
+signal.signal(signal.SIGUSR2, redraw_question)
+if kind == "question":
+    frame("Fixture picker", "Chat about this", footer)
+elif kind == "quoted":
+    composer(history=("❯ Chat about this · Enter to select · Esc to cancel",))
+elif kind == "permission":
+    permission()
+elif kind == "wrapped-permission":
+    frame("Fixture picker", "Chat about this", footer, "Do you want to", "proce", "ed?")
+elif kind == "amend":
+    frame("Fixture picker", "Chat about this", footer, "Tab to amend")
+elif kind == "busy":
+    frame("✢ Swirling…(7m 7s · ↓ 40.7k tokens)", rule, "❯ ", rule, "fixture footer")
+elif kind == "draft":
+    composer("Owner draft")
+else:
+    composer()
+
+with open(trace, "ab", buffering=0) as received:
+    pending = b""
+    while keys := os.read(0, 4096):
+        received.write(keys)
+        # Leave questions visible even after Escape to exercise the once-per-dialog rule.
+        if kind not in {"idle", "quoted"}:
+            continue
+        pending += keys
+        if b"\r" in pending:
+            composer(history=("❯ " + pending.split(b"\r", 1)[0].decode(),))
+            pending = b""
+        else:
+            composer(pending.decode())
+PY
+
+pass=0
+passed() { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
+fail() { printf '  FAIL %s\n' "$1" >&2; exit 1; }
+
+idle=$(tmux new-session -d -P -F '#{pane_id}' -x 160 -y 30 \
+  claude -I "$work/pane.py" idle "$work/idle.keys")
+socket=$(tmux display-message -p '#{socket_path}')
+[[ $socket == "$work/server" && -S $socket && ! -v TMUX ]] || fail 'private tmux isolation'
+touch "$work/proved"
+
+wait_for_pane() {
+  local pane=$1 name=$2 label=$3 screen attempt
+  for ((attempt=0; attempt<50; attempt++)); do
+    screen=$(tmux capture-pane -p -t "$pane")
+    if [[ $screen == *"$label"* && -f $work/$name.keys ]]; then
+      return 0
+    fi
+    sleep 0.02
+  done
+  fail "pane did not show $label"
+}
+
+wait_for_pane "$idle" idle 'fixture footer'
+
+new_pane() {
+  local name=$1 kind=$2 label=$3 pane
+  pane=$(tmux new-window -d -P -F '#{pane_id}' claude -I "$work/pane.py" "$kind" "$work/$name.keys")
+  wait_for_pane "$pane" "$name" "$label"
+  printf '%s\n' "$pane"
+}
+
+stamp() { printf '%s\n' "$((FIXTURE_NOW - $2 * 60))" > "$state/$1"; }
+watch() { SUPERVISOR_PANE=$1 "$here/watchdog.sh" "${2:---once}"; }
+standby() { "$here/standby.sh" --once; }
+no_key() { [[ ! -s $work/sends ]] || fail "$1 sent a key"; }
+calls() { awk '/^url = / { count++ } END { print count+0 }' "$work/curl"; }
+
+status=0
+"$here/watchdog.sh" --once > "$work/missing" 2>&1 || status=$?
+[[ $status == 2 && $(cat "$work/missing") == *SUPERVISOR_PANE* ]] || fail 'missing pane configuration'
+no_key 'missing pane configuration'
+passed 'missing configuration exits nonzero without typing'
+
+printf 'SUPERVISOR_PANE=%s\n' "$idle" > "$config/watchdog.conf"
+stamp last-round 0
+check=$("$here/watchdog.sh" --check)
+[[ $check == 'pane=idle-empty round_age_min=0' ]] || fail "check output: $check"
+[[ ! -e $state/watchdog.lock ]] || fail 'check mode wrote state'
+"$here/watchdog.sh" --once > "$work/fresh"
+[[ ! -s $work/fresh && ! -s $work/curl && ! -s $work/ssh ]] || fail 'fresh round traffic'
+no_key 'fresh round'
+passed 'fresh round is quiet, with no configured standby and a read-only check mode'
+
+check=$(FIXTURE_REQUIRE_SOCKET=1 TMUX="$work/other,123,0" SUPERVISOR_TMUX_SOCKET="$socket" \
+  watch "$idle" --check)
+[[ $check == 'pane=idle-empty round_age_min=0' ]] || fail 'configured tmux socket did not override caller server'
+check=$(FIXTURE_REQUIRE_SOCKET=1 TMUX="$socket,123,0" watch "$idle" --check)
+[[ $check == 'pane=idle-empty round_age_min=0' ]] || fail 'inherited tmux socket was not used'
+check=$(FIXTURE_REQUIRE_SOCKET=1 TMUX="$socket,123,0" SUPERVISOR_TMUX_SOCKET= watch "$idle" --check)
+[[ $check == 'pane=idle-empty round_age_min=0' ]] || fail 'blank socket setting discarded the caller server'
+launch=$(TMUX="$socket,123,0" "$here/launch.sh" --dry-run watchdog)
+printf -v socket_env '%q' "TMUX=$socket,123,0"
+[[ $launch == *" -E $socket_env "* ]] || fail 'watchdog launcher discarded the caller tmux socket'
+no_key 'socket selection check'
+passed 'watchdog targets the configured or inherited socket and the launcher preserves it'
+
+stamp last-round 75
+watch "$idle" > "$work/boundary"
+no_key 'round at the stale threshold'
+stamp last-round 76
+printf 'Check the other sessions for anything that needs the owner.\r' > "$work/expected.keys"
+watch "$idle" > "$work/nudged"
+cmp -s "$work/expected.keys" "$work/idle.keys" || fail 'round request did not type the exact text and Enter'
+grep -Fxq 'nudged supervisor' "$work/nudged" || fail 'round request delivery was not confirmed'
+watch "$idle" > "$work/repeated"
+[[ $(wc -l < "$work/sends") == 2 && ! -s $work/repeated ]] || fail 'round request repeated early'
+passed 'stale idle pane is nudged once through the guarded relay'
+
+: > "$work/sends"
+printf '%s\n' fixture-topic > "$config/ntfy-topic"
+question=$(new_pane question question 'Chat about this')
+permission=$(new_pane permission permission 'Do you want to proceed')
+amend=$(new_pane amend amend 'Tab to amend')
+draft=$(new_pane draft draft 'Owner draft')
+busy=$(new_pane busy busy 'Swirling')
+gone=$(new_pane gone idle 'fixture footer')
+tmux kill-pane -t "$gone"
+
+watch "$question" > "$work/question"
+[[ $(calls) == 1 && $(cat "$work/question") == 'alert sent (blocked)' ]] || fail 'stale question alert'
+no_key 'stale question'
+
+stamp watchdog-alert-blocked 60
+printf '%s\n' other-fixture-topic > "$config/ntfy-topic"
+watch "$permission" > "$work/permission"
+[[ $(calls) == 2 && $(cat "$work/permission") == 'alert sent (blocked)' ]] || fail 'stale permission alert'
+[[ $(watch "$amend" --check) == 'pane=permission '* ]] || fail 'Tab to amend did not classify as permission'
+watch "$amend" > "$work/amend"
+[[ $(calls) == 2 && ! -s $work/amend ]] || fail 'blocked alert repeated early'
+no_key 'stale permission or amendment'
+passed 'stale question and permission prompt alert, sharing the blocked interval'
+
+watch "$draft" > "$work/draft"
+[[ $(calls) == 3 && $(cat "$work/draft") == 'alert sent (draft)' ]] || fail 'stale draft alert'
+watch "$draft" > "$work/repeated"
+[[ $(calls) == 3 && ! -s $work/repeated ]] || fail 'draft alert repeated early'
+no_key 'draft'
+passed 'stale draft alerts independently and receives no keys'
+
+stamp last-round 180
+watch "$busy" > "$work/busy"
+[[ $(calls) == 3 && ! -s $work/busy ]] || fail 'busy alert fired at or before the busy threshold'
+stamp last-round 181
+watch "$busy" > "$work/stuck"
+[[ $(calls) == 4 && $(cat "$work/stuck") == 'alert sent (stuck)' ]] || fail 'stuck busy alert'
+no_key 'busy pane'
+passed 'timed spinner alerts only when older than the busy threshold'
+
+stamp last-round 0
+watch "$gone" > "$work/gone"
+[[ $(calls) == 5 && $(cat "$work/gone") == 'alert sent (gone)' ]] || fail 'missing pane alert'
+no_key 'gone pane'
+grep -Fxq 'url = "https://ntfy.sh/fixture-topic"' "$work/curl" &&
+  grep -Fxq 'url = "https://ntfy.sh/other-fixture-topic"' "$work/curl" ||
+  fail 'the topic file was not read again at alert time'
+if [[ $(awk 'NR % 2 == 1 && /--data-binary supervisor needs you$/ { count++ } END { print count+0 }' "$work/curl") != 5 ]] ||
+   grep -Fq 'fixture-topic' "$work/"{question,permission,draft,stuck,gone}; then
+  fail 'alerts contain something beyond the generic text or logs expose the topic'
+fi
+passed 'a gone pane alerts even with a fresh round, using only generic alert text'
+
+rm -- "$config/ntfy-topic" "$state/watchdog-alert-gone"
+watch "$gone" > "$work/no-topic"
+[[ $(calls) == 5 && $(cat "$work/no-topic") == 'alert wanted (gone)' ]] || fail 'missing topic file behavior'
+watch "$gone" > "$work/no-topic-repeat"
+[[ ! -s $work/no-topic-repeat ]] || fail 'no-topic log was not rate limited'
+passed 'no topic means one rate-limited alert-wanted log line'
+
+watch "$question" > "$work/question-start"
+read -r id since status < "$state/question"
+[[ $since == "$FIXTURE_NOW" && $status == waiting ]] || fail 'question timer did not start'
+FIXTURE_NOW=$((since + 29 * 60))
+stamp last-round 0
+watch "$question" > "$work/question-young"
+no_key 'young question'
+FIXTURE_NOW=$((since + 30 * 60))
+stamp last-round 0
+watch "$question" > "$work/question-old"
+watch "$question" > "$work/question-again"
+[[ $(cat "$work/question-old") == 'sent Escape to the unanswered question dialog' &&
+   $(wc -l < "$work/sends") == 1 ]] || fail 'expired dialog Escape was absent or repeated'
+cmp -s "$work/question.keys" <(printf '\033') || fail 'expired dialog did not receive exactly one Escape'
+passed 'question gets a single Escape at its timeout even when the round is fresh'
+
+pid=$(tmux display-message -p -t "$question" '#{pane_pid}')
+kill -USR2 "$pid"
+for ((attempt=0; attempt<50; attempt++)); do
+  screen=$(tmux capture-pane -p -t "$question")
+  [[ $screen == *'Fixture reconnect notice'* ]] && break
+  sleep 0.02
+done
+[[ $screen == *'Fixture reconnect notice'* ]] || fail 'question fixture did not redraw'
+SUPERVISOR_QUESTION_MIN=0 watch "$question" > "$work/question-redrawn"
+[[ $(wc -l < "$work/sends") == 1 ]] || fail 'an unchanged question received Escape after a redraw'
+passed 'a redraw while the question remains visible does not cause a second Escape'
+
+touch "$work/question.keys.hide-footer"
+kill -USR2 "$pid"
+for ((attempt=0; attempt<50; attempt++)); do
+  screen=$(tmux capture-pane -p -t "$question")
+  [[ $screen == *'Fixture pane update'* ]] && break
+  sleep 0.02
+done
+[[ $screen == *'Fixture pane update'* && $(watch "$question" --check) == 'pane=dialog '* ]] ||
+  fail 'question footer was not obscured'
+watch "$question" > "$work/question-obscured"
+rm -- "$work/question.keys.hide-footer"
+kill -USR2 "$pid"
+for ((attempt=0; attempt<50; attempt++)); do
+  screen=$(tmux capture-pane -p -t "$question")
+  [[ $screen != *'Fixture pane update'* ]] && break
+  sleep 0.02
+done
+[[ $(watch "$question" --check) == 'pane=question '* ]] || fail 'question footer did not return'
+SUPERVISOR_QUESTION_MIN=0 watch "$question" > "$work/question-returned"
+[[ $(wc -l < "$work/sends") == 1 ]] || fail 'an unchanged question received Escape after an obscured footer'
+passed 'an obscured footer does not rearm Escape for the same question'
+
+: > "$work/sends"
+watch "$idle" > "$work/after-question"
+SUPERVISOR_QUESTION_MIN=0 watch "$permission" > "$work/permission-fresh"
+no_key 'ordinary permission prompt'
+SUPERVISOR_QUESTION_MIN=0 watch "$amend" > "$work/amend-fresh"
+no_key 'amendment permission prompt'
+wrapped=$(new_pane wrapped-permission wrapped-permission 'ed?')
+SUPERVISOR_QUESTION_MIN=0 watch "$wrapped" > "$work/wrapped-permission"
+no_key 'wrapped permission prompt'
+[[ $(watch "$wrapped" --check) == 'pane=permission '* ]] || fail 'wrapped permission prompt was not recognized'
+quoted=$(new_pane quoted quoted 'fixture footer')
+SUPERVISOR_QUESTION_MIN=0 watch "$quoted" > "$work/quoted"
+no_key 'permission or quoted question markers'
+[[ ! -e $state/question ]] || fail 'permission or quotation started a question timer'
+
+changing=$(new_pane changing question 'Chat about this')
+pid=$(tmux display-message -p -t "$changing" '#{pane_pid}')
+printf '%s %s\n' "$changing" "$pid" > "$work/swap-pane"
+SUPERVISOR_QUESTION_MIN=0 watch "$changing" > "$work/changing"
+[[ -f $work/swap-done && $(cat "$work/changing") == 'question changed or Escape could not be sent' ]] ||
+  fail 'permission race did not exercise the final check'
+no_key 'permission visible at the final capture'
+[[ ! -s $work/changing.keys ]] || fail 'the late permission prompt received bytes'
+passed 'permission before or at the final pane capture receives no Escape'
+
+SUPERVISOR_STANDBY_TARGET=standby.invalid watch "$idle" > "$work/push"
+[[ -s $work/ssh && ! -s $work/push && $(cat "$remote_state/primary-alive") == "$FIXTURE_NOW" ]] ||
+  fail 'heartbeat push did not update remote alive stamp'
+cmp -s "$state/last-round" "$remote_state/primary-last-round" || fail 'pushed round stamp differs'
+rm -- "$state/last-round"
+SUPERVISOR_STANDBY_TARGET=standby.invalid watch "$draft" > "$work/push-no-round"
+[[ $(cat "$remote_state/primary-last-round") == 0 &&
+   $(cat "$remote_state/primary-alive") == "$FIXTURE_NOW" ]] || fail 'missing round suppressed alive stamp'
+passed 'heartbeat uses only stub SSH and sends alive even before a round is recorded'
+
+: > "$work/curl"
+printf '%s\n' fixture-topic > "$config/ntfy-topic"
+stamp primary-alive 19
+stamp primary-last-round 119
+standby > "$work/standby-fresh"
+[[ ! -s $work/standby-fresh && $(calls) == 0 ]] || fail 'standby alerts on fresh stamps'
+stamp primary-alive 20
+standby > "$work/standby-down"
+[[ $(cat "$work/standby-down") == 'alert sent (primary-down)' && $(calls) == 1 ]] || fail 'old alive stamp'
+stamp primary-alive 0
+stamp primary-last-round 120
+standby > "$work/standby-old"
+[[ $(cat "$work/standby-old") == 'alert sent (rounds-stopped)' && $(calls) == 2 ]] || fail 'old round stamp'
+stamp primary-alive 20
+standby > "$work/standby-repeated"
+[[ ! -s $work/standby-repeated && $(calls) == 2 ]] || fail 'standby repeated an alert early'
+stamp standby-alert-primary-down 120
+standby > "$work/standby-due"
+[[ $(cat "$work/standby-due") == 'alert sent (primary-down)' && $(calls) == 3 ]] || fail 'standby did not alert after cooldown'
+no_key 'standby'
+passed 'standby alerts for old alive and round stamps independently and rate limits them'
+
+bash -x "$here/decision-alert.sh" > "$work/decision" 2> "$work/decision-trace"
+if grep -Fq 'fixture-topic' "$work/decision-trace"; then
+  fail 'Bash traced the report alert topic'
+fi
+"$here/decision-alert.sh" > "$work/decision-repeat"
+[[ $(cat "$work/decision") == 'alert sent (owner-decision)' && ! -s $work/decision-repeat &&
+   $(calls) == 4 ]] || fail 'text report alert was missing or repeated'
+tail -n 2 "$work/curl" > "$work/decision-transport"
+cmp -s "$work/decision-transport" <(printf '%s\n' \
+  '-q --config - --fail --max-time 20 --data-binary supervisor needs you' \
+  'url = "https://ntfy.sh/fixture-topic"') || fail 'report alert exposed its topic or included extra content'
+no_key 'text report alert'
+passed 'text report alert shares the generic body and keeps the topic out of curl arguments'
+
+for role in watchdog standby; do
+  case $role in
+    watchdog) memory=256M cpu=50 ;;
+    standby) memory=128M cpu=20 ;;
+  esac
+  launch=$(env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS "$here/launch.sh" --dry-run "$role")
+  runtime="/run/user/$(id -u)"
+  [[ $launch == "XDG_RUNTIME_DIR=$runtime DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus systemd-run --user "* &&
+     $launch == *"--unit=supervisor-$role "* && $launch == *"MemoryMax=$memory "* &&
+     $launch == *'MemorySwapMax=0 '* && $launch == *'OOMPolicy=continue '* &&
+     $launch == *"CPUQuota=$cpu% "* && $launch == *"/$role.sh" ]] || fail "dry-run for $role: $launch"
+done
+[[ ! -s $work/systemd ]] || fail 'dry-run tried to start a unit'
+passed 'each launcher dry-run prints only its local role and resource caps'
+
+printf 'local\n' > "$config/fleet"
+"$here/scan-round.sh" > "$work/round"
+[[ $(cat "$state/last-round") == "$FIXTURE_NOW" ]] || fail 'successful round heartbeat'
+FIXTURE_NOW=$((FIXTURE_NOW + 60))
+printf 'unreachable unreachable.invalid\nlocal\n' > "$config/fleet"
+status=0
+"$here/scan-round.sh" > "$work/failed-round" 2>&1 || status=$?
+[[ $status == 1 && $(cat "$state/last-round") == "$FIXTURE_NOW" ]] || fail 'partial round heartbeat'
+grep -Fxq '##### local: panes' "$work/failed-round" || fail 'round stopped after failed host'
+passed 'successful and partial rounds each write their completion epoch'
+printf '\nwatchdog.test: %s passed, 0 failed\n' "$pass"

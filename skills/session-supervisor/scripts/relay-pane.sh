@@ -1,22 +1,45 @@
 #!/bin/sh
 # usage: relay-pane.sh PANE BASE64_TEXT   (runs on the machine that owns the pane; relay.sh calls it)
+# The watchdog also uses --state PANE, --nudge PANE BASE64_TEXT and --escape-question PANE ID.
 # Exit 0 = seen, 1 = dialog, 2 = bad target or text, 3 = unsafe composer, 4 = delivery unconfirmed.
 exec python3 -I - "$@" <<'PY'
 import base64
 import binascii
+import hashlib
+import os
 import re
 import subprocess
 import sys
 import time
 import unicodedata
 
-pane, payload = sys.argv[1:]
+args = sys.argv[1:]
+action = args.pop(0) if args and args[0].startswith("--") else "--relay"
+if (action not in {"--relay", "--state", "--nudge", "--escape-question"} or
+        len(args) != (1 if action == "--state" else 2) or not re.fullmatch(r"%[0-9]+", args[0])):
+    sys.exit("invalid pane action or target")
+pane = args[0]
+socket = os.environ.get("SUPERVISOR_TMUX_SOCKET") if action != "--relay" else None
+tmux_command = ("tmux", "-S", socket) if socket else ("tmux",)
 sgr = re.compile(r"\x1b\[([0-9;:]*)m")
 prompt = re.compile(r"^[ \t]*❯(?:[ \t\u00a0]|$)")
 rule = re.compile(r"[─╌]{3,}")
-dialog = re.compile(
-    r"Esc to cancel|Enter to select|Enter to confirm|Do you want to (proceed|make|create|allow)"
-)
+dialog = re.compile(r"Esc to cancel|Enter to select|Enter to confirm")
+spinner = re.compile(r"…[ \t]*\([0-9]+[hms]|esc to interrupt")
+
+
+def pane_label(label):
+    # Terminal rows can break inside words as well as between them.
+    return r"\s+".join(r"(?:\n[ \t]*)?".join(map(re.escape, word)) for word in label.split())
+
+
+permission = re.compile("|".join(pane_label(label) for label in (
+    "Do you want to proceed",
+    "Do you want to make",
+    "Do you want to create",
+    "Do you want to allow",
+    "Tab to amend",
+)))
 
 
 def finish(code, message):
@@ -26,22 +49,24 @@ def finish(code, message):
 
 def tmux(*args):
     return subprocess.run(
-        ("tmux", *args), capture_output=True, encoding="utf-8", errors="replace"
+        (*tmux_command, *args), capture_output=True, encoding="utf-8", errors="replace"
     )
 
 
 def capture():
-    result = tmux("display-message", "-p", "-t", pane, "#{pane_current_command}:#{pane_height}",
+    result = tmux("display-message", "-p", "-t", pane,
+                  "#{pane_current_command}:#{pane_height}:#{pid}:#{pane_pid}",
                   ";", "capture-pane", "-p", "-e", "-t", pane, "-S", "-80")
     if result.returncode:
-        finish(2, "cannot read target pane")
+        return None
     metadata, _, screen = result.stdout.partition("\n")
-    command, _, height = metadata.partition(":")
-    if not height.isdecimal():
-        finish(2, "cannot read target pane height")
+    fields = metadata.split(":")
+    if len(fields) != 4 or not all(field.isdecimal() for field in fields[1:]):
+        return None
+    command, height, server_pid, pane_pid = fields
     styled = screen.splitlines()
     plain = [sgr.sub("", line).rstrip() for line in styled]
-    return command, styled, plain, max(0, len(plain) - int(height))
+    return command, styled, plain, max(0, len(plain) - int(height)), (server_pid, pane_pid)
 
 
 def composer_box(lines, viewport):
@@ -61,15 +86,46 @@ def composer_box(lines, viewport):
 
 
 def inspect():
-    command, styled, plain, viewport = capture()
+    screen = capture()
+    if screen is None:
+        return "gone", "", None, None, None
+    command, styled, plain, viewport, identity = screen
     box = composer_box(plain, viewport)
     context = plain[viewport:box[0]] + plain[box[1] + 1:] if box else plain[viewport:]
     # A prior user message can quote the dialog labels verbatim.
     context = [line for line in context if line and not prompt.match(line)]
-    if any(dialog.search(line) for line in context[-15:]):
+    recent = "\n".join(context[-15:])
+    bottom = "\n".join(context[-8:])
+    question_id = ""
+    if permission.search(recent):
+        state = "permission"
+    elif (command == "claude" and box is None and not permission.search("\n".join(plain[viewport:]))
+          and "Enter to select" in bottom and "Esc to cancel" in bottom
+          and any("Chat about this" in line for line in context)):
+        state = "question"
+        # Bind the timer and final capture to the pane process and the visible dialog.
+        question_id = hashlib.sha256("\n".join((*identity, *context)).encode()).hexdigest()
+    elif dialog.search(recent):
+        state = "dialog"
+    elif command == "claude" and spinner.search(bottom):
+        state = "busy"
+    elif command != "claude" or box is None:
+        state = "unknown"
+    elif empty_box(styled, plain, box):
+        state = "idle-empty"
+    else:
+        state = "idle-draft"
+    return state, question_id, styled, plain, box
+
+
+def relay_composer():
+    state, _, styled, plain, box = inspect()
+    if state == "gone":
+        finish(2, "cannot read target pane")
+    if state in {"question", "permission", "dialog"}:
         finish(1, "dialog open, not submitting")
-    if command != "claude" or box is None:
-        finish(3, "cannot identify the active Claude Code composer")
+    if state == "unknown" or box is None or (action == "--nudge" and state == "busy"):
+        finish(3, "cannot identify an available Claude Code composer")
     return styled, plain, box
 
 
@@ -91,6 +147,13 @@ def dim_only(draft):
             return False
         visible = visible[1:]
     return bool(visible) and all(style in {"2", "0;2"} for style, _ in visible)
+
+
+def empty_box(styled, plain, box):
+    top, bottom = box
+    return bottom == top + 2 and (
+        not input_rows(plain, box)[0].strip() or dim_only(styled[top + 1].split("❯", 1)[1])
+    )
 
 
 def matching_rows(rows, text):
@@ -147,31 +210,43 @@ def added_rows(before, after):
     return []
 
 
+if action in {"--state", "--escape-question"}:
+    state, question_id, *_ = inspect()
+    if action == "--state":
+        print(f"question {question_id}" if question_id else state)
+        sys.exit(0)
+    if state != "question" or question_id != args[1]:
+        finish(1, "question dialog changed, not sending Escape")
+    if tmux("send-keys", "-t", pane, "Escape").returncode:
+        finish(4, "could not send Escape")
+    finish(0, "sent Escape")
+
 try:
-    text = base64.b64decode(payload, validate=True).decode("utf-8").replace("\n", " ")
+    text = base64.b64decode(args[1], validate=True).decode("utf-8").replace("\n", " ")
 except (binascii.Error, UnicodeDecodeError):
     finish(2, "invalid relay text")
 if not text.strip() or re.search(r"[\x00-\x1f\x7f]", text):
     finish(2, "relay text is empty or contains control characters")
 
-styled, plain, box = inspect()
-top, bottom = box
-rows = input_rows(plain, box)
-if bottom != top + 2 or (rows[0].strip() and not dim_only(styled[top + 1].split("❯", 1)[1])):
+styled, plain, box = relay_composer()
+if not empty_box(styled, plain, box):
     finish(3, "real draft in the box, not typing")
-before = [line for line in plain[:top] if line]
+before = [line for line in plain[:box[0]] if line]
 
 if tmux("send-keys", "-t", pane, "-l", "--", text).returncode:
     finish(4, "could not type relay text")
 time.sleep(0.5)
-_, staged, box = inspect()
+_, staged, box = relay_composer()
 if not authorized_rows(staged, box, text):
     finish(3, "composer does not match the authorized text, not submitting")
 if tmux("send-keys", "-t", pane, "Enter").returncode:
     finish(4, "could not submit relay text")
 
 time.sleep(4)
-command, _, after, viewport = capture()
+screen = capture()
+if screen is None:
+    finish(4, "submission not confirmed")
+command, _, after, viewport, _ = screen
 box = composer_box(after, viewport)
 if command != "claude" or box is None:
     finish(4, "submission not confirmed")

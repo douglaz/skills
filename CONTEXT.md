@@ -8,6 +8,16 @@ Each skill is a `SKILL.md` plus optional `references/` and `scripts/`.
 The lifecycle vocabulary (drive, phase, record, scope) went to `archive/` with the
 `drive` skill; see `archive/README.md`.
 
+### Fleet supervision
+
+**Round**:
+In fleet supervision, one pass of the supervisor over every session (status, pane tails,
+last messages), ending in a report.
+_Avoid_: scan, sweep
+
+**Watchdog**:
+The out-of-session check that a round ran recently and that the supervisor is not blocked.
+
 ### Review and admission
 
 **Panel**:
