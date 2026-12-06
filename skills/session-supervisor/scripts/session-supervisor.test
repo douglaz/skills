@@ -1,0 +1,515 @@
+#!/usr/bin/env bash
+# Exercise the shipped scripts on a private tmux server and a fixture home.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+PASS=0 FAIL=0
+
+pass() { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
+fail() { FAIL=$((FAIL+1)); printf '  FAIL %s\n         %s\n' "$1" "$2"; }
+
+WORK=$(mktemp -d)
+WORK=$(cd "$WORK" && pwd -P)
+trap 'cleanup' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+cleanup() {
+  if [[ -S "$WORK/tmux.sock" ]]; then
+    "$SUPERVISOR_TMUX" -S "$WORK/tmux.sock" kill-server
+  fi
+  rm -rf -- "$WORK"
+}
+
+unset TMUX TMUX_PANE
+export HOME="$WORK/home" LC_ALL=C.UTF-8 TMUX_TMPDIR="$WORK"
+export SUPERVISOR_SOCKET="$WORK/tmux.sock"
+SUPERVISOR_TMUX=$(command -v tmux)
+export SUPERVISOR_TMUX
+fleet="$HOME/.config/session-supervisor/fleet"
+projects="$HOME/.claude/projects"
+mkdir -p "$WORK/bin" "$(dirname "$fleet")" "$projects/fixture"
+printf 'local\n' > "$fleet"
+: > "$WORK/sends"
+: > "$WORK/ssh.calls"
+
+payload=$(cat <<'TEXT'
+He said "it's $5", used `ticks` and C:\path\file.
+Second line: café 雪.
+TEXT
+)
+expected=${payload//$'\n'/ }
+marker=$'❯\u00a0'
+aligned_payload='1234567890123456789012345678901234 go ahead once all private fixture checks have passed and every result is recorded.'
+
+# Force every call, including those inside the shipped scripts, onto one socket.
+cat > "$WORK/bin/tmux" <<'SH'
+#!/bin/sh
+if [ "$1" = send-keys ]; then printf 'send-keys\n' >> "$TMUX_TMPDIR/sends"; fi
+exec "$SUPERVISOR_TMUX" -S "$SUPERVISOR_SOCKET" -f /dev/null "$@"
+SH
+cat > "$WORK/bin/ssh" <<'SH'
+#!/bin/sh
+printf 'called\n' >> "$TMUX_TMPDIR/ssh.calls"
+if [ "$#" -lt 6 ] || [ "$1" != -o ] || [ "$2" != BatchMode=yes ] ||
+   [ "$3" != -o ] || [ "$4" != ConnectTimeout=10 ]; then
+  echo 'unexpected SSH arguments' >&2
+  exit 1
+fi
+shift 4
+if [ "$1" = -- ]; then shift; fi
+case "$1" in
+  fixture@host.invalid) cd "$HOME" && exec sh -c "$2" ;;
+  unreachable.invalid) echo 'fixture host unavailable' >&2; exit 255 ;;
+  *) echo 'unexpected fixture host' >&2; exit 1 ;;
+esac
+SH
+chmod +x "$WORK/bin/tmux" "$WORK/bin/ssh"
+
+# Run the fake app under a name scan-round recognizes as a pane command.
+ln -s "$(command -v python3)" "$WORK/bin/claude"
+export PATH="$WORK/bin:$PATH"
+cat > "$WORK/pane.py" <<'PY'
+import os
+import sys
+import textwrap
+import tty
+
+state, trace, expected = sys.argv[1:]
+tty.setraw(0)
+height = os.get_terminal_size(0).lines
+rule = "─" * 40
+aligned = state in {"aligned-wrap", "mixed-wrap"}
+mark = "  ❯\u00a0" if aligned else "❯\u00a0"
+footer = "Enter to select · Esc to cancel"
+wrapped = "x" * 176 + "nsec1abcdefghijklmnopqrstuvwxyz88"
+hard_key = "QVZ" * 19 + "Q"
+adjacent_key = "AZQ" * 19 + "Z"
+noisy_key = "GYH" * 19 + "N"
+transcript = []
+if state in {"old-echo", "moving-echo"}:
+    transcript.append(mark + expected)
+if state == "moving-echo":
+    transcript.extend(f"Earlier row {index}" for index in range(height - 5))
+
+
+def frame(rows):
+    rows = rows[-height:]
+    screen = "\x1b[H" + "\r\n".join("\x1b[2K" + row for row in rows) + "\x1b[J"
+    os.write(1, screen.encode())
+
+
+def wrapped_rows(text):
+    if state == "hard-wrap" or aligned:
+        return textwrap.wrap(text, len(rule) - len(mark)) or [""]
+    return [text]
+
+
+def composer(rows, extra_footer=False):
+    first, *continuation = rows
+    if aligned:
+        continuation = [" " * len(mark) + row for row in continuation]
+    if state == "mixed-wrap" and continuation:
+        continuation[-1] = continuation[-1][1:]
+    footers = ["fixture footer", "auto mode on"] if extra_footer else ["fixture footer"]
+    frame([*transcript, rule, mark + first, *continuation, rule, *footers])
+
+
+if state == "dialog":
+    frame(["Fixture question for reader@example.invalid?",
+           "Waiting on your decision about npub1abcdefghijklmnopqrstuvwxyz02.",
+           wrapped, "Explicitly wrapped key ns", "ec1" + hard_key[:13], hard_key[13:],
+           "nsec1" + "q" * 54, "nsec1" + adjacent_key,
+           "Overlapping pane key NSEC1" + noisy_key[:13], noisy_key[13:], "SEC1 extra text",
+           footer, mark])
+elif state == "inactive":
+    frame(["Old output with a prompt follows", mark, "No active composer"])
+elif state == "clip-key":
+    clip_key = "KMQZ" * 14 + "KM"
+    frame(["x" * 174 + " nsec1" + clip_key[:10], clip_key[10:], "clipping fixture"])
+else:
+    composer({
+        "dim": ['\x1b[7mT\x1b[0m\x1b[2mry "suggested text"\x1b[0m'],
+        "draft": ["Owner draft"],
+        "mixed": ["Owner draft \x1b[2mSuggested suffix\x1b[0m"],
+        "multiline": ["", "Owner draft continues below the first row"],
+        "ambiguous": ["Owner draft above an inner divider", rule, mark],
+    }.get(state, [""]), state == "extra-footer")
+
+with open(trace, "ab", buffering=0) as received:
+    line = bytearray()
+    extra_footer = state == "extra-footer"
+    while keys := os.read(0, 4096):
+        received.write(keys)
+        for key in keys:
+            if key == 13:
+                if state in {"staged-after-enter", "unrecognized-after-enter"}:
+                    extra_footer = True
+                    continue
+                if state not in {"late-dialog", "old-echo"}:
+                    first, *rest = wrapped_rows(line.decode(errors="replace"))
+                    transcript.extend([mark + first, *rest])
+                line.clear()
+            else:
+                line.append(key)
+        if state == "late-dialog":
+            frame([*transcript, footer])
+        else:
+            text = line.decode(errors="replace")
+            if state == "edited":
+                text += " owner edit"
+            if state == "leading-edit":
+                text = " " + text
+            if state == "unrecognized-after-enter" and extra_footer:
+                frame([rule, mark + text, "composer bottom missing"])
+            elif state == "manual-break":
+                first, _, rest = text.partition(" ")
+                composer([first, rest], extra_footer)
+            elif state == "split-token" and len(text) > len(rule) - len(mark):
+                edge = len(rule) - len(mark)
+                composer([text[:edge], "  " + text[edge:]], extra_footer)
+            else:
+                composer(wrapped_rows(text), extra_footer)
+PY
+
+if ! empty=$(tmux new-session -d -P -F '#{pane_id}' -s supervisor-test -x 180 -y 30 \
+       claude -I "$WORK/pane.py" empty "$WORK/empty.input" "$expected") ||
+   ! socket=$(tmux display-message -p '#{socket_path}') ||
+   [[ "$socket" != "$SUPERVISOR_SOCKET" || ! -S "$socket" ]]; then
+  fail 'isolated tmux server' 'could not prove the server is using the private socket'
+  exit 1
+fi
+
+new_pane() {
+  tmux new-window -d -P -F '#{pane_id}' -t supervisor-test: -n "$1" \
+    claude -I "$WORK/pane.py" "$1" "$WORK/$2.input" "$expected"
+}
+
+wait_for_prompt() {
+  local pane=$1 expected=$2 capture attempt
+  for ((attempt=0; attempt<50; attempt++)); do
+    capture=$(tmux capture-pane -p -t "$pane") || return 1
+    if grep -Fxq -- "$expected" <<< "$capture"; then return 0; fi
+    sleep 0.1
+  done
+  fail 'fixture prompt' "pane $pane did not show $expected"
+  return 1
+}
+
+dim=$(new_pane dim dim)
+draft=$(new_pane draft draft)
+multiline=$(new_pane multiline multiline)
+ambiguous=$(new_pane ambiguous ambiguous)
+dialog=$(new_pane dialog dialog)
+clip_key=$(new_pane clip-key clip-key)
+remote=$(new_pane empty remote)
+dash=$(new_pane empty dash)
+mixed=$(new_pane mixed mixed)
+inactive=$(new_pane inactive inactive)
+late_dialog=$(new_pane late-dialog late-dialog)
+old_echo=$(new_pane old-echo old-echo)
+edited=$(new_pane edited edited)
+hard_wrap=$(new_pane hard-wrap hard-wrap)
+aligned_wrap=$(new_pane aligned-wrap aligned-wrap)
+mixed_wrap=$(new_pane mixed-wrap mixed-wrap)
+split_token=$(new_pane split-token split-token)
+moving_echo=$(new_pane moving-echo moving-echo)
+dialog_quote=$(new_pane empty dialog-quote)
+extra_footer=$(new_pane extra-footer extra-footer)
+leading_edit=$(new_pane leading-edit leading-edit)
+manual_break=$(new_pane manual-break manual-break)
+staged_after_enter=$(new_pane staged-after-enter staged-after-enter)
+unrecognized_after_enter=$(new_pane unrecognized-after-enter unrecognized-after-enter)
+wait_for_prompt "$empty" 'fixture footer'
+wait_for_prompt "$dim" $'❯\u00a0Try "suggested text"'
+wait_for_prompt "$draft" $'❯\u00a0Owner draft'
+wait_for_prompt "$multiline" 'Owner draft continues below the first row'
+wait_for_prompt "$ambiguous" "$marker"'Owner draft above an inner divider'
+wait_for_prompt "$dialog" 'Enter to select · Esc to cancel'
+wait_for_prompt "$clip_key" 'clipping fixture'
+wait_for_prompt "$remote" 'fixture footer'
+wait_for_prompt "$dash" 'fixture footer'
+wait_for_prompt "$mixed" $'❯\u00a0Owner draft Suggested suffix'
+wait_for_prompt "$inactive" 'No active composer'
+wait_for_prompt "$late_dialog" 'fixture footer'
+wait_for_prompt "$old_echo" "$marker$expected"
+wait_for_prompt "$edited" 'fixture footer'
+wait_for_prompt "$hard_wrap" 'fixture footer'
+wait_for_prompt "$aligned_wrap" 'fixture footer'
+wait_for_prompt "$mixed_wrap" 'fixture footer'
+wait_for_prompt "$split_token" 'fixture footer'
+wait_for_prompt "$moving_echo" "$marker$expected"
+wait_for_prompt "$dialog_quote" 'fixture footer'
+wait_for_prompt "$extra_footer" 'auto mode on'
+wait_for_prompt "$leading_edit" 'fixture footer'
+wait_for_prompt "$manual_break" 'fixture footer'
+wait_for_prompt "$staged_after_enter" 'fixture footer'
+wait_for_prompt "$unrecognized_after_enter" 'fixture footer'
+
+expect_delivery() {
+  local name=$1 target=$2 pane=$3 fixture=$4 text=${5:-$payload} out rc=0 capture
+  local expected=${text//$'\n'/ }
+  out=$("$HERE/relay.sh" "$target" "$pane" "$text") || rc=$?
+  capture=$(tmux capture-pane -p -t "$pane")
+  if [[ $rc -ne 0 ]]; then
+    fail "$name" "exit $rc: $out"
+  elif ! cmp -s "$WORK/$fixture.input" <(printf '%s\r' "$expected"); then
+    fail "$name" 'the pane did not receive the exact text and one Enter'
+  elif [[ $fixture != *-wrap ]] && ! grep -Fxq -- "$marker$expected" <<< "$capture"; then
+    fail "$name" 'the fake program did not echo the full message'
+  elif [[ $fixture == remote && ! -s "$WORK/ssh.calls" ]]; then
+    fail "$name" 'the fake ssh was not called'
+  elif [[ "$out" != "$pane: typed, seen in pane" ]]; then
+    fail "$name" 'relay output included content beyond the delivery status'
+  else
+    pass "$name"
+  fi
+}
+
+expect_refusal() {
+  local name=$1 pane=$2 want=$3 fixture=$4 out sends rc=0
+  sends=$(wc -l < "$WORK/sends")
+  out=$("$HERE/relay.sh" local "$pane" "$payload") || rc=$?
+  if [[ $rc -ne $want ]]; then
+    fail "$name" "expected exit $want, got $rc: $out"
+  elif [[ -s "$WORK/$fixture.input" || $(wc -l < "$WORK/sends") != "$sends" ]]; then
+    fail "$name" 'the pane received input during a refusal'
+  else
+    pass "$name"
+  fi
+}
+
+expect_delivery 'local relay preserves quoting and joins the newline with a space' local "$empty" empty
+expect_delivery 'relay delivers leading hyphens literally' local "$dash" dash "- $payload"
+expect_delivery 'relay types over a dim suggestion' local "$dim" dim
+expect_delivery 'relay confirms a hard-wrapped message' local "$hard_wrap" hard-wrap
+expect_delivery 'relay confirms wraps aligned to the full prompt prefix' local "$aligned_wrap" aligned-wrap "$aligned_payload"
+expect_delivery 'repeat relay confirms when the previous copy scrolls out' local "$moving_echo" moving-echo
+expect_delivery 'dialog footer words inside the composer can be relayed' local "$dialog_quote" dialog-quote 'Quote the words Enter to select in this note.'
+: > "$WORK/dialog-quote.input"
+expect_delivery 'an earlier user quotation does not block the next relay' local "$dialog_quote" dialog-quote
+expect_delivery 'relay recognizes a composer with two footer rows' local "$extra_footer" extra-footer
+expect_refusal 'real draft refuses without typing' "$draft" 3 draft
+expect_refusal 'multiline draft refuses without typing into its empty first row' "$multiline" 3 multiline
+expect_refusal 'a divider inside a draft is not a second composer' "$ambiguous" 3 ambiguous
+expect_refusal 'draft with a dim suffix refuses without typing' "$mixed" 3 mixed
+expect_refusal 'old prompt without an active composer refuses without typing' "$inactive" 3 inactive
+expect_refusal 'open dialog refuses without typing' "$dialog" 1 dialog
+bad_pane=0
+"$HERE/relay.sh" local invalid "$payload" > "$WORK/bad-pane.out" || bad_pane=$?
+if [[ $bad_pane -eq 2 ]]; then
+  pass 'invalid pane ID exits 2'
+else
+  fail 'invalid pane ID exits 2' "got exit $bad_pane"
+fi
+bad_pane=0
+"$HERE/relay.sh" fixture@host.invalid '%1suffix' "$payload" > "$WORK/bad-remote-pane.out" || bad_pane=$?
+if [[ $bad_pane -eq 2 && ! -s "$WORK/ssh.calls" ]]; then
+  pass 'remote relay rejects trailing pane ID characters before calling ssh'
+else
+  fail 'remote relay rejects trailing pane ID characters before calling ssh' "got exit $bad_pane"
+fi
+expect_delivery 'remote relay preserves quoting through fake ssh' fixture@host.invalid "$remote" remote
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$late_dialog" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 1 ]] && cmp -s "$WORK/late-dialog.input" <(printf '%s' "$expected"); then
+  pass 'dialog opened during relay receives no Enter'
+else
+  fail 'dialog opened during relay receives no Enter' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$edited" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/edited.input" <(printf '%s' "$expected"); then
+  pass 'an edited composer receives no Enter'
+else
+  fail 'an edited composer receives no Enter' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$leading_edit" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/leading-edit.input" <(printf '%s' "$expected"); then
+  pass 'a leading-space edit receives no Enter'
+else
+  fail 'a leading-space edit receives no Enter' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$manual_break" 'short owner answer') || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/manual-break.input" <(printf 'short owner answer'); then
+  pass 'an inserted newline on a short message receives no Enter'
+else
+  fail 'an inserted newline on a short message receives no Enter' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$mixed_wrap" "$aligned_payload") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/mixed-wrap.input" <(printf '%s' "$aligned_payload"); then
+  pass 'inconsistent continuation indentation receives no Enter'
+else
+  fail 'inconsistent continuation indentation receives no Enter' "exit $relay_rc: $out"
+fi
+
+printf -v long_token '%038dB' 0
+relay_rc=0
+out=$("$HERE/relay.sh" local "$split_token" "$long_token") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/split-token.input" <(printf '%s' "$long_token"); then
+  pass 'a continuation inside a token receives no Enter'
+else
+  fail 'a continuation inside a token receives no Enter' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$staged_after_enter" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 4 ]] && cmp -s "$WORK/staged-after-enter.input" <(printf '%s\r' "$expected"); then
+  pass 'text still staged with another footer does not confirm delivery'
+else
+  fail 'text still staged with another footer does not confirm delivery' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$unrecognized_after_enter" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 4 ]] && cmp -s "$WORK/unrecognized-after-enter.input" <(printf '%s\r' "$expected"); then
+  pass 'staged text in an unrecognized composer does not confirm delivery'
+else
+  fail 'staged text in an unrecognized composer does not confirm delivery' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$old_echo" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 4 ]] && cmp -s "$WORK/old-echo.input" <(printf '%s\r' "$expected"); then
+  pass 'an earlier identical message does not confirm a fresh delivery'
+else
+  fail 'an earlier identical message does not confirm a fresh delivery' "exit $relay_rc: $out"
+fi
+
+python3 -I - "$projects/fixture" "$WORK/last-expected" <<'PY'
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+
+root, expected = map(Path, sys.argv[1:])
+now = dt.datetime.now(dt.timezone.utc)
+
+
+def assistant(hours, *content):
+    return {"type": "assistant", "entrypoint": "cli", "message": {"content": content},
+            "timestamp": (now - dt.timedelta(hours=hours)).isoformat()}
+
+
+def text(value):
+    return {"type": "text", "text": value}
+
+
+def transcript(session_id, name, *records):
+    records = ({"type": "custom-title", "customTitle": name}, *records)
+    (root / f"{session_id}.jsonl").write_text(
+        "".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records),
+        encoding="utf-8",
+    )
+
+
+question = "May I pick the fixture?"
+details = "Here are all the details.\nRead both lines."
+last = assistant(0.5, text(question), text(details))
+transcript("00000001", "asking", assistant(3, text("Earlier message")), last)
+expected.write_text(last["timestamp"] + "\n" + question + "\n" + details + "\n", encoding="utf-8")
+tool_call = {"type": "tool_use", "name": "fixture"}
+# Both files have fresh mtimes and old text. Only the tool calls differ in age.
+transcript("00000002", "stopped", assistant(3, text("Finished the fixture.")), assistant(2, tool_call))
+transcript("00000003", "working", assistant(3, text("Still on the fixture.")), assistant(0.25, tool_call))
+transcript("00000004", "clipped", assistant(0.75, text("May I " + "x" * 182 + " transcript@example.invalid?")))
+transcript("00000005", "uppercase", assistant(0.8, text("May I use NSEC1" + "QZ" * 29 + "?")))
+transcript("00000006", "adjacent", assistant(0.9, text("May I use nsec1" + "q" * 54 + "\nnsec1" + "AZQ" * 19 + "Z?")))
+noisy_key = "MJR" * 19 + "N"
+transcript("00000007", "overlap", assistant(0.9, text("May I use NSEC1" + noisy_key[:13] + "\n"
+                                                      + noisy_key[13:] + "\nSEC1 noise?")))
+PY
+
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 0 ]] &&
+   grep -Eq "^=== $dialog .* DIALOG$" <<< "$scan" &&
+   grep -Fxq '  [Q] Fixture question for <email>?' <<< "$scan" &&
+   grep -Fxq '  [D] Waiting on your decision about <npub>.' <<< "$scan" &&
+   grep -Eq '^  \[ASKS\] asking +last msg.*\(00000001\)$' <<< "$scan" &&
+   grep -Fxq '        > May I pick the fixture?' <<< "$scan" &&
+   grep -Fxq '        > May I use <nsec>?' <<< "$scan" &&
+   [[ "$scan" == *'clipping fixture'* && "$scan" != *KMQZKMQZ* &&
+      "$scan" != *'reader@example.invalid'* && "$scan" != *'npub1abcdefghijklmnopqrstuvwxyz02'* &&
+      "$scan" != *'abcdefghijklmnopqrstuvwxyz88'* && "$scan" != *'transcript@'* &&
+      "$scan" != *'NSEC1'* && "$scan" != *QVZQVZQVZ* && "$scan" != *AZQAZQAZQ* ]]; then
+  pass 'scan reports dialog, question, decision and transcript asks with masking'
+else
+  fail 'scan reports dialog, question, decision and transcript asks with masking' "exit $scan_rc: $scan"
+fi
+
+if [[ $scan_rc -eq 0 && "$scan" == *"Overlapping pane key <nsec>"* &&
+      "$scan" != *GYHGYHGYH* ]] &&
+   overlap=$(python3 -I "$HERE/idle-questions.py" "$projects") &&
+   grep -Fq '  [ASKS] overlap ' <<< "$overlap" &&
+   [[ "$overlap" != *MJRMJRMJR* ]]; then
+  pass 'overlapping prefixes do not expose a wrapped key in the pane or transcript'
+else
+  fail 'overlapping prefixes do not expose a wrapped key in the pane or transcript' 'a synthetic key fragment was exposed or its report was missing'
+fi
+
+printf 'remote fixture@host.invalid\n' > "$fleet"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 0 && "$scan" == *"Overlapping pane key <nsec>"* &&
+      "$scan" == *'clipping fixture'* && "$scan" != *KMQZKMQZ* &&
+      "$scan" != *GYHGYHGYH* && "$scan" != *MJRMJRMJR* ]] &&
+   grep -Fq '  [ASKS] overlap ' <<< "$scan"; then
+  pass 'the remote scan masks both panes and transcripts through the POSIX shell fixture'
+else
+  fail 'the remote scan masks both panes and transcripts through the POSIX shell fixture' "exit $scan_rc or synthetic key fragment exposed"
+fi
+
+printf 'unreachable unreachable.invalid\nlocal\n' > "$fleet"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 1 && "$scan" == *'fixture host unavailable'* && "$scan" == *'[ASKS] asking'* ]]; then
+  pass 'a failed host sets the scan exit while later hosts still report'
+else
+  fail 'a failed host sets the scan exit while later hosts still report' "exit $scan_rc: $scan"
+fi
+
+ssh_calls=$(wc -l < "$WORK/ssh.calls")
+scan_rc=0
+scan=$("$HERE/scan-round.sh" "$fleet" '1 hour' 2>&1) || scan_rc=$?
+if [[ $scan_rc -eq 2 && $(wc -l < "$WORK/ssh.calls") == "$ssh_calls" ]]; then
+  pass 'invalid HOURS refuses before starting ssh'
+else
+  fail 'invalid HOURS refuses before starting ssh' "exit $scan_rc: $scan"
+fi
+
+idle_rc=0
+idle=$(python3 -I "$HERE/idle-questions.py" "$projects") || idle_rc=$?
+stopped=$(grep -A1 '^  \[STOPPED\] stopped ' <<< "$idle" || true)
+if [[ $idle_rc -eq 0 && "$stopped" == *$'\n        ends: Finished the fixture.' ]] &&
+   grep -Eq '^  \[idle\] working +last msg.*\(00000003\)$' <<< "$idle"; then
+  pass 'transcript quiet uses assistant records despite fresh mtimes and prints STOPPED ends'
+else
+  fail 'transcript quiet uses assistant records despite fresh mtimes and prints STOPPED ends' "exit $idle_rc: $idle"
+fi
+
+last_rc=0
+python3 -I "$HERE/last-message.py" "$projects" 00000001 > "$WORK/last-actual" || last_rc=$?
+if [[ $last_rc -eq 0 ]] && cmp -s "$WORK/last-actual" "$WORK/last-expected"; then
+  pass 'last-message prints the complete last assistant message'
+else
+  fail 'last-message prints the complete last assistant message' "exit $last_rc: $(cat "$WORK/last-actual")"
+fi
+
+rm -- "$fleet"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 2 ]]; then
+  pass 'scan without a fleet file exits 2'
+else
+  fail 'scan without a fleet file exits 2' "exit $scan_rc: $scan"
+fi
+
+printf '\nsession-supervisor.test: %s passed, %s failed\n' "$PASS" "$FAIL"
+[[ $FAIL -eq 0 ]]

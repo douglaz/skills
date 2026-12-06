@@ -360,6 +360,30 @@ elif [[ -L "$b/home/.claude/skills/eval-workspace" || -L "$b/codexhome/skills/ev
   fail "$t" "ignored eval-workspace was installed"
 else pass "$t"; fi
 
+# The all-skill install discovers the supervisor without provisioning its machine-local fleet.
+t="install leaves an absent session-supervisor fleet file absent"
+b=$(new_repo_fixture)
+fleet="$b/home/.config/session-supervisor/fleet"
+out=$(run "$b" --target both); rc=$?
+if [[ $rc -ne 0 ]]; then fail "$t" "exit $rc: $out"
+elif ! gone "$fleet"; then fail "$t" "created $fleet"
+elif [[ ! -f "$b/home/.claude/skills/session-supervisor/SKILL.md" ||
+        ! -f "$b/codexhome/skills/session-supervisor/SKILL.md" ]]; then
+  fail "$t" "session-supervisor was not installed for both targets"
+else pass "$t"; fi
+
+t="install leaves an existing session-supervisor fleet file intact"
+mkdir -p "$(dirname "$fleet")"
+printf '%s\n' 'local local' 'fixture fixture@host.invalid' > "$fleet"
+touch -t 200001010000 "$fleet"
+cp -p "$fleet" "$b/fleet-original"
+out=$(run "$b" --target both); rc=$?
+if [[ $rc -ne 0 ]]; then fail "$t" "exit $rc: $out"
+elif [[ -L "$fleet" || "$fleet" -nt "$b/fleet-original" || "$fleet" -ot "$b/fleet-original" ]] ||
+     ! cmp -s "$fleet" "$b/fleet-original"; then
+  fail "$t" "replaced or changed $fleet"
+else pass "$t"; fi
+
 # ── harness compatibility ────────────────────────────────────────────────────────
 
 # Evidence measured 2026-08-10 with Tau 0.1.0 (e341951, model-visible `skill` tool):
