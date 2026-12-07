@@ -507,9 +507,10 @@ check "resume retains the early-stop and complete-candidate rules" 'sed -n 2p "$
 
 for turn in 1 2; do
   PROMPT=$(sed -n "${turn}p" "$FIX/launches")
+  CODEX_PROMPTS[turn]=$PROMPT
   check "turn $turn runs whole named checks with other tests suspended" '[[ "$PROMPT" == *"Run every check the task names as required, in full, including its tests. That is never a reason to stop. Other tests are suspended"* && "$PROMPT" == *"For standalone builds, compile only what the task says gets deployed"* ]]'
   check "turn $turn counts each stage and live retry separately" '[[ "$PROMPT" == *"three for product code, two for test tooling and two for tests-back"* && "$PROMPT" == *"Count each separately committed stage from one, retaining the count across resumes in the stage. Start at one after a failed live test."* ]]'
-  check "turn $turn hands off capped findings and repairs exceptions" '[[ "$PROMPT" == *"At the cap, put every open finding in $FIX/pkt/followups.md"* && "$PROMPT" == *"Keep P0/P1 at their own priorities with the review-followup label. Findings touching money, data loss, machine deletion, secrets, broken core function or a check that can pass when it should fail still get a fix and another round."* ]]'
+  check "turn $turn hands off capped findings and repairs exceptions" '[[ "$PROMPT" == *"At the cap, put every open finding in $FIX/pkt/followups.md"* && "$PROMPT" == *"Keep P0/P1 at their own priorities with the review-followup label and mark them [cap]. Findings touching money, data loss, machine deletion, secrets, broken core function or a check that can pass when it should fail still get a fix and another round."* ]]'
   check "turn $turn sends a proposed P0/P1 lowering to the assistant" '[[ "$PROMPT" == *"Never lower a reviewer"*"P0/P1 yourself: end the turn with the proposed lowering and its file:line evidence. The assistant may settle a lowering that carries file:line evidence in a resume note, without the owner, or take it to the owner; without that evidence it goes to the owner."* && "$PROMPT" != *"P0/P1 without the owner"* ]]'
   check "turn $turn applies the assistant's overrule of a rating" '[[ "$PROMPT" == *"The assistant reads $FIX/pkt/judgement.md and may overrule any rating in a resume note; apply its rating as given"* ]]'
   check "turn $turn finishes independent work before relaying owner calls" '[[ "$PROMPT" == *"finish independent work, look ahead for other owner decisions and report all calls together with a recommendation and evidence for each."* ]]'
@@ -619,6 +620,15 @@ R=$(sed -n 2p "$FIX/claude-args")
 check "a resume without CFASTLANE_ENGINE resumes the same claude session" \
   '[ "$RC" = 0 ] && [[ "$R" == "-p Read the note $FIX/note.md"*" --resume $SID --model claude-opus-5-5 --effort high"* && "$R" != *"--session-id"* ]] &&
    [ "$(cat "$FIX/pkt/turns/2/session/err")" = "session id: $SID" ] && [ "$(cat "$FIX/pkt/turns/2/session/engine")" = claude ]'
+CLAUDE_PROMPTS=([1]="$(sed -n 1p "$FIX/claude-args")" [2]="$R")
+LONG_WAIT_SENTENCE="While waiting on reviewers, a required check or any other running job, ask your command tool for its longest supported single wait on each call instead of checking every minute."
+CAP_HANDOFF_SENTENCES="When the round cap leaves one or more P0/P1 open, end the handoff with 'HANDOFF: complete, N P0/P1 left open at the round cap', where N is the number of [cap] entries you wrote to followups.md for that cap. Use 'HANDOFF: complete' for other complete handoffs and 'HANDOFF: partial' for partial handoffs."
+for turn in 1 2; do
+  check "turn $turn asks for the longest single wait only on codex" \
+    '[[ "${CODEX_PROMPTS[turn]}" == *"$LONG_WAIT_SENTENCE"* && "${CLAUDE_PROMPTS[turn]}" != *"$LONG_WAIT_SENTENCE"* ]]'
+  check "turn $turn gives both engines the cap-count handoff statuses" \
+    '[[ "${CODEX_PROMPTS[turn]}" == *"$CAP_HANDOFF_SENTENCES"* && "${CLAUDE_PROMPTS[turn]}" == *"$CAP_HANDOFF_SENTENCES"* ]]'
+done
 xrun env CFASTLANE_ENGINE=codex sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2> "$FIX/session.err"; RC=$?
 check "a resume on the other engine is refused and starts nothing" \
   '[ "$RC" = 2 ] && grep -q "started on claude and resumes only there" "$FIX/session.err" && [ ! -e "$FIX/pkt/turns/3" ] && [ "$(wc -l < "$FIX/claude-args")" = 2 ]'
