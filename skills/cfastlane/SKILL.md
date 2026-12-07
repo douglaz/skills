@@ -176,6 +176,9 @@ live-run output directories each round; keep earlier findings and judgments for 
    Wait with `F/wait.sh <deadline_seconds> <review-output>/opus <review-output>/sol`, adding
    `<review-output>/grok` and `<review-output>/neon` each only if that reader launched
    (`<review-output>/grok/unit` or `<review-output>/neon/unit` exists).
+   While waiting on reviewers, a required check or any other running job, a session on the codex
+   engine asks its command tool for the longest single wait it accepts on each call to spend fewer
+   turns re-reading context.
    Read `<review-output>/grok-missing` and `<review-output>/neon-missing` if present. Never use an earlier round's exits.
    astra and fable are seated only when named; to add both, name every seat:
    `scripts/review.sh PKT opus astra sol grok neon fable`; wait on astra too, never on fable.
@@ -195,6 +198,8 @@ live-run output directories each round; keep earlier findings and judgments for 
    No commit yet.
 4. **Commit** (step 5), by the assistant: read the handoff and final review round; unresolved owner
    calls return to the owner.
+   Read the handoff's last line, and if it gives a count, read those `[cap]` entries in
+   `PKT/followups.md` before running `close.py` and give the count in the cost and merge reports.
    Run `scripts/close.py PKT check`, inspect the scans, then `scripts/close.py PKT commit`.
    Both rerun `make-diff.sh` from `PKT/base` before staging and require the last recorded review's
    SHA-256. They use a scratch index to ensure the patch would produce the same tree Git stages.

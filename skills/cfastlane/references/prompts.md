@@ -55,8 +55,11 @@ Copy fastlane's task template, changing only these combined-session details:
 - Append to Handoff: "Write <PKT>/commit-subject.txt (one line) and <PKT>/commit-body.txt.
   Include the final review and judgement paths, missing seats and any owner call. Leave the
   worktree uncommitted. If partial, name the obstacle and one precise remaining goal; if readers remain active,
-  name their units and exit paths so a resume collects them without launching duplicates. End with
-  `HANDOFF: complete` or `HANDOFF: partial`."
+  name their units and exit paths so a resume collects them without launching duplicates.
+  When the round cap leaves one or more P0/P1 open, end with
+  `HANDOFF: complete, N P0/P1 left open at the round cap`, where N is the number of `[cap]` entries
+  you wrote to `followups.md` for that cap. Use `HANDOFF: complete` for other complete handoffs
+  and `HANDOFF: partial` for partial handoffs."
 
 After the live test passes, lift the task's test ban exactly as fastlane requires and use
 `FASTLANE_TESTS=on` for every tests-back resume. Use the no-change handoff in cfastlane's close-out
