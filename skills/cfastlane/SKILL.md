@@ -157,7 +157,19 @@ live-run output directories each round; keep earlier findings and judgments for 
    `F/make-diff.sh WORKTREE BASE PKT/diff.patch`, where BASE
    is the commit in `PKT/base`. Fill `PKT/review-brief.md` from the fixed template in our
    references; never reword reviewer instructions or P0–P3 lines. `scripts/review.sh PKT` checks
-   the fixed instructions and Report section against fastlane's source before launching.
+   the fixed instructions and Report section against fastlane's source, and compares the brief's
+   diff and SHA-256 with a fresh `make-diff.sh` from `PKT/base` before any reader starts. It records
+   the launch in `PKT/review-launches.jsonl` once fastlane confirms a reader started, including
+   when the launcher is interrupted during a later seat. For a full patch named differently from `PKT/diff.patch`,
+   name it in the brief and pass `--diff DIFF_FILE` before the seats. Keep the brief and diff in
+   place while readers are active.
+   For a re-review, first run `scripts/review.sh PKT --out OUT --tag TAG --prepare-delta` with
+   the same full diff option as the launch. It verifies the current patch, builds both trees
+   from the packet base using the previous launch's saved patch, and prints the delta path.
+   Put that path on the fixed brief's delta line. Start the review with the same options and
+   without `--prepare-delta`. The launcher checks the reference, saves the verified full patch,
+   and records the delta path and SHA-256. Restore a missing or changed saved patch from the
+   packet backup before re-reviewing. A retry on the same candidate keeps its existing delta.
    The session runs it; the shared launcher launches opus and sol and probes grok and neon.
    Let `<review-output>` mean this launch's output: `PKT/review` on the packet's first round.
    Use fresh `--out` and `--tag` for every later launch, including a new stage's first round.
@@ -176,13 +188,28 @@ live-run output directories each round; keep earlier findings and judgments for 
    `PKT/judgement.md` each round. Apply its deferred-tests and follow-up rules. Batch owner calls
    under "Stopping early" and resume with their decisions. Repair accepted P0/P1 as fastlane requires
    and write the handoff for the assistant to commit when the cap calls for it.
-   When a fix needs re-review, keep the old review and judgment, make the new diff and the delta, and re-review
-   with fresh `--out` and `--tag` values using fastlane's earlier-findings and follow-ups rules.
+   When a fix needs re-review, keep the old review and judgment and make the new full diff.
+   Use the launcher's `--prepare-delta` with fresh `--out` and `--tag` values and re-review
+   using fastlane's earlier-findings and follow-ups rules.
    Wait on the required seats under that new `--out`, as step 2 says.
    No commit yet.
 4. **Commit** (step 5), by the assistant: read the handoff and final review round; unresolved owner
-   calls return to the owner. Re-run `make-diff.sh` and confirm the sha matches what the reviewers read.
+   calls return to the owner.
    Run `scripts/close.py PKT check`, inspect the scans, then `scripts/close.py PKT commit`.
+   Both rerun `make-diff.sh` from `PKT/base` before staging and require the last recorded review's
+   SHA-256. They use a scratch index to ensure the patch would produce the same tree Git stages.
+   Close remembers the packet ref before Git stages and commits in the worktree as usual. It
+   records a candidate only when that ref advances to a commit whose first parent and tree match
+   the expected HEAD and reviewed tree. If the ref does not advance, close reports where HEAD
+   points. On a mismatch it reports both trees and parents. It restores the original ref with a
+   guarded update if the rejected commit's only parent is the expected HEAD and no Git operation
+   was in progress. The update preserves the index and worktree. If restoration is ineligible
+   or fails, close prints the conditional undo command for the packet ref. A post-commit hook can
+   run before close detects a mismatch.
+   A refusal calls for a fresh diff and delta review. If the rules already allow a commit
+   without a matching cfastlane review record, pass `--allow-unreviewed REASON` to close. It prints
+   and records the reason, time and hashes in `PKT/review-overrides.jsonl`. Close checks the resulting
+   commit against the tree the scans saw when using this override.
    It blocks banned text, disallowed paths, a session that committed by itself and, before
    anything is staged, any submodule (nested ones too) with uncommitted or untracked files. After a live
    failure, repairs build on its last candidate; reviews still cover the packet from its base,
@@ -202,9 +229,9 @@ live-run output directories each round; keep earlier findings and judgments for 
    is complete, HEAD matches `PKT/candidate` (or `PKT/base` before the first commit), and
    `git status --porcelain --untracked-files=all --ignore-submodules=none` succeeds with empty output,
    finish the handoff without a new review or close.
-   For the reviewed tests-back changes, remake
-   the diff, match its SHA to the new reviewed diff, then run `scripts/close.py PKT check` and
-   `scripts/close.py PKT commit` again before filing follow-ups. Any resulting product fix goes through
+   For the reviewed tests-back changes, run `scripts/close.py PKT check` and
+   `scripts/close.py PKT commit` again before filing follow-ups. Both check the SHA against the
+   recorded tests-back review. Any resulting product fix goes through
    review, script commit and live test again. Push, PR and merge only as the project's rule
    allows. The merge lane uses [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
    Run `scripts/meter.py PKT --cost-line --assistant-transcript FILE` with the assistant's Claude

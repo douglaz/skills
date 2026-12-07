@@ -326,6 +326,7 @@ managers.
 
 `scripts/session.sh` starts and resumes the session. `scripts/close.py` commits after its banned-text
 and allowed-path scans, and refuses any submodule with uncommitted or untracked files.
+Before staging, it checks that the candidate diff matches the latest recorded review launch.
 `scripts/review.sh` reuses fastlane's panel; `scripts/receipt.py` records post-live evidence for
 close-out. `scripts/meter.py` reads Codex and Claude transcripts and reports token breakdowns,
 model calls and estimated USD at dated list prices. Its `--cost-line` option summarizes new and
