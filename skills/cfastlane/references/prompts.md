@@ -99,6 +99,13 @@ Copy fastlane's review brief verbatim, substituting PKT paths for `iN/` paths. T
 
 - Under Read, give the paths to `PKT/task.md`, `PKT/handoff.md` and any packet plan or claim
   the task required. Review the uncommitted candidate; do not require a commit or a live receipt.
+- On the fixed diff line, give the full patch's path and SHA-256 from `make-diff.sh` against
+  `PKT/base`. Pass `--diff DIFF_FILE` before the seats if the patch is named differently from
+  `PKT/diff.patch`. `review.sh` verifies the brief's patch against the candidate and records the
+  launch. `close.py check` and `close.py commit` compare against that record. For a re-review,
+  run `review.sh PKT --out OUT --tag TAG --prepare-delta` with the same `--diff` choice as the
+  launch. Put its printed path on the template's delta line. The launcher builds the delta
+  from the previous saved patch and the candidate, and checks that the brief names that file.
 - The session receives and judges the report, following the owner-call guards above.
 
 Keep fastlane's Report section and severity lines unchanged. For re-review, retain its earlier

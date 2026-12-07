@@ -1,46 +1,194 @@
 #!/bin/sh
-# review.sh PKT [--out OUT_DIR] [--tag TAG] [SEAT...]
+# review.sh PKT [--out OUT_DIR] [--tag TAG] [--diff DIFF_FILE] [--prepare-delta] [SEAT...]
 #
 # Launch the packet's independent reviewers on PKT/review-brief.md. Seats default to fastlane's:
 # opus sol grok neon (grok and neon when available), or its FASTLANE_SEATS list when that is set.
 # astra and fable are seated only when named; fable is never waited on.
 # Each PKT/review/SEAT gets unit, err, exit and answer.md; units are named fastlane-NAME-SEAT.
 # Stamps PKT/review-start, which `meter.py PKT --phase review` counts from.
+# Checks the brief's full diff against the worktree and records the launch in PKT/review-launches.jsonl.
+# --prepare-delta prints the verified delta path for the brief without starting readers.
 # Retries/re-reviews use fresh --out and --tag values; never move an active seat's directory.
 set -eu
-[ $# -ge 1 ] || { echo "usage: $0 PKT [--out OUT_DIR] [--tag TAG] [SEAT...]" >&2; exit 2; }
+[ $# -ge 1 ] || { echo "usage: $0 PKT [--out OUT_DIR] [--tag TAG] [--diff DIFF_FILE] [--prepare-delta] [SEAT...]" >&2; exit 2; }
 H=$(cd "$(dirname "$0")" && pwd)
 F=${CFASTLANE_FASTLANE_SCRIPTS:-$H/../../fastlane/scripts}
 [ -x "$F/review.sh" ] || { echo "fastlane scripts not found at $F (install the fastlane skill beside this one)" >&2; exit 2; }
 PKT=$(cd "$1" && pwd); shift
-OUT=$PKT/review TAG=
+OUT=$PKT/review TAG= DIFF=$PKT/diff.patch PREPARE=no
 while [ $# -gt 0 ]; do
   case $1 in
-    --out|--tag)
+    --prepare-delta) PREPARE=yes; shift ;;
+    --out|--tag|--diff)
       [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }
-      if [ "$1" = --out ]; then OUT=$2; else TAG=$2; fi
+      case $1 in --out) OUT=$2 ;; --tag) TAG=$2 ;; --diff) DIFF=$2 ;; esac
       shift 2 ;;
     *) break ;;
   esac
 done
 # Without named seats, take fastlane's default or FASTLANE_SEATS when set, checked before anything starts.
 if [ $# -eq 0 ]; then SEATS=$("$F/review.sh" --seats) || exit 2; set -- $SEATS; fi
-[ -s "$PKT/review-brief.md" ] || { echo "no $PKT/review-brief.md" >&2; exit 2; }
+[ "$PREPARE" = yes ] || [ -s "$PKT/review-brief.md" ] || { echo "no $PKT/review-brief.md" >&2; exit 2; }
 [ ! -e "$OUT" ] || { echo "$OUT exists: use a fresh --out and --tag for a retry or re-review" >&2; exit 3; }
 PY=$(command -v python3)
 NAME=$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "$PKT/config.json")
 WT=$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["worktree"])' "$PKT/config.json")
 # Compare the fixed instruction and Report blocks with the shared template, not a second copy.
 # Other fields hold the packet's goal, paths and re-review context; the session may fill those only.
-"$PY" -I - "$F/../references/prompts.md" "$PKT/review-brief.md" <<'PY'
+"$PY" -I - "$F" "$PKT" "$WT" "$DIFF" "$OUT" "${TAG:-$NAME}" "$PREPARE" "$@" <<'PY'
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
 import sys
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
-source, brief = (Path(p).read_text() for p in sys.argv[1:])
-template = source.split('## Review brief (', 1)[1].split('```markdown\n', 1)[1].split('\n```', 1)[0]
-instructions = template.split('\n\n', 2)[1]
-report = '\n## Report\n' + template.split('\n## Report\n', 1)[1]
-if instructions not in brief or not brief.rstrip().endswith(report.rstrip()):
-    sys.exit('review brief reworded: keep fixed reviewer instructions and Report section unchanged')
+
+fastlane, packet, worktree, diff, out = map(Path, sys.argv[1:6])
+tag, prepare, *seats = sys.argv[6:]
+diff = diff.resolve()
+out = out.resolve()
+if prepare == 'no':
+    source = (fastlane / '../references/prompts.md').read_text()
+    brief = (packet / 'review-brief.md').read_text()
+    template = source.split('## Review brief (', 1)[1].split('```markdown\n', 1)[1].split('\n```', 1)[0]
+    instructions = template.split('\n\n', 2)[1]
+    report = '\n## Report\n' + template.split('\n## Report\n', 1)[1]
+    if instructions not in brief or not brief.rstrip().endswith(report.rstrip()):
+        sys.exit('review brief reworded: keep fixed reviewer instructions and Report section unchanged')
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def kept_bytes(path, digest, label):
+    try:
+        data = Path(path).read_bytes() if path else None
+    except OSError:
+        data = None
+    if data is None or sha(data) != digest:
+        sys.exit(f'previous review {label} is missing or has a different SHA-256: {path}; '
+                 'restore the recorded file from the packet backup before re-reviewing')
+    return data
+
+
+def patch_delta(base, before, after):
+    with tempfile.TemporaryDirectory() as scratch:
+        index = Path(scratch) / 'index'
+        env = dict(os.environ, GIT_INDEX_FILE=str(index))
+
+        def git(*args, data=None):
+            cmd = ['git', '-C', str(worktree), *args]
+            result = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, env=env)
+            if result.returncode:
+                sys.exit(f'cannot prepare review delta: git {args[0]} failed (exit {result.returncode}); '
+                         'check the verified patches against the packet base and re-run --prepare-delta')
+            return result.stdout
+
+        trees = []
+        for patch in (before, after):
+            git('read-tree', base)
+            if patch:
+                git('apply', '--cached', '--whitespace=nowarn', '-', data=patch)
+            trees.append(git('write-tree').decode().strip())
+        return git('diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv',
+                   '--no-relative', '--ignore-submodules=none', '--submodule=short', *trees)
+
+
+def prepare_launch(base, full, digest, previous):
+    number = previous['number'] + 1 if previous else 1
+    key = sha(json.dumps([str(out), tag, digest]).encode())
+    inputs = packet / 'review-inputs' / f'{number}-{key}'
+    inputs.mkdir(parents=True, exist_ok=True)
+    kept = inputs / 'full.patch'
+    delta, delta_sha = None, None
+    if previous:
+        before = kept_bytes(previous.get('verified_diff'), previous['sha256'], 'full patch')
+        if previous['sha256'] != digest:
+            delta = str(inputs / 'delta.patch')
+            data = patch_delta(base, before, full)
+            Path(delta).write_bytes(data)
+            delta_sha = sha(data)
+        elif previous['delta'] is not None:
+            delta, delta_sha = previous['delta'], previous['delta_sha256']
+            kept_bytes(delta, delta_sha, 'delta')
+    kept.write_bytes(full)
+    return dict(number=number, out=str(out), tag=tag, seats=seats, diff=str(diff), sha256=digest,
+                verified_diff=str(kept), delta=delta, delta_sha256=delta_sha)
+
+def verified_patch(base):
+    try:
+        full = diff.read_bytes()
+    except OSError as error:
+        sys.exit(f'cannot read review diff {diff}: {error.strerror}; re-run make-diff.sh')
+    digest = sha(full)
+    with tempfile.TemporaryDirectory() as scratch:
+        current = Path(scratch) / 'diff.patch'
+        result = subprocess.run([fastlane / 'make-diff.sh', worktree, base, current], stdout=subprocess.DEVNULL,
+                                env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+        if result.returncode:
+            sys.exit(f'make-diff.sh failed (exit {result.returncode}); no review launched')
+        actual = sha(current.read_bytes())
+    if digest != actual:
+        sys.exit(f'review diff {diff} sha256 {digest} differs from candidate sha256 {actual}; '
+                 're-run make-diff.sh and update the review brief before launching')
+    return full, digest
+
+
+def launch_readers(launch, log_path):
+    reader_dirs = {str(out / seat) for seat in seats}
+    launched = False
+    with subprocess.Popen([fastlane / 'review.sh', worktree, packet / 'review-brief.md', out, tag, *seats],
+                          stdout=subprocess.PIPE, text=True) as process:
+        for line in process.stdout:
+            # Record the first confirmation before a later probe can fail or be interrupted.
+            # launch-unit.sh confirms startup after systemd-run. Probes have different directories.
+            if not launched and line.startswith('started ') and line.rstrip('\n').partition(' -> ')[2] in reader_dirs:
+                with log_path.open('a', encoding='utf-8') as log:
+                    fcntl.flock(log, fcntl.LOCK_EX)
+                    log.write(json.dumps(launch) + '\n')
+                launched = True
+            print(line, end='', flush=True)
+    return process.returncode
+
+
+# Serialize launch records so a second review cannot change the delta's predecessor mid-launch.
+with (packet / 'review-launches.lock').open('a') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if out.exists():
+        sys.exit(f'{out} exists: use a fresh --out and --tag for a retry or re-review')
+    log_path = packet / 'review-launches.jsonl'
+    rows = log_path.read_text().splitlines() if log_path.exists() else []
+    previous = json.loads(rows[-1]) if rows else None
+    base = (packet / 'base').read_text().strip()
+    full, digest = verified_patch(base)
+    launch = prepare_launch(base, full, digest, previous)
+    if prepare == 'yes':
+        if launch['delta']:
+            print(launch['delta'])
+        sys.exit(0)
+
+    refs = re.findall(r'^- The diff: `([^`\n]+)` \(sha256 ([0-9a-f]{64})\)\.', brief, re.M)
+    if len(refs) != 1 or Path(refs[0][0]).resolve() != diff or refs[0][1] != digest:
+        sys.exit(f'review brief must name {diff} and its sha256 {digest} on the fixed diff line')
+    deltas = re.findall(r'^  the new delta: ([^\n]+)$', brief, re.M)
+    if launch['delta']:
+        if deltas != [f'`{launch["delta"]}`.']:
+            sys.exit(f'review brief must name the generated delta {launch["delta"]}; '
+                     'run --prepare-delta with the same options and update the re-review line')
+        print(f'prepared review delta {launch["delta"]} (sha256 {launch["delta_sha256"]})', flush=True)
+    elif deltas:
+        sys.exit('review brief must omit the delta for a first launch or its seat retry')
+
+    started = datetime.now(timezone.utc)
+    stamp = packet / 'review-start'
+    if not stamp.exists() or not stamp.stat().st_size:
+        stamp.write_text(f'{int(started.timestamp())}\n')
+    launch['utc'] = started.isoformat()
+    rc = launch_readers(launch, log_path)
+    sys.exit(rc if rc >= 0 else 128 - rc)
 PY
-[ -s "$PKT/review-start" ] || date +%s > "$PKT/review-start"
-exec "$F/review.sh" "$WT" "$PKT/review-brief.md" "$OUT" "${TAG:-$NAME}" "$@"

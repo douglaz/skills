@@ -29,10 +29,14 @@ cat > "$WORK/fl/review.sh" <<STUB
 #!/usr/bin/env bash
 if [ "\$1" = --seats ]; then exec "$HERE/../../fastlane/scripts/review.sh" --seats; fi
 echo "\$*" >> "\$FIX/launches"
+if [ "\${REVIEW_STUB_OUTCOME:-}" != empty ]; then printf 'started stub -> %s/%s\n' "\$3" "\$5"; fi
+if [ "\${REVIEW_STUB_OUTCOME:-}" = hold ]; then read -r release < "\$FIX/release"; fi
+[ "\${REVIEW_STUB_OUTCOME:-}" != partial ] || exit 3
 STUB
 # Model CLIs found on PATH are stubs that never reach a model; tests that run a command add their own.
 for tool in codex claude; do printf '#!/bin/sh\nexit 99\n' > "$WORK/bin/$tool"; chmod +x "$WORK/bin/$tool"; done
 cp "$HERE/../../fastlane/scripts/wait.sh" "$WORK/fl/wait.sh"
+cp "$HERE/../../fastlane/scripts/make-diff.sh" "$WORK/fl/make-diff.sh"
 mkdir -p "$WORK/references"
 cp "$HERE/../../fastlane/references/prompts.md" "$WORK/references/prompts.md"
 chmod +x "$WORK/bin/systemctl" "$WORK/fl/launch-unit.sh" "$WORK/fl/review.sh"
@@ -73,8 +77,24 @@ EOF
   git -C "$FIX/wt" rev-parse HEAD > "$FIX/pkt/base"
 }
 new_tokens() { python3 -I "$HERE/meter.py" "$FIX/pkt" "$@" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["new_tokens"])'; }
+patch_sha() { sha256sum "$1" | cut -d' ' -f1; }
+make_review_diff() {
+  "$WORK/fl/make-diff.sh" "$FIX/wt" "$(cat "$FIX/pkt/base")" "$1" > /dev/null
+}
 review_brief() {
-  sed -n '/^# Review iN:/,/^```$/ { /^```$/d; p; }' "$WORK/references/prompts.md" > "$FIX/pkt/review-brief.md"
+  local patch=${1:-$FIX/pkt/diff.patch} delta=
+  if [ $# -gt 0 ]; then shift; fi
+  make_review_diff "$patch" || return
+  if [ -s "$FIX/pkt/review-launches.jsonl" ]; then
+    delta=$(sh "$HERE/review.sh" "$FIX/pkt" --prepare-delta --diff "$patch" "$@") || return
+  fi
+  sed -n '/^# Review iN:/,/^```$/ { /^```$/d; p; }' "$WORK/references/prompts.md" |
+    sed "s|<abs path>/iN/diff.patch\` (sha256 <sha>)|$patch\` (sha256 $(patch_sha "$patch"))|" |
+    if [ -n "$delta" ]; then sed "s|the new delta: \`<path>\`|the new delta: \`$delta\`|";
+    else sed '/^- (Re-review) The earlier findings:/,+1d'; fi > "$FIX/pkt/review-brief.md"
+}
+review_candidate() {
+  review_brief && sh "$HERE/review.sh" "$FIX/pkt" > /dev/null
 }
 
 echo "meter"
@@ -268,19 +288,23 @@ echo "commit and receipt"
 new_fix
 echo "a forbidden word" > "$FIX/wt/src/b.txt"
 echo "Add b" > "$FIX/pkt/commit-subject.txt"; echo "Body." > "$FIX/pkt/commit-body.txt"
+review_candidate
 python3 -I "$HERE/close.py" "$FIX/pkt" commit > "$FIX/close.out" 2> "$FIX/close.err"; RC=$?
 check "blocks banned text in an added line" "[ $RC != 0 ] && grep -q 'banned text in added lines' '$FIX/close.err'"
 check "a blocked commit leaves HEAD on the base" '[ "$(git -C "$FIX/wt" rev-parse HEAD)" = "$(cat "$FIX/pkt/base")" ]'
 echo fine > "$FIX/wt/src/b.txt"; echo stray > "$FIX/wt/top.txt"
+review_candidate
 python3 -I "$HERE/close.py" "$FIX/pkt" check > "$FIX/close.out" 2> "$FIX/close.err"; RC=$?
 check "blocks a file outside the allowed paths" "[ $RC != 0 ] && grep -q 'outside the allowed paths' '$FIX/close.err'"
 rm "$FIX/wt/top.txt"
+review_candidate
 python3 -I "$HERE/close.py" "$FIX/pkt" check > "$FIX/close.out" 2> "$FIX/close.err"; RC=$?
 check "check mode passes clean work and commits nothing" "[ $RC = 0 ] && [ ! -e '$FIX/pkt/candidate' ]"
 python3 -I "$HERE/close.py" "$FIX/pkt" commit > "$FIX/close.out" 2> "$FIX/close.err"; RC=$?
 check "commits clean work with the configured identity" "[ $RC = 0 ] && [ \"\$(git -C '$FIX/wt' log -1 --format='%an <%ae> %s')\" = 'Tester <t@example.org> Add b' ]"
 check "records the candidate commit" '[ "$(cat "$FIX/pkt/candidate")" = "$(git -C "$FIX/wt" rev-parse HEAD)" ]'
 echo repair > "$FIX/wt/src/c.txt"; echo "Repair c" > "$FIX/pkt/commit-subject.txt"
+review_candidate
 python3 -I "$HERE/close.py" "$FIX/pkt" commit > "$FIX/close.out" 2> "$FIX/close.err"; RC=$?
 check "a repair turn's work commits on top of the last candidate" "[ $RC = 0 ] && [ \"\$(git -C '$FIX/wt' log -1 --format=%s)\" = 'Repair c' ] && [ \"\$(cat '$FIX/pkt/candidate')\" = \"\$(git -C '$FIX/wt' rev-parse HEAD)\" ]"
 check "the repair commit's scans cover only the new work" "grep -q 'src/c.txt' '$FIX/close.out' && ! grep -q 'src/b.txt' '$FIX/close.out'"
@@ -439,12 +463,15 @@ sm_close commit; check "a .gitmodules ignore = all does not hide a modified subm
 sm_case; git -C "$FIX/wt" config submodule.sub.ignore dirty; echo stray > "$FIX/wt/sub/new.txt"
 sm_close commit; check "a config ignore = dirty does not hide an untracked submodule file" 'refused sub'
 sm_case
+review_candidate
 sm_close commit; check "a clean submodule still commits" 'committed'
 sm_case; echo sub-2 > "$FIX/wt/sub/s.txt"; G -C "$FIX/wt/sub" commit -q -am "sub 2"
+review_candidate
 sm_close commit
 check "a gitlink moved over a clean submodule commits and records the new submodule commit" \
   'committed && [ "$(git -C "$FIX/wt" ls-tree HEAD sub | cut -d" " -f3 | cut -f1)" = "$(git -C "$FIX/wt/sub" rev-parse HEAD)" ]'
 sm_case --shallow
+review_candidate
 sm_close commit; check "an uninitialized submodule does not block" 'committed'
 
 echo "session launcher"
@@ -496,7 +523,7 @@ check "resume rereads corrected packet files" '[[ "$PROMPT" == *"the current $FI
 mkdir -p "$FIX/pkt/turns/2/session"; echo "success exited 0" > "$FIX/pkt/turns/2/session/exit"
 env FASTLANE_TESTS=on sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; RC=$?
 check "after the live pass a resume can bring tests back" '[ "$RC" = 0 ] && sed -n 3p "$FIX/launches" | grep -q "Tests are back: run, fix, edit or add tests only as the task file says"'
-check "tests-back close matches the new diff and commits before filing" 'grep -Fq "match its SHA to the new reviewed diff" "$HERE/../SKILL.md" && grep -Eq "close.py PKT commit. again before filing follow-ups" "$HERE/../SKILL.md"'
+check "tests-back close matches the new diff and commits before filing" 'grep -Fq "recorded tests-back review" "$HERE/../SKILL.md" && grep -Eq "close.py PKT commit. again before filing follow-ups" "$HERE/../SKILL.md"'
 PROMPT=$(sed -n 3p "$FIX/launches")
 check "a complete tests-back run at the clean accepted commit skips review and close" \
   '[[ "$PROMPT" == *"If tests-back is complete, HEAD is the last accepted candidate in $FIX/pkt/candidate"*"and git status --porcelain --untracked-files=all --ignore-submodules=none succeeds with empty output, record the suite result and finish the handoff without a new review."* ]] &&
@@ -684,6 +711,445 @@ review_brief
 sed -i 's/Read-only review/Editable review/' "$FIX/pkt/review-brief.md"
 sh "$HERE/review.sh" "$FIX/pkt" > /dev/null 2> "$FIX/review.err"; RC=$?
 check "reworded reviewer instructions fail before launching any reader" '[ "$RC" != 0 ] && grep -q "review brief reworded" "$FIX/review.err" && [ "$(wc -l < "$FIX/launches")" = 3 ]'
+
+echo "reviewed commit check"
+close_candidate() { # MODE [OVERRIDE...] — snapshot the repository and packet before closing
+  git -C "$FIX/wt" rev-parse HEAD > "$FIX/head-before"
+  git -C "$FIX/wt" ls-files --stage --debug -z > "$FIX/index-before"
+  rm -f "$FIX/candidate-before"
+  if [ -f "$FIX/pkt/candidate" ]; then cp "$FIX/pkt/candidate" "$FIX/candidate-before"; fi
+  python3 -I "$HERE/close.py" "$FIX/pkt" "$@" > "$FIX/close.out" 2> "$FIX/close.err"; RC=$?
+}
+close_preserved() {
+  cmp -s "$FIX/head-before" <(git -C "$FIX/wt" rev-parse HEAD) &&
+    cmp -s "$FIX/index-before" <(git -C "$FIX/wt" ls-files --stage --debug -z) &&
+    if [ -f "$FIX/candidate-before" ]; then cmp -s "$FIX/candidate-before" "$FIX/pkt/candidate";
+    else [ ! -e "$FIX/pkt/candidate" ]; fi
+}
+review_refused() { # REVIEWED_SHA [CHANGED_PATH]
+  make_review_diff "$FIX/actual.patch" &&
+    [ "$RC" = 1 ] && close_preserved &&
+    grep -Fq "reviewed sha256: $1" "$FIX/close.err" &&
+    grep -Fq "candidate sha256: $(patch_sha "$FIX/actual.patch")" "$FIX/close.err" &&
+    grep -Fq 're-run make-diff.sh and re-review the delta with a fresh --out and --tag' "$FIX/close.err" &&
+    { [ $# -eq 1 ] || grep -Fq "$2" "$FIX/close.err"; }
+}
+review_fixture() {
+  new_fix
+  echo reviewed > "$FIX/wt/src/a.txt"
+  echo untracked > "$FIX/wt/src/b.txt"
+  echo 'Change a and add b' > "$FIX/pkt/commit-subject.txt"
+}
+
+review_fixture
+review_candidate; RC=$?
+check "a launch records its default patch, sha, output, seats, tag, UTC time and number" \
+  '[ "$RC" = 0 ] && python3 -I - "$FIX/pkt" <<"PY"
+import hashlib
+import json
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+packet = Path(sys.argv[1])
+entry = json.loads((packet / "review-launches.jsonl").read_text())
+patch = packet / "diff.patch"
+kept = Path(entry.pop("verified_diff"))
+assert kept.parent.parent == packet / "review-inputs" and kept.read_bytes() == patch.read_bytes()
+assert datetime.fromisoformat(entry.pop("utc")).utcoffset() == timedelta(0)
+assert entry == dict(number=1, out=str(packet / "review"), tag="p1", seats=["opus", "sol", "grok", "neon"],
+                     diff=str(patch), sha256=hashlib.sha256(patch.read_bytes()).hexdigest(),
+                     delta=None, delta_sha256=None), entry
+PY'
+close_candidate check
+check "matching tracked and untracked changes pass check without staging" '[ "$RC" = 0 ] && close_preserved'
+close_candidate commit
+check "matching tracked and untracked changes commit the reviewed contents" \
+  'committed && [ "$(git -C "$FIX/wt" show HEAD:src/a.txt)" = reviewed ] &&
+   [ "$(git -C "$FIX/wt" show HEAD:src/b.txt)" = untracked ]'
+expected=$(patch_sha "$FIX/pkt/diff.patch")
+echo repair > "$FIX/wt/src/a.txt"
+for mode in check commit; do
+  close_candidate "$mode"
+  check "$mode refuses a repair on the last candidate without a re-review" 'review_refused "$expected" src/a.txt'
+done
+
+repair="$FIX/pkt/full-repair.patch"
+r2=(--out "$FIX/pkt/review-r2" --tag p1-r2)
+review_brief "$repair" "${r2[@]}"
+cp "$FIX/pkt/review-brief.md" "$FIX/verified-brief.md"
+sed -i "s|the new delta: .*|the new delta: \`$FIX/stale.patch\`. |" "$FIX/pkt/review-brief.md"
+sh "$HERE/review.sh" "$FIX/pkt" "${r2[@]}" --diff "$repair" opus sol > "$FIX/review.out" 2> "$FIX/review.err"; RC=$?
+check "a fresh full patch with a stale delta is rejected before any reader starts" \
+  '[ "$RC" = 1 ] && grep -Fq "review brief must name the generated delta" "$FIX/review.err" &&
+   [ "$(wc -l < "$FIX/launches")" = 1 ] && [ "$(wc -l < "$FIX/pkt/review-launches.jsonl")" = 1 ]'
+cp "$FIX/verified-brief.md" "$FIX/pkt/review-brief.md"
+sh "$HERE/review.sh" "$FIX/pkt" "${r2[@]}" --diff "$repair" opus sol > /dev/null; RC=$?
+check "a re-review records its alternate full patch and the generated delta against the previous review" \
+  '[ "$RC" = 0 ] && python3 -I - "$FIX/pkt" <<"PY"
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+packet = Path(sys.argv[1])
+first, second = [json.loads(line) for line in (packet / "review-launches.jsonl").read_text().splitlines()]
+patch = packet / "full-repair.patch"
+assert first["number"] == 1 and second["number"] == 2
+assert (second["out"], second["tag"], second["seats"]) == (str(packet / "review-r2"), "p1-r2", ["opus", "sol"])
+assert second["diff"] == str(patch) and second["sha256"] == hashlib.sha256(patch.read_bytes()).hexdigest()
+assert b"b/src/b.txt" in patch.read_bytes()
+assert Path(second["verified_diff"]).read_bytes() == patch.read_bytes()
+delta = Path(second["delta"]).read_bytes()
+assert second["delta_sha256"] == hashlib.sha256(delta).hexdigest()
+assert b"-reviewed\n+repair\n" in delta and b"src/b.txt" not in delta
+PY'
+sh "$HERE/review.sh" "$FIX/pkt" --out "$FIX/pkt/review-r2-retry" --tag p1-r2-retry --diff "$repair" sol > /dev/null; RC=$?
+check "a seat retry on the same candidate reuses the nonempty delta" \
+  '[ "$RC" = 0 ] && python3 -I - "$FIX/pkt/review-launches.jsonl" <<"PY"
+import json
+import sys
+from pathlib import Path
+
+_, second, retry = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
+assert retry["number"] == 3 and retry["seats"] == ["sol"]
+assert retry["delta"] == second["delta"] and retry["delta_sha256"] == second["delta_sha256"]
+PY'
+close_candidate check
+check "a reviewed repair passes check over the whole packet" '[ "$RC" = 0 ] && close_preserved'
+close_candidate commit
+check "a reviewed repair commits on top of the last candidate" \
+  '[ "$RC" = 0 ] && cmp -s "$FIX/candidate-before" <(git -C "$FIX/wt" rev-parse HEAD^) &&
+   cmp -s "$FIX/pkt/candidate" <(git -C "$FIX/wt" rev-parse HEAD)'
+
+review_fixture
+review_candidate
+kept=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verified_diff"])' "$FIX/pkt/review-launches.jsonl")
+mv "$kept" "$FIX/kept.patch"
+echo later >> "$FIX/wt/src/a.txt"
+make_review_diff "$FIX/pkt/diff.patch"
+sh "$HERE/review.sh" "$FIX/pkt" "${r2[@]}" opus sol > "$FIX/review.out" 2> "$FIX/review.err"; RC=$?
+check "a missing previous verified patch blocks the launch with recovery instructions" \
+  '[ "$RC" = 1 ] && grep -Fq "restore the recorded file" "$FIX/review.err" && [ "$(wc -l < "$FIX/launches")" = 1 ]'
+echo corrupt > "$kept"
+sh "$HERE/review.sh" "$FIX/pkt" "${r2[@]}" --prepare-delta > "$FIX/review.out" 2> "$FIX/review.err"; RC=$?
+check "a changed previous verified patch blocks delta preparation" \
+  '[ "$RC" = 1 ] && grep -Fq "previous review full patch is missing or has a different SHA-256" "$FIX/review.err"'
+
+for mode in check commit; do
+  review_fixture
+  close_candidate "$mode"
+  check "$mode refuses when no review was recorded" 'review_refused "none (no review launch recorded)"'
+  for change in edit add remove; do
+    review_fixture
+    review_candidate
+    expected=$(patch_sha "$FIX/pkt/diff.patch")
+    case $change in
+      edit) file=src/a.txt; echo later >> "$FIX/wt/$file" ;;
+      add) file=src/c.txt; echo later > "$FIX/wt/$file" ;;
+      remove) file=src/a.txt; rm "$FIX/wt/$file" ;;
+    esac
+    make_review_diff "$FIX/pkt/diff.patch"
+    close_candidate "$mode"
+    check "$mode refuses a post-review $change and preserves HEAD, index and candidate" 'review_refused "$expected" "$file"'
+  done
+done
+
+review_fixture
+review_candidate
+expected=$(patch_sha "$FIX/pkt/diff.patch")
+echo later >> "$FIX/wt/src/a.txt"
+make_review_diff "$FIX/actual.patch"
+actual=$(patch_sha "$FIX/actual.patch")
+close_candidate commit --allow-unreviewed 'Owner approved the change'
+check "an explicit override commits and records its reason, time and both hashes" \
+  'committed && grep -Fq "review override: Owner approved the change" "$FIX/close.out" &&
+   python3 -I - "$FIX/pkt" "$expected" "$actual" <<"PY"
+import json
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+packet, reviewed, candidate = sys.argv[1:]
+entry = json.loads((Path(packet) / "review-overrides.jsonl").read_text())
+assert datetime.fromisoformat(entry.pop("utc")).utcoffset() == timedelta(0)
+assert entry == dict(mode="commit", reason="Owner approved the change", reviewed_sha256=reviewed,
+                     candidate_sha256=candidate), entry
+PY'
+
+review_fixture
+review_brief
+echo later >> "$FIX/wt/src/a.txt"
+sh "$HERE/review.sh" "$FIX/pkt" > /dev/null 2> "$FIX/review.err"; RC=$?
+check "a stale diff is refused before the launcher runs or a launch is recorded" \
+  '[ "$RC" = 1 ] && grep -q "differs from candidate sha256" "$FIX/review.err" &&
+   [ ! -s "$FIX/launches" ] && [ ! -e "$FIX/pkt/review-launches.jsonl" ]'
+review_brief "$FIX/pkt/alternate.patch"
+make_review_diff "$FIX/pkt/diff.patch"
+sh "$HERE/review.sh" "$FIX/pkt" > /dev/null 2> "$FIX/review.err"; RC=$?
+check "the fixed brief must reference the diff being recorded" \
+  '[ "$RC" = 1 ] && grep -q "review brief must name" "$FIX/review.err" && [ ! -s "$FIX/launches" ]'
+
+review_fixture
+review_brief
+REVIEW_STUB_OUTCOME=empty sh "$HERE/review.sh" "$FIX/pkt" grok > "$FIX/review.out"; RC=$?
+check "a successful probe-only attempt does not record a reader launch" \
+  '[ "$RC" = 0 ] && [ ! -s "$FIX/pkt/review-launches.jsonl" ]'
+REVIEW_STUB_OUTCOME=partial sh "$HERE/review.sh" "$FIX/pkt" --out "$FIX/pkt/review-partial" \
+  --tag p1-partial opus sol > "$FIX/review.out"; RC=$?
+check "a later launcher failure preserves the earlier reader launch" \
+  '[ "$RC" = 3 ] && grep -Fq "started stub -> $FIX/pkt/review-partial/opus" "$FIX/review.out" &&
+   grep -Fq "\"tag\": \"p1-partial\"" "$FIX/pkt/review-launches.jsonl"'
+close_candidate check
+check "a partial launch records the reviewed candidate for close" '[ "$RC" = 0 ] && close_preserved'
+
+review_fixture
+review_brief
+mkfifo "$FIX/release"
+REVIEW_STUB_OUTCOME=hold sh "$HERE/review.sh" "$FIX/pkt" opus sol > "$FIX/review.out" &
+launcher=$!
+for _ in {1..100}; do
+  grep -Fq "started stub -> $FIX/pkt/review/opus" "$FIX/review.out" && break
+  sleep 0.05
+done
+check "a confirmed reader is recorded while the launcher is still starting later seats" \
+  'kill -0 "$launcher" && grep -Fq "started stub -> $FIX/pkt/review/opus" "$FIX/review.out" &&
+   grep -Fq "\"number\": 1" "$FIX/pkt/review-launches.jsonl"'
+# Open both ends so a failed launcher cannot leave the fixture waiting for a reader.
+exec {release}<>"$FIX/release"
+printf 'release\n' >&"$release"
+wait "$launcher"
+exec {release}>&-
+
+review_fixture
+git init -q "$FIX/wt/src/nested"
+git -C "$FIX/wt/src/nested" -c user.name=t -c user.email=t@t commit -q --allow-empty -m nested
+review_candidate 2> "$FIX/review.err"
+close_candidate commit
+check "a matching diff that omits an untracked embedded repository cannot authorize its gitlink" \
+  '[ "$RC" = 1 ] && close_preserved && grep -q "reviewed diff does not produce the tree Git would commit" "$FIX/close.err" &&
+   grep -q "src/nested" "$FIX/close.err"'
+
+new_fix
+mkdir "$FIX/wt/docs"
+echo sparse > "$FIX/wt/docs/a.txt"
+git -C "$FIX/wt" add -A
+git -C "$FIX/wt" -c user.name=t -c user.email=t@t commit -q -m 'Add docs'
+git -C "$FIX/wt" rev-parse HEAD > "$FIX/pkt/base"
+git -C "$FIX/wt" sparse-checkout set src
+echo reviewed > "$FIX/wt/src/a.txt"
+echo 'Change a' > "$FIX/pkt/commit-subject.txt"
+review_candidate
+close_candidate commit
+check "committing a reviewed sparse checkout preserves the skip-worktree entry" \
+  'committed && git -C "$FIX/wt" ls-files -t | grep -Fxq "S docs/a.txt" &&
+   [ -z "$(git -C "$FIX/wt" status --porcelain)" ]'
+
+review_fixture
+review_candidate
+write_staging_hook() {
+  cat > "$FIX/wt/.git/hooks/pre-commit" <<'HOOK'
+#!/bin/sh
+echo late > src/late.txt
+git add src/late.txt
+HOOK
+  chmod +x "$FIX/wt/.git/hooks/pre-commit"
+}
+write_staging_hook
+close_candidate commit
+check "a hook that stages extra content is refused and the packet ref is restored" \
+  '[ "$RC" = 1 ] && cmp -s "$FIX/head-before" <(git -C "$FIX/wt" rev-parse HEAD) &&
+   [ ! -e "$FIX/pkt/candidate" ] && [ "$(git -C "$FIX/wt" show :src/late.txt)" = late ] &&
+   [ "$(cat "$FIX/wt/src/late.txt")" = late ] &&
+   grep -Fq "differs from the reviewed diff" "$FIX/close.err" &&
+   grep -Fq "committed tree: $(git -C "$FIX/wt" rev-parse "HEAD@{1}^{tree}")" "$FIX/close.err" &&
+   grep -Fxq "src/late.txt" "$FIX/close.err" && grep -Fq "Restored packet ref" "$FIX/close.err"'
+
+review_fixture
+git -C "$FIX/wt" config i18n.logOutputEncoding UTF-7
+review_candidate
+close_candidate commit
+check "a reviewed commit is recorded with a configured Git output encoding" 'committed'
+
+review_fixture
+review_candidate
+write_staging_hook
+touch "$FIX/wt/.git/ORIG_HEAD.lock"
+close_candidate commit
+check "an ORIG_HEAD lock does not prevent restoring the packet ref" \
+  '[ "$RC" = 1 ] && cmp -s "$FIX/head-before" <(git -C "$FIX/wt" rev-parse HEAD) &&
+   [ ! -e "$FIX/pkt/candidate" ] && [ "$(git -C "$FIX/wt" show :src/late.txt)" = late ] &&
+   [ -e "$FIX/wt/.git/ORIG_HEAD.lock" ] && grep -Fq "Restored packet ref" "$FIX/close.err"'
+
+review_fixture
+write_staging_hook
+close_candidate commit --allow-unreviewed 'Fixture override'
+check "an override still refuses a commit that differs from the scanned tree" \
+  '[ "$RC" = 1 ] && cmp -s "$FIX/head-before" <(git -C "$FIX/wt" rev-parse HEAD) &&
+   [ ! -e "$FIX/pkt/candidate" ] && [ "$(git -C "$FIX/wt" show :src/late.txt)" = late ] &&
+   grep -Fq "differs from the scanned snapshot" "$FIX/close.err" && grep -Fxq "src/late.txt" "$FIX/close.err"'
+
+review_fixture
+git -C "$FIX/wt" config core.quotePath false
+review_candidate
+cat > "$FIX/wt/.git/hooks/pre-commit" <<'HOOK'
+#!/bin/sh
+path=$(printf 'src/late-\377.txt')
+echo late > "$path"
+git add "$path"
+HOOK
+chmod +x "$FIX/wt/.git/hooks/pre-commit"
+close_candidate commit
+check "a hook-added non-UTF-8 filename is quoted and cannot interrupt recovery" \
+  '[ "$RC" = 1 ] && cmp -s "$FIX/head-before" <(git -C "$FIX/wt" rev-parse HEAD) &&
+   [ ! -e "$FIX/pkt/candidate" ] && [ "$(git -C "$FIX/wt" show ":$(printf "src/late-\377.txt")")" = late ] &&
+   grep -Fq "src/late-\\377.txt" "$FIX/close.err" && grep -Fq "Restored packet ref" "$FIX/close.err"'
+
+review_fixture
+review_candidate
+original=$(git -C "$FIX/wt" symbolic-ref HEAD)
+git -C "$FIX/wt" branch sibling
+cat > "$FIX/wt/.git/hooks/pre-commit" <<'HOOK'
+#!/bin/sh
+git symbolic-ref HEAD refs/heads/sibling || exit 1
+echo late > src/late.txt
+git add src/late.txt
+HOOK
+chmod +x "$FIX/wt/.git/hooks/pre-commit"
+close_candidate commit
+check "a pre-commit hook that commits on a sibling leaves the packet ref without an undo" \
+  '[ "$RC" = 1 ] && [ ! -e "$FIX/pkt/candidate" ] &&
+   cmp -s "$FIX/head-before" <(git -C "$FIX/wt" rev-parse "$original") &&
+   [ "$(git -C "$FIX/wt" show refs/heads/sibling:src/late.txt)" = late ] &&
+   grep -Fq "no commit on the packet ref $original" "$FIX/close.err" &&
+   grep -Fq "HEAD now points to refs/heads/sibling" "$FIX/close.err" &&
+   ! grep -Fq "undo the commit with:" "$FIX/close.err"'
+
+review_fixture
+git -C "$FIX/wt" add -A
+review_candidate
+original=$(git -C "$FIX/wt" symbolic-ref HEAD)
+tree=$(git -C "$FIX/wt" write-tree)
+sibling=$(git -C "$FIX/wt" -c user.name=t -c user.email=t@t commit-tree "$tree" -p HEAD -m sibling)
+git -C "$FIX/wt" update-ref refs/heads/sibling "$sibling"
+write_staging_hook
+cat > "$FIX/wt/.git/hooks/post-commit" <<'HOOK'
+#!/bin/sh
+git switch -q sibling
+HOOK
+chmod +x "$FIX/wt/.git/hooks/post-commit"
+close_candidate commit
+check "a post-commit hook switching to a reviewed sibling cannot hide a mismatch on the packet ref" \
+  '[ "$RC" = 1 ] && [ ! -e "$FIX/pkt/candidate" ] &&
+   [ "$(git -C "$FIX/wt" rev-parse HEAD)" = "$sibling" ] &&
+   cmp -s "$FIX/head-before" <(git -C "$FIX/wt" rev-parse "$original") &&
+   [ "$(git -C "$FIX/wt" show "${original}@{1}:src/late.txt")" = late ] &&
+   grep -Fq "commit $(git -C "$FIX/wt" rev-parse "${original}@{1}") differs from the reviewed diff" "$FIX/close.err" &&
+   grep -Fq "Restored packet ref $original" "$FIX/close.err"'
+
+review_fixture
+review_candidate
+write_staging_hook
+mkdir "$FIX/bin"
+cat > "$FIX/bin/git" <<'GIT'
+#!/bin/sh
+if [ "$1" = -C ] && { [ "$3" = reset ] || [ "$3" = update-ref ]; }; then
+  head=$("$FIXTURE_GIT" -C "$2" rev-parse HEAD) || exit 1
+  next=$("$FIXTURE_GIT" -C "$2" -c user.name=t -c user.email=t@t commit-tree "$head^{tree}" -p "$head" -m concurrent) || exit 1
+  "$FIXTURE_GIT" -C "$2" update-ref HEAD "$next" "$head" || exit 1
+  printf '%s\n' "$next" > "$FIX/concurrent-head"
+fi
+exec "$FIXTURE_GIT" "$@"
+GIT
+chmod +x "$FIX/bin/git"
+FIXTURE_GIT=$(command -v git) PATH="$FIX/bin:$PATH" close_candidate commit
+check "automatic recovery leaves a newer branch tip alone" \
+  '[ "$RC" = 1 ] && [ ! -e "$FIX/pkt/candidate" ] &&
+   cmp -s "$FIX/concurrent-head" <(git -C "$FIX/wt" rev-parse HEAD) &&
+   grep -Fq "undo the commit with:" "$FIX/close.err"'
+
+review_fixture
+review_candidate
+mkdir "$FIX/bin"
+cat > "$FIX/bin/git" <<'GIT'
+#!/bin/sh
+set -eu
+# Run a second native Git process after close has staged, just before its commit.
+if [ "$1" = -C ] && [ "${7:-}" = commit ]; then
+  cd "$2"
+  echo concurrent > src/other.txt
+  "$FIXTURE_GIT" add src/other.txt
+  "$FIXTURE_GIT" -c user.name=t -c user.email=t@t commit -qm "Concurrent commit"
+  "$FIXTURE_GIT" rev-parse HEAD > "$FIX/concurrent-head"
+  rc=0
+  "$FIXTURE_GIT" "$@" || rc=$?
+  printf '%s\n' "$rc" > "$FIX/native-commit-exit"
+  exit "$rc"
+fi
+exec "$FIXTURE_GIT" "$@"
+GIT
+chmod +x "$FIX/bin/git"
+FIXTURE_GIT=$(command -v git) PATH="$FIX/bin:$PATH" close_candidate commit
+check "a failed native commit preserves the concurrent writer's tip" \
+  '[ "$RC" = 1 ] && [ "$(cat "$FIX/native-commit-exit")" = 1 ] &&
+   grep -Fq "nothing to commit" "$FIX/close.out" &&
+   cmp -s "$FIX/concurrent-head" <(git -C "$FIX/wt" rev-parse HEAD) &&
+   [ ! -e "$FIX/pkt/candidate" ] && [ -z "$(git -C "$FIX/wt" status --porcelain)" ] &&
+   grep -Fxq "blocked: Git refused the commit (exit 1). Close changed no ref." "$FIX/close.err" &&
+   grep -Fxq "Packet ref $(git -C "$FIX/wt" symbolic-ref HEAD) now points to $(cat "$FIX/concurrent-head")." "$FIX/close.err" &&
+   grep -Fxq "HEAD now points to $(git -C "$FIX/wt" symbolic-ref HEAD) ($(cat "$FIX/concurrent-head"))." "$FIX/close.err" &&
+   ! grep -Fq "undo the commit with:" "$FIX/close.err"'
+
+review_fixture
+branch=$(git -C "$FIX/wt" branch --show-current)
+git -C "$FIX/wt" config "includeIf.gitdir:$FIX/wt/.git.path" repo-config
+git -C "$FIX/wt" config --file .git/repo-config "includeIf.onbranch:$branch.path" branch-config
+git -C "$FIX/wt" config --file .git/branch-config core.hooksPath "$FIX/branch-hooks"
+mkdir "$FIX/branch-hooks"
+cat > "$FIX/branch-hooks/pre-commit" <<'HOOK'
+#!/bin/sh
+git branch --show-current
+echo 'branch hook refused' >&2
+exit 1
+HOOK
+chmod +x "$FIX/branch-hooks/pre-commit"
+review_candidate
+close_candidate commit
+check "a branch-specific hook runs on the original branch and can refuse the commit" \
+  '[ "$RC" = 1 ] && cmp -s "$FIX/head-before" <(git -C "$FIX/wt" rev-parse HEAD) &&
+   [ ! -e "$FIX/pkt/candidate" ] && [ "$(git -C "$FIX/wt" show :src/b.txt)" = untracked ] &&
+   grep -Fxq "$branch" "$FIX/close.err" &&
+   grep -Fxq "branch hook refused" "$FIX/close.err" &&
+   grep -Fxq "blocked: Git refused the commit (exit 1). Close changed no ref." "$FIX/close.err" &&
+   grep -Fxq "Packet ref refs/heads/$branch now points to $(cat "$FIX/head-before")." "$FIX/close.err" &&
+   grep -Fxq "HEAD now points to refs/heads/$branch ($(cat "$FIX/head-before"))." "$FIX/close.err" &&
+   ! grep -Fq "undo the commit with:" "$FIX/close.err"'
+
+merge_fixture() {
+  new_fix
+  git -C "$FIX/wt" worktree add -qb side "$FIX/side"
+  echo side > "$FIX/side/src/side.txt"
+  git -C "$FIX/side" add -A
+  git -C "$FIX/side" -c user.name=t -c user.email=t@t commit -qm side
+  git -C "$FIX/wt" -c user.name=t -c user.email=t@t merge --no-ff --no-commit side > "$FIX/merge.log" 2>&1
+  echo 'Merge side' > "$FIX/pkt/commit-subject.txt"
+  review_candidate
+}
+merge_fixture
+close_candidate commit
+check "a reviewed pending merge keeps both parents and clears the merge state" \
+  'committed && [ "$(git -C "$FIX/wt" rev-parse HEAD^1)" = "$(cat "$FIX/pkt/base")" ] &&
+   [ "$(git -C "$FIX/wt" rev-parse HEAD^2)" = "$(git -C "$FIX/side" rev-parse HEAD)" ] &&
+   [ ! -e "$FIX/wt/.git/MERGE_HEAD" ] && [ ! -e "$FIX/wt/.git/MERGE_MSG" ]'
+
+merge_fixture
+write_staging_hook
+close_candidate commit
+check "a mismatched merge is left for inspection without recording it as the candidate" \
+  '[ "$RC" = 1 ] && [ ! -e "$FIX/pkt/candidate" ] &&
+   [ "$(git -C "$FIX/wt" rev-parse HEAD^2)" = "$(git -C "$FIX/side" rev-parse HEAD)" ] &&
+   grep -Fq "differs from the reviewed diff" "$FIX/close.err" &&
+   grep -Fq "update-ref --no-deref $(git -C "$FIX/wt" symbolic-ref HEAD) $(cat "$FIX/pkt/base")" "$FIX/close.err"'
 
 echo
 echo "$PASS passed, $FAIL failed"
