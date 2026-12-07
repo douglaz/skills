@@ -19,7 +19,9 @@ cleanup() {
   rm -rf -- "$WORK"
 }
 
-unset TMUX TMUX_PANE
+unset TMUX TMUX_PANE SUPERVISOR_TMUX_SOCKET
+unset SUPERVISOR_RELAY_CHUNK_CHARS SUPERVISOR_RELAY_PAUSE_SEC SUPERVISOR_RELAY_MAX_CHARS
+unset SUPERVISOR_RELAY_WRAP_RESERVE_COLS
 export HOME="$WORK/home" LC_ALL=C.UTF-8 TMUX_TMPDIR="$WORK"
 export XDG_STATE_HOME="$WORK/state"
 export SUPERVISOR_SOCKET="$WORK/tmux.sock"
@@ -45,6 +47,16 @@ aligned_payload='1234567890123456789012345678901234 go ahead once all private fi
 cat > "$WORK/bin/tmux" <<'SH'
 #!/bin/sh
 if [ "$1" = send-keys ]; then printf 'send-keys\n' >> "$TMUX_TMPDIR/sends"; fi
+# Release the delayed fixture only after the first post-send capture returns the old frame.
+if [ "$1" = display-message ] && [ -f "$TMUX_TMPDIR/delayed-pane" ] &&
+   read -r delayed_pane prior_sends < "$TMUX_TMPDIR/delayed-pane" && [ "$4" = "$delayed_pane" ] &&
+   [ "$(wc -l < "$TMUX_TMPDIR/sends")" -gt "$prior_sends" ] &&
+   [ ! -e "$TMUX_TMPDIR/delayed-redraw" ]; then
+  "$SUPERVISOR_TMUX" -S "$SUPERVISOR_SOCKET" -f /dev/null "$@"
+  status=$?
+  : > "$TMUX_TMPDIR/delayed-redraw"
+  exit "$status"
+fi
 exec "$SUPERVISOR_TMUX" -S "$SUPERVISOR_SOCKET" -f /dev/null "$@"
 SH
 cat > "$WORK/bin/ssh" <<'SH'
@@ -70,20 +82,28 @@ ln -s "$(command -v python3)" "$WORK/bin/claude"
 export PATH="$WORK/bin:$PATH"
 cat > "$WORK/pane.py" <<'PY'
 import os
+import select
+import subprocess
 import sys
-import textwrap
 import tty
+import unicodedata
 
 state, trace, expected = sys.argv[1:]
 tty.setraw(0)
-height = os.get_terminal_size(0).lines
-rule = "─" * 40
-top = rule
-if state.startswith("labelled-"):
+size = os.get_terminal_size(0)
+height = size.lines
+burst = state.startswith("burst-")
+labelled = state.startswith("labelled-")
+if labelled:
     state = state.removeprefix("labelled-")
-    top = "─" * 28 + " plivno 雪 ─"
+compact = state in {
+    "hard-wrap", "aligned-wrap", "mixed-wrap", "split-token", "manual-break",
+}
+rule = "─" * (40 if compact else size.columns)
+top = rule[:-12] + " plivno 雪 ─" if labelled else rule
 aligned = state in {"aligned-wrap", "mixed-wrap"}
 mark = "  ❯\u00a0" if aligned else "❯\u00a0"
+wrap_width = len(rule) - len(mark) - 2
 footer = "Enter to select · Esc to cancel"
 wrapped = "x" * 176 + "nsec1abcdefghijklmnopqrstuvwxyz88"
 hard_key = "QVZ" * 19 + "Q"
@@ -103,14 +123,30 @@ def frame(rows):
 
 
 def wrapped_rows(text):
-    if state == "hard-wrap" or aligned:
-        return textwrap.wrap(text, len(rule) - len(mark)) or [""]
-    return [text]
+    rows = []
+    while text:
+        used = 0
+        for end, char in enumerate(text):
+            if unicodedata.category(char) in {"Mn", "Me", "Cf"}:
+                continue
+            used += 2 if unicodedata.east_asian_width(char) in "WF" else 1
+            if used > wrap_width:
+                break
+        else:
+            rows.append(text.rstrip(" "))
+            break
+
+        space = text.rfind(" ", 0, end + 1)
+        if space > 0:
+            end = space
+        rows.append(text[:end].rstrip(" "))
+        text = text[end:].lstrip(" ")
+    return rows or [""]
 
 
-def composer(rows, extra_footer=False):
+def composer(rows, extra_footer=False, pad=True):
     first, *continuation = rows
-    if aligned:
+    if pad:
         continuation = [" " * len(mark) + row for row in continuation]
     if state == "mixed-wrap" and continuation:
         continuation[-1] = continuation[-1][1:]
@@ -140,13 +176,31 @@ else:
         "multiline": ["", "Owner draft continues below the first row"],
         "ambiguous": ["Owner draft above an inner divider", rule, mark],
         "ambiguous-label": ["Owner draft above an inner divider", top, mark],
-    }.get(state, [""]), state == "extra-footer")
+    }.get(state, [""]), state == "extra-footer", pad=False)
+
+def read_keys():
+    keys = os.read(0, 4096)
+    # Group bytes separated by less than 50 ms, regardless of the read boundaries.
+    while burst and keys and select.select([0], [], [], 0.05)[0]:
+        more = os.read(0, 4096)
+        if not more:
+            break
+        keys += more
+    return keys
+
 
 with open(trace, "ab", buffering=0) as received:
     line = bytearray()
+    pasted = False
     extra_footer = state == "extra-footer"
-    while keys := os.read(0, 4096):
+    while keys := read_keys():
         received.write(keys)
+        if state == "burst-delayed" and not line:
+            redraw = os.path.join(os.environ["TMUX_TMPDIR"], "delayed-redraw")
+            while not os.path.exists(redraw):
+                select.select([], [], [], 0.01)
+        if burst and len(keys.decode(errors="replace").rstrip("\r")) > 800:
+            pasted = True
         for key in keys:
             if key == 13:
                 if state in {"staged-after-enter", "unrecognized-after-enter"}:
@@ -158,10 +212,14 @@ with open(trace, "ab", buffering=0) as received:
                 line.clear()
             else:
                 line.append(key)
-        if state == "late-dialog":
+        if state in {"late-dialog", "burst-dialog"}:
             frame([*transcript, footer])
         else:
             text = line.decode(errors="replace")
+            if pasted or (state == "burst-placeholder" and len(text) == len(expected)):
+                text = "[Pasted text #1]"
+            if state == "burst-border":
+                top = rule[:-12] + " new mode ──"
             if state == "edited":
                 text += " owner edit"
             if state == "leading-edit":
@@ -171,11 +229,10 @@ with open(trace, "ab", buffering=0) as received:
             elif state == "manual-break":
                 first, _, rest = text.partition(" ")
                 composer([first, rest], extra_footer)
-            elif state == "split-token" and len(text) > len(rule) - len(mark):
-                edge = len(rule) - len(mark)
-                composer([text[:edge], "  " + text[edge:]], extra_footer)
             else:
                 composer(wrapped_rows(text), extra_footer)
+            if state == "burst-copy-mode":
+                subprocess.run(["tmux", "copy-mode", "-t", os.environ["TMUX_PANE"]], check=True)
 PY
 
 if ! empty=$(tmux new-session -d -P -F '#{pane_id}' -s supervisor-test -x 180 -y 30 \
@@ -188,7 +245,13 @@ fi
 
 new_pane() {
   tmux new-window -d -P -F '#{pane_id}' -t supervisor-test: -n "$1" \
-    claude -I "$WORK/pane.py" "$1" "$WORK/$2.input" "$expected"
+    claude -I "$WORK/pane.py" "$1" "$WORK/$2.input" "${3:-$expected}"
+}
+
+new_width_pane() {
+  local width=$1 fixture=$2
+  tmux new-session -d -P -F '#{pane_id}' -s "$fixture" -x "$width" -y 50 \
+    claude -I "$WORK/pane.py" burst-wrap "$WORK/$fixture.input" "$expected"
 }
 
 wait_for_prompt() {
@@ -254,13 +317,20 @@ wait_for_prompt "$unrecognized_after_enter" 'fixture footer'
 
 expect_delivery() {
   local name=$1 target=$2 pane=$3 fixture=$4 text=${5:-$payload} out rc=0 capture
+  local expected_sends=${6:-} sends
   local expected=${text//$'\n'/ }
+  sends=$(wc -l < "$WORK/sends")
   out=$("$HERE/relay.sh" "$target" "$pane" "$text") || rc=$?
   capture=$(tmux capture-pane -p -t "$pane")
   if [[ $rc -ne 0 ]]; then
+    if [[ $fixture == burst-* && $capture == *'[Pasted text #1]'* ]]; then
+      out+=" (fixture showed [Pasted text #1])"
+    fi
     fail "$name" "exit $rc: $out"
   elif ! cmp -s "$WORK/$fixture.input" <(printf '%s\r' "$expected"); then
     fail "$name" 'the pane did not receive the exact text and one Enter'
+  elif [[ -n $expected_sends && $(wc -l < "$WORK/sends") != "$((sends + expected_sends))" ]]; then
+    fail "$name" 'the relay used an unexpected number of pieces or Enter keys'
   elif [[ $fixture != *-wrap ]] && ! grep -Fxq -- "$marker$expected" <<< "$capture"; then
     fail "$name" 'the fake program did not echo the full message'
   elif [[ $fixture == remote && ! -s "$WORK/ssh.calls" ]]; then
@@ -275,7 +345,7 @@ expect_delivery() {
 expect_refusal() {
   local name=$1 pane=$2 want=$3 fixture=$4 reason=${5:-} out sends rc=0
   sends=$(wc -l < "$WORK/sends")
-  out=$("$HERE/relay.sh" local "$pane" "$payload") || rc=$?
+  out=$("$HERE/relay.sh" local "$pane" "${6:-$payload}") || rc=$?
   if [[ $rc -ne $want ]]; then
     fail "$name" "expected exit $want, got $rc: $out"
   elif [[ -s "$WORK/$fixture.input" || $(wc -l < "$WORK/sends") != "$sends" ]]; then
@@ -286,6 +356,111 @@ expect_refusal() {
     pass "$name"
   fi
 }
+
+burst_text() {
+  python3 -I -c 'import sys
+size = int(sys.argv[1])
+words = "Owner answer with café notes and a harmless confirmation for the fixture. "
+print((words * size)[:size].rstrip().ljust(size, "x"))' "$1"
+}
+
+for length in 800 900 3000; do
+  fixture="burst-$length-wrap"
+  text=$(burst_text "$length")
+  pane=$(new_pane burst-wrap "$fixture" "$text")
+  wait_for_prompt "$pane" 'fixture footer'
+  expect_delivery "relay delivers a $length-character message through the burst-sensitive composer" \
+    local "$pane" "$fixture" "$text"
+done
+
+for width in 80 200; do
+  for extra in 1 2; do
+    # The next one-letter word fits with $extra more columns, including its separating space.
+    row_width=$((width - 4 + extra - 2))
+    row=$(python3 -I -c 'import sys
+n = int(sys.argv[1])
+print(("go " * n)[:n - 1] + "x")' "$row_width")
+    text="$row a carefully worded answer for the fixture."
+    for pacing in single paced; do
+      chunk=800
+      if [[ $pacing == paced ]]; then
+        # Cover a prefix ending inside a word and one ending exactly at the row width.
+        chunk=$((row_width + (extra == 1 ? 7 : 0)))
+      fi
+      fixture="layout-$width-$extra-$pacing-wrap"
+      pane=$(new_width_pane "$width" "$fixture")
+      wait_for_prompt "$pane" 'fixture footer'
+      SUPERVISOR_RELAY_CHUNK_CHARS=$chunk expect_delivery \
+        "relay verifies a $pacing $width-column wrap when the next word needs $extra more" \
+        local "$pane" "$fixture" "$text" "$(((${#text} + chunk - 1) / chunk + 1))"
+    done
+  done
+  fixture="layout-$width-long-wrap"
+  pane=$(new_width_pane "$width" "$fixture")
+  wait_for_prompt "$pane" 'fixture footer'
+  expect_delivery "relay delivers 1500 characters in a $width-column pane" \
+    local "$pane" "$fixture" "$(burst_text 1500)"
+done
+
+printf -v row '%073d' 0
+fixture=layout-80-wide-wrap
+pane=$(new_width_pane 80 "$fixture")
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'relay verifies a wide-character wrap at the 80-column boundary' \
+  local "$pane" "$fixture" "$row 雪." 2
+capture=$(tmux capture-pane -p -t "$pane")
+if [[ $capture != *"$marker$row"$'\n雪.'* ]]; then
+  fail 'wide-character fixture wraps by display columns' 'the wide word did not appear on the next row'
+fi
+
+text=$(burst_text 201)
+pane=$(new_pane burst-delayed burst-delayed-wrap)
+wait_for_prompt "$pane" 'fixture footer'
+printf '%s %s\n' "$pane" "$(wc -l < "$WORK/sends")" > "$WORK/delayed-pane"
+expect_delivery 'relay waits for the first staged piece to redraw' \
+  local "$pane" burst-delayed-wrap "$text" 3
+rm "$WORK/delayed-pane"
+
+text=$(burst_text 900)
+pane=$(new_pane burst-wrap burst-semicolon-wrap)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'relay preserves a semicolon at a piece boundary' local "$pane" burst-semicolon-wrap \
+  "${text:0:199};${text:200}"
+
+for fixture in burst-placeholder burst-dialog burst-border burst-copy-mode; do
+  pane=$(new_pane "$fixture" "$fixture" "$text")
+  wait_for_prompt "$pane" 'fixture footer'
+  want=3
+  typed=$text
+  if [[ $fixture != burst-placeholder ]]; then
+    typed=${text:0:200}
+  fi
+  if [[ $fixture == burst-dialog ]]; then
+    want=1
+  fi
+  sends=$(wc -l < "$WORK/sends")
+  relay_rc=0
+  out=$("$HERE/relay.sh" local "$pane" "$text") || relay_rc=$?
+  capture=$(tmux capture-pane -p -t "$pane")
+  if [[ $relay_rc -ne $want || $out != *'left in the composer'* ]]; then
+    fail "$fixture refuses and reports remaining text" "exit $relay_rc: $out"
+  elif ! cmp -s "$WORK/$fixture.input" <(printf '%s' "$typed"); then
+    fail "$fixture stops typing without Enter" 'the fixture received different keys than expected'
+  elif [[ $fixture == burst-placeholder && $capture != *'[Pasted text #1]'* ]]; then
+    fail "$fixture rejects a paste placeholder" 'the fixture did not show the paste placeholder'
+  elif [[ $fixture == burst-copy-mode && $(tmux display-message -p -t "$pane" '#{pane_in_mode}') != 1 ]]; then
+    fail "$fixture stops when tmux enters copy mode" 'the pane did not stay in copy mode'
+  elif [[ $fixture == burst-copy-mode && $(wc -l < "$WORK/sends") != "$((sends + 1))" ]]; then
+    fail "$fixture stops when tmux enters copy mode" 'the relay attempted to send keys into copy mode'
+  else
+    pass "$fixture refuses without Enter and reports remaining text"
+  fi
+done
+
+pane=$(new_pane burst-wrap burst-over-limit)
+wait_for_prompt "$pane" 'fixture footer'
+expect_refusal 'an over-limit relay refuses before typing' "$pane" 2 burst-over-limit \
+  'relay text exceeds the 3000-character limit' "$(burst_text 3001)"
 
 expect_delivery 'local relay preserves quoting and joins the newline with a space' local "$empty" empty
 expect_delivery 'relay delivers leading hyphens literally' local "$dash" dash "- $payload"
@@ -406,7 +581,7 @@ else
 fi
 
 # The whole message fits exactly in the composer, despite the label's shorter string length.
-printf -v width_edge '%036d B' 0
+printf -v width_edge '%034d B' 0
 relay_rc=0
 out=$("$HERE/relay.sh" local "$labelled_break" "$width_edge") || relay_rc=$?
 if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/labelled-manual-break.input" <(printf '%s' "$width_edge"); then

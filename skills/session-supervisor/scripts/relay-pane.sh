@@ -6,6 +6,7 @@ exec python3 -I - "$@" <<'PY'
 import base64
 import binascii
 import hashlib
+import math
 import os
 import re
 import subprocess
@@ -56,18 +57,19 @@ def tmux(*args):
 
 def capture():
     result = tmux("display-message", "-p", "-t", pane,
-                  "#{pane_current_command}:#{pane_height}:#{pid}:#{pane_pid}",
+                  "#{pane_current_command}:#{pane_height}:#{pid}:#{pane_pid}:#{pane_in_mode}",
                   ";", "capture-pane", "-p", "-e", "-t", pane, "-S", "-80")
     if result.returncode:
         return None
     metadata, _, screen = result.stdout.partition("\n")
     fields = metadata.split(":")
-    if len(fields) != 4 or not all(field.isdecimal() for field in fields[1:]):
+    if len(fields) != 5 or not all(field.isdecimal() for field in fields[1:]):
         return None
-    command, height, server_pid, pane_pid = fields
+    command, height, server_pid, pane_pid, mode = fields
     styled = screen.splitlines()
     plain = [sgr.sub("", line).rstrip() for line in styled]
-    return command, styled, plain, max(0, len(plain) - int(height)), (server_pid, pane_pid)
+    viewport = max(0, len(plain) - int(height))
+    return command, styled, plain, viewport, (server_pid, pane_pid), int(mode)
 
 
 def composer_box(lines, viewport):
@@ -101,8 +103,10 @@ def composer_box(lines, viewport):
 def inspect():
     screen = capture()
     if screen is None:
-        return "gone", "", None, None, None
-    command, styled, plain, viewport, identity = screen
+        return "gone", "", None, None, None, None
+    command, styled, plain, viewport, identity, mode = screen
+    if mode:
+        return "unknown", "", None, None, None, identity
     box, ambiguous = composer_box(plain, viewport)
     context = plain[viewport:box[0]] + plain[box[1] + 1:] if box else plain[viewport:]
     # A prior user message can quote the dialog labels verbatim.
@@ -129,18 +133,22 @@ def inspect():
         state = "idle-empty"
     else:
         state = "idle-draft"
-    return state, question_id, styled, plain, box
+    return state, question_id, styled, plain, box, identity
 
 
-def relay_composer():
-    state, _, styled, plain, box = inspect()
+def relay_composer(typed=False):
+    state, _, styled, plain, box, identity = inspect()
+    remainder = "; relay text may be left in the composer" if typed else ""
     if state == "gone":
-        finish(2, "cannot read target pane")
+        finish(2, "cannot read target pane" + remainder)
     if state in {"question", "permission", "dialog"}:
-        finish(1, "dialog open, not submitting")
+        finish(1, "dialog open, not submitting" + remainder)
     if state == "unknown" or box is None or (action == "--nudge" and state == "busy"):
-        finish(3, "cannot identify an available Claude Code composer")
-    return styled, plain, box
+        finish(3, "cannot identify an available Claude Code composer" + remainder)
+    top, bottom = box
+    indent = plain[top + 1].partition("❯")[0]
+    signature = (identity, state == "busy", plain[top], plain[bottom], indent)
+    return styled, plain, box, signature
 
 
 def input_rows(lines, box):
@@ -188,11 +196,11 @@ def columns(text):
                for char in text if not unicodedata.combining(char) and unicodedata.category(char) != "Cf")
 
 
-def authorized_rows(lines, box, text):
+def authorized_rows(lines, box, text, reserve_cols):
     top, bottom = box
     rows = input_rows(lines, box)
     prompt_width = columns(prompt.match(lines[top + 1])[0])
-    width = columns(lines[bottom]) - prompt_width
+    width = columns(lines[bottom]) - prompt_width - reserve_cols
     continuation = rows[1:]
     padding = " " * prompt_width
     # Some composers align every continuation with the text after the prompt.
@@ -200,7 +208,7 @@ def authorized_rows(lines, box, text):
         rows[1:] = [row[prompt_width:] for row in continuation]
     remaining = text.rstrip()
     for index, row in enumerate(rows):
-        if not row or not remaining.startswith(row):
+        if not row or columns(row) > width or not remaining.startswith(row):
             return False
         remaining = remaining[len(row):]
         if not remaining:
@@ -241,18 +249,51 @@ except (binascii.Error, UnicodeDecodeError):
     finish(2, "invalid relay text")
 if not text.strip() or re.search(r"[\x00-\x1f\x7f]", text):
     finish(2, "relay text is empty or contains control characters")
+if re.search(r"\[Pasted text #[0-9]+\]", text):
+    finish(2, "relay text contains a paste placeholder that cannot be verified")
 
-styled, plain, box = relay_composer()
+try:
+    chunk_chars = int(os.environ.get("SUPERVISOR_RELAY_CHUNK_CHARS", "200"))
+    pause = float(os.environ.get("SUPERVISOR_RELAY_PAUSE_SEC", "1"))
+    max_chars = int(os.environ.get("SUPERVISOR_RELAY_MAX_CHARS", "3000"))
+    reserve_cols = int(os.environ.get("SUPERVISOR_RELAY_WRAP_RESERVE_COLS", "2"))
+    if chunk_chars <= 0 or not math.isfinite(pause) or pause <= 0 or max_chars <= 0 or reserve_cols < 0:
+        raise ValueError
+except ValueError:
+    finish(2, "invalid relay chunk size, pause, message limit or wrap reserve")
+if len(text) > max_chars:
+    finish(2, f"relay text exceeds the {max_chars}-character limit")
+
+styled, plain, box, signature = relay_composer()
 if not empty_box(styled, plain, box):
     finish(3, "real draft in the box, not typing")
 before = [line for line in plain[:box[0]] if line]
+previous_rows = styled[box[0] + 1:box[1]]
 
-if tmux("send-keys", "-t", pane, "-l", "--", text).returncode:
-    finish(4, "could not type relay text")
-time.sleep(0.5)
-_, staged, box = relay_composer()
-if not authorized_rows(staged, box, text):
-    finish(3, "composer does not match the authorized text, not submitting")
+for start in range(0, len(text), chunk_chars):
+    end = min(start + chunk_chars, len(text))
+    piece = text[start:end]
+    # tmux parses an argument's trailing semicolon before send-keys sees it.
+    if piece.endswith(";"):
+        piece = piece[:-1] + r"\;"
+    if tmux("send-keys", "-t", pane, "-l", "--", piece).returncode:
+        finish(4, "could not type relay text; relay text may be left in the composer")
+    settle = pause if end < len(text) else 0.5
+    for attempt, delay in enumerate((settle, pause)):
+        time.sleep(delay)
+        styled, staged, box, current_signature = relay_composer(typed=True)
+        if current_signature != signature:
+            finish(3, "composer changed, not submitting; relay text may be left in the composer")
+        current_rows = styled[box[0] + 1:box[1]]
+        empty = empty_box(styled, staged, box)
+        if not empty and authorized_rows(staged, box, text[:end], reserve_cols):
+            break
+        # An unchanged composer can still be waiting to redraw this piece.
+        if attempt or current_rows != previous_rows:
+            remainder = "" if empty else "; text left in the composer"
+            finish(3, "composer does not match the authorized text, not submitting" + remainder)
+    previous_rows = current_rows
+
 if tmux("send-keys", "-t", pane, "Enter").returncode:
     finish(4, "could not submit relay text")
 
@@ -260,7 +301,7 @@ time.sleep(4)
 screen = capture()
 if screen is None:
     finish(4, "submission not confirmed")
-command, _, after, viewport, _ = screen
+command, _, after, viewport, _, _ = screen
 box, _ = composer_box(after, viewport)
 if command != "claude" or box is None:
     finish(4, "submission not confirmed")

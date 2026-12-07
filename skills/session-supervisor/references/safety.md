@@ -21,8 +21,15 @@ an accident. The owner's own CLAUDE.md and memory win where they say more.
 ## Typing into panes
 
 - Type only the owner's answer, or a proceed-nudge inside an approved lane, attributed as relayed.
-- Never type into a pane with an open dialog. Never type over the owner's draft. `relay.sh` checks both. If it
-  refuses, wait and try again next round.
+- Never type into a pane with an open dialog. Never type over the owner's draft. `relay.sh` checks both.
+  Inspect the pane before retrying a refusal, since a relay can leave text in the composer.
+- In a throwaway Claude Code pane, tested bursts up to 800 characters displayed as text and bursts of 900 to
+  3,000 characters displayed as a paste placeholder. The relay defaults to 200 characters per piece and a
+  one-second pause between pieces, set by `SUPERVISOR_RELAY_CHUNK_CHARS` and `SUPERVISOR_RELAY_PAUSE_SEC`
+  in the environment on the pane's host. The default `SUPERVISOR_RELAY_MAX_CHARS` is 3,000, and the whole
+  composer must fit on screen for the relay to verify each piece.
+- The composer measured 76, 116 and 196 text columns in 80-, 120- and 200-column panes. The relay
+  subtracts the prompt width and `SUPERVISOR_RELAY_WRAP_RESERVE_COLS` (default 2) from the composer border's width.
 - The watchdog captures the pane again immediately before pressing Escape on its supervisor's expired question
   dialog and logs each Escape it sends. A prompt can change in the short gap between the capture and the key.
   A permission prompt that appears in that gap handles Escape only as cancel.
