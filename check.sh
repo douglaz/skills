@@ -16,3 +16,4 @@ set -euo pipefail
 ./skills/fastlane/scripts/file-followups.test
 ./skills/fastlane/scripts/decision-panel.test
 ./skills/cfastlane/scripts/cfastlane.test
+./skills/cfastlane/scripts/closeout.test

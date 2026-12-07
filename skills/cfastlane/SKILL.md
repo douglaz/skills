@@ -232,8 +232,17 @@ live-run output directories each round; keep earlier findings and judgments for 
    For the reviewed tests-back changes, run `scripts/close.py PKT check` and
    `scripts/close.py PKT commit` again before filing follow-ups. Both check the SHA against the
    recorded tests-back review. Any resulting product fix goes through
-   review, script commit and live test again. Push, PR and merge only as the project's rule
-   allows. The merge lane uses [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
+   review, script commit and live test again. Push, open a PR and merge only as the project's
+   rules allow. When using GitHub, the assistant can run `scripts/closeout.py PKT open`,
+   wait on the printed directories with `F/wait.sh`, and run `scripts/closeout.py PKT land`
+   once the configured gate and the bot watch pass. Read the gate exit and output first.
+   Where the project has no standing merge approval, get the merge decision before calling `land`.
+   It calls [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
+   Quote the saved gate verdict and observation window in the merge report. After the
+   post-merge gate, check which follow-ups still hold and run `scripts/closeout.py PKT file`
+   for a tracker PR backed by a tracked Beads export. Follow the project procedure for other
+   trackers. See [closing commands and configuration](references/closeout.md).
+   Packets already following the project's manual close-out can continue that procedure.
    Run `scripts/meter.py PKT --cost-line --assistant-transcript FILE` with the assistant's Claude
    transcript and put the line in `brief-log.md`. Report the result, findings and missing seats.
    Give the owner the cost only when asked (owner,

@@ -183,75 +183,57 @@ gh pr merge <N> -R "$R" --squash --delete-branch --match-head-commit "$REVIEWED_
 
 ## Confirm landing and reset
 
-Use the PR number from the merge command and the captured `R`, `REVIEWED_TIP` and `GATE_JSON`.
+From the clean checkout to reset, use the same repository, PR number and full reviewed tip
+as the merge request. Keep the saved gate JSON for the [merge report](../pr-with-codex-bot-review/SKILL.md#8a-the-merge-report-must-quote-the-gate).
+For the degraded procedure, keep its original exit-4 evidence and save the gate result held
+in `GATE_JSON` before leaving that shell. Use the saved observation in the report, since a new
+gate run would observe the PR after landing.
 
 ```bash
-# `gh pr merge` returning 0 means the PR was accepted for merging — which, in a repo with a
-# required merge queue, means ENQUEUED, not landed. Fetching now would read the still-old
-# base and any caller that closes a tracker item here would close it for a merge that has
-# not happened. Wait for the state to actually reach MERGED.
-_n=0
-while [ "$_n" -lt 60 ]; do
-  _n=$((_n+1))
-  _ST=$(gh pr view <N> -R "$R" --json state -q .state 2>/dev/null || echo "")
-  [ "$_ST" = "MERGED" ] && break
-  [ "$_ST" = "CLOSED" ] && { echo "PR was closed without merging"; exit 1; }
-  sleep 10
-done
-[ "$_ST" = "MERGED" ] || { echo "PR still not merged (state=$_ST) — do NOT proceed"; exit 1; }
-
-# Keep $GATE_JSON: the merge report has to QUOTE it (see
-# the already-loaded owning skill's § 8a; see
-# ../pr-with-codex-bot-review/SKILL.md#8a-the-merge-report-must-quote-the-gate). Do not re-run the gate to
-# produce the quote — the PR is merged by now, so a fresh run describes a different world.
 printf '%s\n' "$GATE_JSON" > "${TMPDIR:-/tmp}/merge-evidence-<N>.json"
-
-PR_REFS=$(gh pr view <N> -R "$R" --json baseRefName,headRefName) \
-  || { echo "cannot read the merged PR branches"; exit 1; }
-BASE=$(printf %s "$PR_REFS" | jq -r '.baseRefName // ""')
-HEAD_BRANCH=$(printf %s "$PR_REFS" | jq -r '.headRefName // ""')
-[ -n "$BASE" ] && [ -n "$HEAD_BRANCH" ] \
-  || { echo "cannot resolve the merged PR branches"; exit 1; }
-R_URL=$(gh repo view "$R" --json url -q .url 2>/dev/null) \
-  || { echo "cannot resolve the clone URL for $R"; exit 1; }
-R_URL="$R_URL.git"
-
-# Re-fetch after the merge: the ref above predates the squash commit. Reset from where the
-# merge actually landed — `origin` is your fork and may not contain it at all. Fetch before
-# checkout, because in a single-branch fork clone neither a local `$BASE` nor `origin/$BASE`
-# exists, so `git checkout "$BASE"` fails and an unguarded reset then runs against whatever
-# branch is still checked out.
-git fetch "$R_URL" "+refs/heads/$BASE:refs/remotes/upstream/$BASE" \
-  || { echo "cannot fetch the merge target"; exit 1; }
-# `checkout -B` repoints the branch ref unconditionally, and a clean worktree does not
-# protect COMMITTED work. A local-only commit on $BASE, such as a bead closure awaiting
-# a metadata PR, becomes unreachable except via reflog.
-# The exception is a same-name fork PR: local $BASE is the verified feature
-# head, and a squash commit does not descend from it. Matching the reviewed OID distinguishes
-# that head from later local-only commits, which must still stop the reset.
-if git show-ref --verify --quiet "refs/heads/$BASE" \
-   && ! git merge-base --is-ancestor "$BASE" "refs/remotes/upstream/$BASE"; then
-  if [ "$HEAD_BRANCH" != "$BASE" ] \
-     || [ "$(git rev-parse "refs/heads/$BASE")" != "$REVIEWED_TIP" ]; then
-    echo "local $BASE has commits upstream does not — refusing to reset; push or rebase them first"
-    exit 1
-  fi
-fi
-# Re-check the worktree HERE, not only at the top of this block: the merge-queue wait
-# above can run ten minutes, and `checkout -B` silently CARRIES any nonconflicting tracked
-# modification made meanwhile onto the fresh base — the build below then "confirms" a tree
-# that is not the branch tip. FULL status, untracked included: the top-of-block check ran
-# BEFORE the wait, so it cannot vouch for a file created during it — and checkout does not
-# remove an untracked file, so it sits in the "fresh" base worktree where the build and
-# whatever branches from here inherit it, unreviewed and invisible to `-uno`.
-_ST=$(git status --porcelain) || { echo "cannot re-read the worktree — not resetting"; exit 1; }
-[ -z "$_ST" ] || { echo "worktree changed while waiting for the merge — resolve that, then reset to $BASE by hand"; exit 1; }
-git checkout -B "$BASE" "refs/remotes/upstream/$BASE" \
-  || { echo "cannot reset to the merge target — do NOT treat what follows as a check of it"; exit 1; }
 ```
 
-On the freshly checked-out base, run the repository's own gate named in its
-`AGENTS.md`. Record the command and observed exit status. Continue after exit 0.
+```bash
+/path/to/pr-with-codex-bot-review/scripts/confirm-landing OWNER/REPO PR FULL_TIP
+/path/to/pr-with-codex-bot-review/scripts/confirm-landing OWNER/REPO PR FULL_TIP --health ./check.sh
+```
+
+Run one form. The script waits up to 600 seconds for the PR to reach `MERGED` because an accepted
+merge request may only have entered the queue. `--wait SECONDS` and `--interval SECONDS` set the
+deadline and poll interval. `--expected-base BRANCH` pins the target when the caller recorded it.
+A closed or still-open PR stops the sequence before checkout.
+
+The script fetches the base from the repository where the PR landed, which may differ from
+`origin` in a fork. It verifies that the reported squash commit is on that base and that its
+tree equals the reviewed tip. The fetched base can include later commits. The script checks the
+worktree again after waiting, including untracked files and submodules. It creates a missing local
+base at the fetched commit or checks out the existing base and fast-forwards it. Git refuses a
+divergent fast-forward, an occupied branch on checkout or an overwrite of an ignored file.
+The script refreshes initialized submodules individually with Git's ignored-file protection. If
+Git refuses a submodule checkout, the base may already have advanced. Preserve the files Git names
+and complete the guarded submodule refresh shown below before retrying. Only a clean checkout at
+the fetched commit proceeds to the health command.
+
+For a same-name fork PR, the local base may be the feature branch itself. The script lists the
+local-only commits and prints a manual reset command if the local branch is still exactly the
+reviewed tip. Use that command only after confirming all of the following in the checkout to reset.
+
+- `$BASE` is the PR's target branch and `$TARGET` is the freshly fetched target from the receiving
+  repository. The squash commit is on `$TARGET` and its tree matches `$TIP`, the full reviewed tip.
+- `git rev-parse --verify "refs/heads/$BASE"` still returns `$TIP`. Inspect any local commits that
+  appeared since the script ran and stop if the tip changed.
+- `git status --porcelain --untracked-files=all --ignore-submodules=none` prints nothing.
+
+```bash
+git checkout --no-overwrite-ignore --no-recurse-submodules -B "$BASE" "$TARGET" &&
+  git submodule foreach --recursive 'test "$(git rev-parse HEAD)" = "$sha1" ||
+    git checkout --no-overwrite-ignore --no-recurse-submodules --detach "$sha1"'
+```
+
+Pass the repository's gate from its `AGENTS.md` as `--health COMMAND [ARGS...]`, or run it on
+the refreshed base separately. Record the command and exit. Continue after exit 0. If the
+health command fails, the checkout is already on the fetched base and the script returns the
+command's exit status.
 
 ## File Follow-ups after the post-merge gate
 

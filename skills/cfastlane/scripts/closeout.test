@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+"""Offline close-out tests with local Git remotes and stub forge, tracker and units."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SKILLS = Path(__file__).resolve().parents[2]
+GH = r'''
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(os.environ["CLOSEOUT_FIXTURE"])
+args = sys.argv[1:]
+mode = (root / "mode").read_text()
+pr = root / "forge-pr"
+tracker = root / "tracker-pr"
+with (root / "gh-calls").open("a") as calls:
+    print(*args, file=calls)
+
+
+def git(cwd, *args):
+    return subprocess.check_output(["git", "-C", cwd, *args], text=True).strip()
+
+
+def emit(record, fields):
+    if "-q" in args:
+        print(record[args[args.index("-q") + 1].removeprefix(".")])
+    else:
+        print(json.dumps({field: record[field] for field in fields.split(",")}))
+
+
+if args[:2] == ["repo", "view"]:
+    remote = args[2]
+    assert remote in {"example/project", str(root / "upstream.git"), "--json"}
+    emit(dict(nameWithOwner="example/project", url=str(root / "upstream"),
+              isFork=mode == "fork",
+              defaultBranchRef={"name": "main"}), args[args.index("--json") + 1])
+elif args[:2] == ["pr", "list"]:
+    branch = args[args.index("--head") + 1]
+    pulls = [json.loads(p.read_text()) for p in (pr, tracker) if p.exists()]
+    print(json.dumps([p for p in pulls if p["headRefName"] == branch and p["state"] == "OPEN"]))
+elif args[:2] == ["pr", "create"]:
+    branch = args[args.index("--head") + 1]
+    target = args[args.index("--base") + 1]
+    path, number = (tracker, 43) if branch.startswith("chore/") else (pr, 42)
+    assert not path.exists(), "duplicate PR"
+    assert Path(args[args.index("--body-file") + 1]).read_text().strip()
+    assert args[args.index("--title") + 1]
+    url = f"https://fixture.invalid/example/project/pull/{number}"
+    path.write_text(json.dumps(dict(number=number, url=url, state="OPEN", baseRefName=target,
+                                    headRefName=branch, headRefOid=git(root / "upstream.git", "rev-parse", branch),
+                                    headRepository={"name": "project"}, headRepositoryOwner={"login": "example"},
+                                    statusCheckRollup=[], mergeCommit=None)))
+    print(url)
+elif args[:2] == ["pr", "view"]:
+    path = tracker if args[2].endswith("43") else pr
+    record = json.loads(path.read_text())
+    fields = args[args.index("--json") + 1]
+    if fields == "state" and mode.startswith("queued"):
+        marker = root / "polled"
+        if not marker.exists():
+            marker.touch()
+            if mode == "queued-untracked":
+                (Path.cwd() / "during-wait").touch()
+            if mode == "queued-tracked":
+                (Path.cwd() / "shared").write_text("changed during wait\n")
+            print("OPEN")
+            sys.exit(0)
+    emit(record, fields)
+elif args[:2] == ["pr", "merge"]:
+    assert args[2:7] == ["42", "-R", "example/project", "--squash", "--delete-branch"]
+    assert args[7] == "--match-head-commit"
+    assert git(Path.cwd(), "rev-parse", "--show-toplevel") == str(Path.cwd())
+    assert Path(".git").is_dir(), "merge must run in an ordinary checkout"
+    record = json.loads(pr.read_text())
+    assert args[8] == record["headRefOid"] == git(".", "rev-parse", "HEAD")
+    upstream = root / "upstream.git"
+    tree = git(upstream, "rev-parse", args[8] + "^{tree}")
+    commit = git(upstream, "commit-tree", tree, "-p", git(upstream, "rev-parse", "main"), "-m", "squash")
+    git(upstream, "update-ref", "refs/heads/main", commit)
+    record.update(state="MERGED", mergeCommit={"oid": commit})
+    pr.write_text(json.dumps(record))
+    if mode == "remote-cleanup-failed":
+        sys.exit("merge succeeded but remote branch deletion failed")
+else:
+    sys.exit(f"unexpected gh command {args!r}")
+'''
+
+BOT_GATE = r'''#!/usr/bin/env bash
+set -eu
+[[ "$GH_REPO" == example/project ]]
+tip=$(git rev-parse HEAD)
+if [[ "${2:-}" == --json ]]; then
+  printf '{"tip":"%s","repo":"example/project","verdict":"NO_PENDING_EVIDENCE","observed_from":"now","observed_to":"now"}\n' "$tip"
+else
+  printf 'tip              %s\n\nverdict: NO_PENDING_EVIDENCE\n' "${tip:0:10}"
+fi
+'''
+
+LAUNCH = r'''#!/usr/bin/env bash
+set -eu
+[[ "$1 $2" == '--kind other' && "$5" == '--' ]]
+unit=$3 dir=$4
+shift 5
+printf '%s\n' "$unit" > "$dir/unit"
+cd "$FASTLANE_CWD"
+git rev-parse HEAD > "$dir/start-tip"
+rc=0
+"$@" > "$dir/out" 2> "$dir/err" || rc=$?
+if [[ $rc == 0 ]]; then
+  echo 'success exited 0' > "$dir/exit"
+else
+  echo "exit-code exited $rc" > "$dir/exit"
+fi
+'''
+
+BR = r'''
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+args = sys.argv[1:]
+command = next(name for name in ("where", "vcs-status", "sync", "create") if name in args)
+relative = ".beads/issues.jsonl"
+path = Path(relative).absolute()
+data = path.read_bytes()
+sha = hashlib.sha256(data).hexdigest()
+object_id = subprocess.check_output(["git", "rev-parse", "HEAD:" + relative], text=True).strip()
+if command == "where":
+    print(json.dumps({"jsonl_path": str(path)}))
+elif command == "vcs-status":
+    print(json.dumps(dict(schema="br.vcs-export-status.v2", available=True, vcs="git", tracked=True,
+                          path_scope="workspace", path=relative, head={"object_id": object_id},
+                          index={"object_id": object_id}, worktree_raw_git_blob_hash=sha,
+                          worktree_raw_sha256=sha, index_clean=True, worktree_clean=not data)))
+elif command == "sync":
+    print(json.dumps(dict(jsonl_content_hash=sha, dirty_count=0, db_newer=False,
+                          jsonl_newer=False, coverage_drift=False)))
+else:
+    assert args[args.index("create") + 1].startswith("--title=")
+    title = args[args.index("create") + 1].split("=", 1)[1]
+    issue = dict(id="fx-new", title=title, description=sys.stdin.read(), status="open",
+                 priority=int(args[args.index("--priority") + 1]), issue_type="task",
+                 labels=[args[args.index("--labels") + 1]])
+    with path.open("a") as out:
+        print(json.dumps(issue), file=out)
+    print(json.dumps(issue))
+'''
+
+
+class CloseoutTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = root = Path(tmp.name)
+        self.up = root / "upstream.git"
+        self.main = root / "main"
+        self.w = root / "topic"
+        self.packet = root / "packet"
+        self.packet.mkdir()
+        self.mode = root / "mode"
+        self.mode.write_text("")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        self.env = dict(os.environ, CLOSEOUT_FIXTURE=str(root), PATH=f"{bin_dir}:{root}/drop-me:{os.environ['PATH']}",
+                        FIXTURE_GIT=shutil.which("git"),
+                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
+                        GIT_ALLOW_PROTOCOL="file", GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.org",
+                        GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.org")
+        self.executable(bin_dir / "gh", "#!/usr/bin/env python3\n" + GH)
+        self.executable(bin_dir / "br", "#!/usr/bin/env python3\n" + BR)
+        fake_skills = root / "skills"
+        for skill, names in [
+            ("cfastlane", ["closeout.py", "close.py"]),
+            ("fastlane", ["file-followups.py"]),
+            ("pr-with-codex-bot-review", ["confirm-landing", "gate-and-merge", "pr-watch"]),
+        ]:
+            scripts = fake_skills / skill / "scripts"
+            scripts.mkdir(parents=True)
+            for name in names:
+                shutil.copy2(SKILLS / skill / "scripts" / name, scripts)
+        self.closeout = fake_skills / "cfastlane/scripts/closeout.py"
+        pr_scripts = fake_skills / "pr-with-codex-bot-review/scripts"
+        self.confirm = pr_scripts / "confirm-landing"
+        self.executable(pr_scripts / "bot-gate", BOT_GATE)
+        self.executable(fake_skills / "fastlane/scripts/launch-unit.sh", LAUNCH)
+        self.git(root, "init", "--bare", "-q", "-b", "main", self.up)
+        self.git(root, "clone", "-q", self.up, self.main)
+        (self.main / "shared").write_text("base\n")
+        (self.main / ".beads").mkdir()
+        (self.main / ".beads/issues.jsonl").touch()
+        self.git(self.main, "add", ".")
+        self.git(self.main, "commit", "-qm", "base")
+        self.git(self.main, "push", "-q", "origin", "main")
+        self.base = self.git(self.main, "rev-parse", "HEAD")
+        self.git(self.main, "worktree", "add", "-qb", "topic", self.w)
+        (self.w / "shared").write_text("candidate\n")
+        self.git(self.w, "commit", "-qam", "candidate")
+        self.tip = self.git(self.w, "rev-parse", "HEAD")
+        self.config = dict(name="fixture", worktree=str(self.w), forge_repo="example/project",
+                           gate_command=["sh", "-c", 'case "$PATH" in *drop-me*) exit 8;; esac'],
+                           gate_path_drop="drop-me",
+                           after_merge_command=["sh", "-c", 'git rev-parse HEAD > "$CLOSEOUT_FIXTURE/healthy"'])
+        self.write_config()
+        for name, content in {"base": self.base, "candidate": self.tip,
+                              "commit-subject.txt": "feat: fixture", "pr-body.md": "This is a fixture."}.items():
+            (self.packet / name).write_text(content + "\n")
+
+    def executable(self, path, code):
+        path.write_text(code)
+        path.chmod(0o755)
+
+    def write_config(self):
+        (self.packet / "config.json").write_text(json.dumps(self.config))
+
+    def git(self, cwd, *args):
+        return self.run_cmd("git", *args, cwd=cwd).stdout.strip()
+
+    def run_cmd(self, *args, cwd=None, rc=0):
+        p = subprocess.run(args, cwd=cwd or self.root, env=self.env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True)
+        self.assertEqual(rc, p.returncode, p.stdout + p.stderr)
+        return p
+
+    def close(self, *args, rc=0, cwd=None):
+        return self.run_cmd(self.closeout, self.packet, *args, rc=rc, cwd=cwd)
+
+    def confirmation(self, rc=0, *args):
+        return self.run_cmd(self.confirm, "example/project", "42", self.tip, "--wait", "1",
+                            "--interval", "0", *args, cwd=self.main, rc=rc)
+
+    def advance_base(self, conflicting=False):
+        other = self.root / "other"
+        self.git(self.root, "clone", "-q", self.up, other)
+        name = "shared" if conflicting else "unrelated"
+        (other / name).write_text("upstream\n")
+        self.git(other, "add", name)
+        self.git(other, "commit", "-qm", "advance")
+        self.git(other, "push", "-q", "origin", "main")
+        return self.git(other, "rev-parse", "HEAD")
+
+    def state(self):
+        return json.loads((self.packet / "closeout.json").read_text())
+
+    def assert_not_pushed(self):
+        self.assertEqual("", self.git(self.up, "branch", "--list", "topic"))
+        self.assertFalse((self.root / "forge-pr").exists())
+
+    def settled_pr(self, state="MERGED", branch="topic", wrong_tree=False):
+        tree = self.git(self.main, "rev-parse", (self.base if wrong_tree else self.tip) + "^{tree}")
+        landed = self.git(self.main, "commit-tree", tree, "-p", self.base, "-m", "squash")
+        self.git(self.main, "push", "-q", "origin", f"{landed}:refs/heads/main")
+        self.write_pr(state, branch, landed)
+        return landed
+
+    def write_pr(self, state, branch, landed=None):
+        (self.root / "forge-pr").write_text(json.dumps(dict(
+            number=42, url="https://fixture.invalid/example/project/pull/42", state=state,
+            baseRefName="main", headRefName=branch, headRefOid=self.tip,
+            mergeCommit={"oid": landed} if landed else None)))
+
+    def test_confirm_merged_and_queued(self):
+        landed = self.settled_pr()
+        self.confirmation()
+        self.assertEqual(landed, self.git(self.main, "rev-parse", "HEAD"))
+        self.mode.write_text("queued")
+        self.confirmation()
+        self.assertTrue((self.root / "polled").exists())
+
+    def test_confirm_creates_missing_base(self):
+        landed = self.settled_pr()
+        self.git(self.main, "branch", "-m", "local")
+        self.confirmation()
+        self.assertEqual("main", self.git(self.main, "symbolic-ref", "--short", "HEAD"))
+        self.assertEqual(landed, self.git(self.main, "rev-parse", "HEAD"))
+        self.assertEqual(self.base, self.git(self.main, "rev-parse", "local"))
+
+    def test_confirm_closed_or_past_deadline(self):
+        for state, diagnostic in [("CLOSED", "closed without merging"), ("OPEN", "deadline")]:
+            with self.subTest(state=state):
+                self.write_pr(state, "topic")
+                self.assertIn(diagnostic, self.confirmation(1).stderr)
+                self.assertEqual(self.base, self.git(self.main, "rev-parse", "HEAD"))
+
+    def test_confirm_local_base_has_commits(self):
+        self.settled_pr()
+        self.git(self.main, "commit", "--allow-empty", "-qm", "local only")
+        local = self.git(self.main, "rev-parse", "HEAD")
+        self.assertIn("local main has commits", self.confirmation(1).stderr)
+        self.assertEqual(local, self.git(self.main, "rev-parse", "HEAD"))
+
+    def test_confirm_preserves_concurrent_commit(self):
+        self.settled_pr()
+        self.executable(self.root / "bin/git", r'''#!/usr/bin/env bash
+set -eu
+if [[ "$PWD" == "$CLOSEOUT_FIXTURE/main" ]] &&
+   { [[ "$1" == merge ]] || [[ "$1" == -c && "${3-}" == merge ]]; }; then
+  "$FIXTURE_GIT" commit --allow-empty -qm concurrent
+  "$FIXTURE_GIT" rev-parse HEAD > "$CLOSEOUT_FIXTURE/concurrent-tip"
+fi
+exec "$FIXTURE_GIT" "$@"
+''')
+        self.assertIn("fast-forward", self.confirmation(1).stderr)
+        concurrent = (self.root / "concurrent-tip").read_text().strip()
+        self.assertEqual(concurrent, self.git(self.main, "rev-parse", "HEAD"))
+        self.assertEqual(concurrent, self.git(self.main, "rev-parse", "refs/heads/main"))
+
+    def test_confirm_preserves_ignored_file(self):
+        path = self.w / "ignored"
+        path.write_text("landed\n")
+        self.git(self.w, "add", "ignored")
+        self.git(self.w, "commit", "-qm", "track ignored path")
+        self.tip = self.git(self.w, "rev-parse", "HEAD")
+        self.settled_pr()
+        (self.main / ".git/info/exclude").write_text("ignored\n")
+        ignored = self.main / "ignored"
+        ignored.write_text("local\n")
+        self.assertIn("overwritten by merge", self.confirmation(1).stderr)
+        self.assertEqual("local\n", ignored.read_text())
+        self.assertEqual(self.base, self.git(self.main, "rev-parse", "refs/heads/main"))
+
+    def test_confirm_refuses_base_held_in_another_worktree(self):
+        self.settled_pr()
+        self.git(self.main, "switch", "-qc", "local")
+        holder = self.root / "holder"
+        self.git(self.main, "worktree", "add", "-q", holder, "main")
+        editor = self.root / "edit-todo"
+        self.executable(editor, '#!/bin/sh\nsed -i "1s/^pick /edit /" "$1"\n')
+        for operation in ("checkout", "bisect", "rebase"):
+            with self.subTest(operation=operation):
+                if operation == "bisect":
+                    self.git(holder, "bisect", "start")
+                    self.git(holder, "checkout", "--detach", self.base)
+                elif operation == "rebase":
+                    self.git(holder, "-c", f"sequence.editor={editor}", "rebase", "-i", "--root")
+                self.assertIn("already used by worktree", self.confirmation(1).stderr)
+                self.assertEqual("local", self.git(self.main, "symbolic-ref", "--short", "HEAD"))
+                self.assertEqual(self.base, self.git(self.main, "rev-parse", "refs/heads/main"))
+                if operation in ("bisect", "rebase"):
+                    command = ("bisect", "reset") if operation == "bisect" else ("rebase", "--abort")
+                    self.git(holder, *command)
+
+    def test_confirm_post_checkout_hook_sees_named_branch(self):
+        landed = self.settled_pr()
+        self.git(self.main, "switch", "-qc", "local")
+        self.executable(self.main / ".git/hooks/post-checkout", r'''#!/usr/bin/env bash
+set -eu
+[[ "$(git symbolic-ref --short HEAD)" == main ]]
+printf '%s\n' "$2" >> "$CLOSEOUT_FIXTURE/hook-tip"
+''')
+        self.confirmation()
+        self.assertEqual([self.base], (self.root / "hook-tip").read_text().splitlines())
+        self.assertEqual(landed, self.git(self.main, "rev-parse", "HEAD"))
+
+    def test_confirm_dirty_during_wait(self):
+        self.settled_pr()
+        for mode, path in [("queued-untracked", "during-wait"), ("queued-tracked", "shared")]:
+            with self.subTest(mode=mode):
+                self.mode.write_text(mode)
+                self.assertIn("dirty after waiting", self.confirmation(1).stderr)
+                self.assertTrue((self.main / path).exists())
+                self.assertEqual(self.base, self.git(self.main, "rev-parse", "HEAD"))
+                self.git(self.main, "restore", "shared")
+                (self.main / "during-wait").unlink(missing_ok=True)
+                (self.root / "polled").unlink()
+
+    def test_confirm_same_name_fork(self):
+        landed = self.settled_pr(branch="main")
+        self.git(self.main, "reset", "--hard", self.tip)
+        result = self.confirmation(1)
+        self.assertIn("candidate", result.stderr)
+        self.assertIn(f"git checkout --no-overwrite-ignore --no-recurse-submodules -B main {landed}", result.stderr)
+        self.assertIn("git submodule foreach --recursive", result.stderr)
+        self.assertEqual(self.tip, self.git(self.main, "rev-parse", "HEAD"))
+
+    def test_confirm_mismatched_tree_does_not_reset(self):
+        self.settled_pr(wrong_tree=True)
+        self.assertIn("differs from reviewed tip", self.confirmation(1).stderr)
+        self.assertEqual(self.base, self.git(self.main, "rev-parse", "HEAD"))
+
+    def test_confirm_health_exit(self):
+        landed = self.settled_pr()
+        self.confirmation(7, "--health", "sh", "-c", "exit 7")
+        self.assertEqual(landed, self.git(self.main, "rev-parse", "HEAD"))
+
+    def landed_submodule_change(self, ignored_path=None):
+        dep = self.root / "dependency"
+        module = self.main / "dependency"
+        self.git(self.root, "init", "-qb", "main", dep)
+        if ignored_path:
+            (dep / ".gitignore").write_text(ignored_path + "\n")
+            self.git(dep, "add", ".gitignore")
+        self.git(dep, "commit", "--allow-empty", "-qm", "old dependency")
+        old = self.git(dep, "rev-parse", "HEAD")
+        self.git(self.main, "submodule", "add", "-q", dep, "dependency")
+        self.git(self.main, "commit", "-qm", "add dependency")
+        self.git(self.main, "push", "-q", "origin", "main")
+        self.base = self.git(self.main, "rev-parse", "HEAD")
+        if ignored_path:
+            (dep / ignored_path).write_text("upstream settings\n")
+            self.git(dep, "add", "--force", ignored_path)
+        self.git(dep, "commit", "--allow-empty", "-qm", "new dependency")
+        new = self.git(dep, "rev-parse", "HEAD")
+        self.git(self.main, "switch", "-qc", "with-submodule")
+        self.git(module, "fetch", "-q")
+        self.git(module, "checkout", "-q", "--detach", new)
+        self.git(self.main, "commit", "-qam", "update dependency")
+        self.tip = self.git(self.main, "rev-parse", "HEAD")
+        self.git(self.main, "switch", "-q", "main")
+        self.git(module, "checkout", "-q", "--detach", old)
+        return self.settled_pr(), old, new
+
+    def test_confirm_health_sees_updated_submodule(self):
+        _, _, new = self.landed_submodule_change()
+        self.confirmation(0, "--health", "sh", "-c",
+                          'test "$(git -C dependency rev-parse HEAD)" = "$1"', "health", new)
+
+    def assert_confirm_preserves_ignored_submodule_file(self, transition):
+        landed, old, _ = self.landed_submodule_change("local.cfg")
+        if transition == "create":
+            self.git(self.main, "branch", "-m", "local")
+        elif transition == "switch":
+            self.git(self.main, "switch", "-qc", "local")
+            self.git(self.main, "branch", "--force", "main", landed)
+        module = self.main / "dependency"
+        self.git(self.main, "config", "submodule.recurse", "true")
+        self.git(module, "config", "submodule.recurse", "true")
+        ignored = module / "local.cfg"
+        ignored.write_text("precious local settings\n")
+        healthy = self.root / "healthy"
+        result = subprocess.run([self.confirm, "example/project", "42", self.tip, "--wait", "1",
+                                 "--interval", "0", "--health", "touch", healthy],
+                                cwd=self.main, env=self.env, capture_output=True, text=True)
+        self.assertEqual("precious local settings\n", ignored.read_text(), result.stdout + result.stderr)
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("dependency", result.stderr)
+        self.assertIn("local.cfg", result.stderr)
+        self.assertEqual(old, self.git(module, "rev-parse", "HEAD"))
+        self.assertFalse(healthy.exists())
+
+    def test_confirm_creating_base_preserves_ignored_submodule_file(self):
+        self.assert_confirm_preserves_ignored_submodule_file("create")
+
+    def test_confirm_switching_base_preserves_ignored_submodule_file(self):
+        self.assert_confirm_preserves_ignored_submodule_file("switch")
+
+    def test_confirm_fast_forward_preserves_ignored_submodule_file(self):
+        self.assert_confirm_preserves_ignored_submodule_file("fast-forward")
+
+    def test_open_unmoved_and_existing_pr(self):
+        self.close("open")
+        state = self.state()
+        self.assertEqual(self.tip, state["tip"])
+        self.assertEqual(["42", self.tip], (self.packet / "pr").read_text().splitlines())
+        for kind in ("gate", "watch"):
+            unit = self.packet / state[kind + "_dir"]
+            self.assertEqual("success exited 0", (unit / "exit").read_text().strip(),
+                             (unit / "err").read_text())
+            self.assertEqual(self.tip, (unit / "start-tip").read_text().strip())
+        out = self.close("open").stdout
+        self.assertIn("Existing PR", out)
+        self.assertEqual(state, self.state())
+        self.assertEqual(1, (self.root / "gh-calls").read_text().count("pr create"))
+
+    def test_open_rebases_unchanged_patch(self):
+        advanced = self.advance_base()
+        self.close("open")
+        tip = self.state()["tip"]
+        self.assertNotEqual(self.tip, tip)
+        self.assertEqual(advanced, self.git(self.w, "rev-parse", "HEAD^"))
+        self.assertEqual("candidate", (self.w / "shared").read_text().strip())
+        self.assertEqual(tip, self.git(self.up, "rev-parse", "topic"))
+        self.assertIn("Existing PR", self.close("open").stdout)
+
+    def test_open_rebase_preserves_ignored_file(self):
+        self.advance_base()
+        (self.main / ".git/info/exclude").write_text("unrelated\n")
+        ignored = self.w / "unrelated"
+        ignored.write_text("local contents\n")
+        self.assertIn("would overwrite ignored worktree path", self.close("open", rc=1).stderr)
+        self.assertEqual("local contents\n", ignored.read_text())
+        self.assertEqual(self.tip, self.git(self.w, "rev-parse", "HEAD"))
+        self.assert_not_pushed()
+
+    def test_open_refuses_unpinnable_fork_receiver(self):
+        self.mode.write_text("fork")
+        self.assertIn("receiving repository is a fork", self.close("open", rc=1).stderr)
+        self.assert_not_pushed()
+
+    def test_open_conflicting_rebase_restores(self):
+        self.advance_base(conflicting=True)
+        self.assertIn("rebase failed", self.close("open", rc=1).stderr)
+        self.assertEqual(self.tip, self.git(self.w, "rev-parse", "HEAD"))
+        self.assertEqual("", self.git(self.w, "status", "--porcelain"))
+        self.assert_not_pushed()
+
+    def test_open_aborts_conflict_in_packet_checkout(self):
+        self.advance_base()
+        self.git(self.main, "switch", "-qc", "conflict")
+        (self.main / "shared").write_text("conflict\n")
+        self.git(self.main, "commit", "-qam", "conflicting base")
+        (self.root / "conflict-tip").write_text(self.git(self.main, "rev-parse", "HEAD"))
+        self.executable(self.root / "bin/git", r'''#!/usr/bin/env bash
+set -eu
+if [[ "$PWD" == "$CLOSEOUT_FIXTURE/topic" && "$1" == rebase ]]; then
+  if [[ "${5-}" == --onto ]]; then
+    exec "$FIXTURE_GIT" "${@:1:5}" "$(cat "$CLOSEOUT_FIXTURE/conflict-tip")" "$7"
+  fi
+  if [[ "$2" == --abort ]]; then
+    touch "$CLOSEOUT_FIXTURE/abort"
+  fi
+fi
+exec "$FIXTURE_GIT" "$@"
+''')
+        result = self.close("open", rc=1)
+        self.assertIn("could not apply", result.stderr)
+        self.assertTrue((self.root / "abort").exists())
+        self.assertEqual("topic", self.git(self.w, "symbolic-ref", "--short", "HEAD"))
+        self.assertEqual(self.tip, self.git(self.w, "rev-parse", "HEAD"))
+        self.assertEqual("", self.git(self.w, "status", "--porcelain"))
+        self.assert_not_pushed()
+
+    def test_open_rebase_that_empties_patch_restores(self):
+        self.git(self.main, "cherry-pick", self.tip)
+        self.git(self.main, "push", "-q", "origin", "main")
+        result = self.close("open", rc=1)
+        self.assertIn("reviewed patch", result.stderr)
+        self.assertEqual(self.tip, self.git(self.w, "rev-parse", "HEAD"))
+        self.assertEqual("", self.git(self.w, "status", "--porcelain"))
+        self.assert_not_pushed()
+
+    def test_open_range_refusal_does_not_push(self):
+        self.advance_base()
+        (self.packet / "commit-check.json").write_text(json.dumps(
+            {"worktree": str(self.w), "banned_message": "candidate"}))
+        self.assertIn("banned text in the message", self.close("open", rc=1).stdout)
+        self.assertEqual(self.tip, self.git(self.w, "rev-parse", "HEAD"))
+        self.assert_not_pushed()
+
+    def test_land_requires_both_units(self):
+        self.close("open")
+        for kind in ("gate", "watch"):
+            path = self.packet / self.state()[kind + "_dir"] / "exit"
+            path.write_text("exit-code exited 3\n")
+            self.assertIn(f"{kind} has no successful exit", self.close("land", rc=1).stderr)
+            self.assertNotIn("pr merge", (self.root / "gh-calls").read_text())
+            self.assertTrue(self.w.is_dir())
+            path.write_text("success exited 0\n")
+        watch_out = self.packet / self.state()["watch_dir"] / "out"
+        watch_out.write_text("verdict: NO_PENDING_EVIDENCE\n")
+        self.assertIn("did not admit", self.close("land", rc=1).stderr)
+        self.assertNotIn("pr merge", (self.root / "gh-calls").read_text())
+
+    def assert_landed(self, retained_tip=None):
+        state = self.state()
+        self.assertTrue((self.packet / "gate-42.json").is_file())
+        self.assertEqual("main", self.git(self.main, "branch", "--show-current"))
+        landed = json.loads((self.root / "forge-pr").read_text())["mergeCommit"]["oid"]
+        self.assertEqual(landed, self.git(self.main, "rev-parse", "HEAD"))
+        self.assertEqual(landed, (self.root / "healthy").read_text().strip())
+        self.assertFalse(self.w.exists())
+        if retained_tip is None:
+            self.assertEqual("", self.git(self.main, "branch", "--list", "topic"))
+        else:
+            self.assertEqual(retained_tip, self.git(self.main, "rev-parse", "refs/heads/topic"))
+        for kind in ("gate", "watch"):
+            self.assertFalse((self.packet / state[kind + "_dir"] / "checkout").exists())
+
+    def test_land_preserves_ignored_files(self):
+        self.close("open")
+        (self.main / ".git/info/exclude").write_text("ignored\n")
+        ignored = self.w / "ignored"
+        ignored.write_text("keep\n")
+        self.assertIn("ignored files", self.close("land", rc=1).stderr)
+        self.assertEqual("keep\n", ignored.read_text())
+        self.assertNotIn("pr merge", (self.root / "gh-calls").read_text())
+
+    def test_land_preserves_topic_that_advances_during_cleanup(self):
+        self.close("open")
+        self.executable(self.root / "bin/git", r'''#!/usr/bin/env bash
+set -eu
+if [[ "$PWD" == "$CLOSEOUT_FIXTURE/main" ]] &&
+   { [[ "$1" == branch && "${2-}" == --delete ]] ||
+     [[ "$1" == update-ref && " ${*} " == *" -d refs/heads/topic "* ]]; }; then
+    topic=$("$FIXTURE_GIT" rev-parse refs/heads/topic)
+    tree=$("$FIXTURE_GIT" rev-parse "${topic}^{tree}")
+    new=$("$FIXTURE_GIT" commit-tree "$tree" -p "$topic" -m 'advance during cleanup')
+    "$FIXTURE_GIT" branch --force topic "$new"
+    printf '%s\n' "$new" > "$CLOSEOUT_FIXTURE/advanced-topic"
+fi
+exec "$FIXTURE_GIT" "$@"
+''')
+        result = self.close("land", rc=1)
+        advanced = (self.root / "advanced-topic").read_text().strip()
+        self.assertIn(f"topic moved to {advanced}", result.stderr)
+        self.assert_landed(retained_tip=advanced)
+
+    def test_land_preserves_topic_used_in_another_worktree(self):
+        self.close("open")
+        self.executable(self.root / "bin/git", r'''#!/usr/bin/env bash
+set -eu
+if [[ "$PWD" == "$CLOSEOUT_FIXTURE/main" && "$1" == worktree && "$2" == remove ]]; then
+    "$FIXTURE_GIT" "$@"
+    exec "$FIXTURE_GIT" worktree add -q "$CLOSEOUT_FIXTURE/holder" topic
+fi
+exec "$FIXTURE_GIT" "$@"
+''')
+        holder = self.root / "holder"
+        self.assertIn(str(holder), self.close("land", rc=1).stderr)
+        self.assert_landed(retained_tip=self.tip)
+        self.git(holder, "bisect", "start")
+        self.git(holder, "checkout", "--detach", self.tip)
+        self.assertIn(str(holder), self.close("land", rc=1).stderr)
+        self.assert_landed(retained_tip=self.tip)
+        self.git(holder, "bisect", "reset")
+        editor = self.root / "edit-todo"
+        self.executable(editor, '#!/bin/sh\nsed -i "1s/^pick /edit /" "$1"\n')
+        self.git(holder, "-c", f"sequence.editor={editor}", "rebase", "-i", "--root")
+        self.assertIn(str(holder), self.close("land", rc=1).stderr)
+        self.assert_landed(retained_tip=self.tip)
+        self.git(holder, "rebase", "--abort")
+        self.git(holder, "switch", "-c", "replay")
+        self.git(holder, "-c", f"sequence.editor={editor}", "rebase", "-i", "--update-refs", "--root")
+        self.assertIn(str(holder), self.close("land", rc=1).stderr)
+        self.assert_landed(retained_tip=self.tip)
+
+    def test_land_refuses_locked_worktree_before_merge(self):
+        self.close("open")
+        self.git(self.main, "worktree", "lock", self.w)
+        self.assertIn("locked", self.close("land", rc=1).stderr)
+        self.assertNotIn("pr merge", (self.root / "gh-calls").read_text())
+
+    def test_land_refuses_populated_inactive_submodule_before_merge(self):
+        dep = self.root / "dependency"
+        self.git(self.root, "init", "-qb", "main", dep)
+        self.git(dep, "commit", "--allow-empty", "-qm", "dependency")
+        self.git(self.w, "submodule", "add", "-q", dep, "dependency")
+        self.git(self.w, "commit", "-qm", "add submodule")
+        self.git(self.w, "config", "submodule.dependency.active", "false")
+        self.tip = self.git(self.w, "rev-parse", "HEAD")
+        (self.packet / "candidate").write_text(self.tip + "\n")
+        self.close("open")
+        result = subprocess.run([self.closeout, self.packet, "land"], cwd=self.root, env=self.env,
+                                capture_output=True, text=True)
+        self.assertNotIn("pr merge", (self.root / "gh-calls").read_text(), result.stderr)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("initialized submodules", result.stderr)
+
+    def test_land_recovers_after_remote_branch_deletion_error(self):
+        self.close("open")
+        self.mode.write_text("remote-cleanup-failed")
+        first = subprocess.run([self.closeout, self.packet, "land"], cwd=self.root, env=self.env,
+                               capture_output=True, text=True)
+        if first.returncode:
+            self.close("land")
+        self.assert_landed()
+        self.assertEqual(1, (self.root / "gh-calls").read_text().count("pr merge"))
+
+    def test_land_from_linked_checkout_and_file(self):
+        self.close("open")
+        self.close("land", cwd=self.w)
+        self.assert_landed()
+        (self.packet / "followups.md").write_text(
+            "## P2 Example\nLocation: shared:1\n\nIssue to file on the merged base.\n")
+        self.close("file")
+        self.assertEqual("chore/fixture-followups", self.git(self.main, "branch", "--show-current"))
+        self.assertEqual(self.state()["confirmed"], self.git(self.main, "rev-parse", "HEAD^"))
+        self.assertEqual(".beads/issues.jsonl", self.git(self.main, "diff", "--name-only", "HEAD^", "HEAD"))
+        issue = json.loads((self.main / ".beads/issues.jsonl").read_text())
+        self.assertEqual("review-followup", issue["labels"][0])
+        self.assertTrue((self.root / "tracker-pr").is_file())
+
+    def test_empty_followups_does_nothing(self):
+        (self.packet / "followups.md").write_text("# Follow-ups\n\n")
+        self.assertIn("No follow-ups to file", self.close("file").stdout)
+        self.assertEqual("main", self.git(self.main, "branch", "--show-current"))
+        self.assertFalse((self.root / "tracker-pr").exists())
+        self.assertFalse((self.root / "gh-calls").exists())
+
+    def test_file_refuses_to_publish_hook_rewritten_export(self):
+        self.close("open")
+        self.close("land")
+        (self.packet / "followups.md").write_text(
+            "## P2 Example\nLocation: shared:1\n\nIssue to file on the merged base.\n")
+        self.executable(self.main / ".git/hooks/post-commit", r'''#!/usr/bin/env bash
+set -eu
+printf '{"id":"hook"}\n' > .beads/issues.jsonl
+git add .beads/issues.jsonl
+git -c core.hooksPath=/dev/null commit --amend --no-edit
+''')
+        self.assertIn("committed tracker export differs", self.close("file", rc=1).stderr)
+        self.assertFalse((self.root / "tracker-pr").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

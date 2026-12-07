@@ -187,7 +187,8 @@ review the good version of the diff, bot re-triggers, review comment handling,
 force-push amends, and squash-merge cleanup. `scripts/pr-watch` waits on a PR's bot
 rounds and CI in the background. It posts `@codex review` itself when no round names the tip or
 when `bot-gate` needs its second, anchoring request, and exits as soon as someone has to
-act.
+act. `scripts/confirm-landing` waits for the squash merge, verifies the landed tree,
+and refreshes the local base.
 
 Claude Code:
 
@@ -327,6 +328,8 @@ managers.
 `scripts/session.sh` starts and resumes the session. `scripts/close.py` commits after its banned-text
 and allowed-path scans, and refuses any submodule with uncommitted or untracked files.
 Before staging, it checks that the candidate diff matches the latest recorded review launch.
+`scripts/closeout.py` opens the packet PR, starts the gate and bot watch, lands the PR on
+request, and opens a separate PR for Beads follow-ups.
 `scripts/review.sh` reuses fastlane's panel; `scripts/receipt.py` records post-live evidence for
 close-out. `scripts/meter.py` reads Codex and Claude transcripts and reports token breakdowns,
 model calls and estimated USD at dated list prices. Its `--cost-line` option summarizes new and

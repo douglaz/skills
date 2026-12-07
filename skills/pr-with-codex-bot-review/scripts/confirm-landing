@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Wait for a pinned squash merge and safely check out its target branch."""
+import argparse
+import json
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+CHECKOUT = ("git", "checkout", "--no-overwrite-ignore", "--no-recurse-submodules")
+REFRESH_SUBMODULES = ("git", "submodule", "foreach", "--recursive",
+                      'test "$(git rev-parse HEAD)" = "$sha1" || '
+                      'git checkout --no-overwrite-ignore --no-recurse-submodules --detach "$sha1"')
+STATUS = ("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+
+
+def read(*args, timeout=None):
+    return subprocess.check_output(args, text=True, stdin=subprocess.DEVNULL, timeout=timeout).strip()
+
+
+def git(*args):
+    return read("git", *args)
+
+
+def confirm(args):
+    repo, pr, tip = args.repo, args.pr, args.tip
+    view = ("gh", "pr", "view", pr, "-R", repo)
+    deadline = time.monotonic() + args.wait
+    state = "unknown"
+    while time.monotonic() < deadline:
+        try:
+            state = read(*view, "--json", "state", "-q", ".state",
+                         timeout=deadline - time.monotonic())
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            state = "unknown"
+        if state == "MERGED":
+            break
+        if state == "CLOSED":
+            raise ValueError("PR closed without merging")
+        time.sleep(max(0, min(args.interval, deadline - time.monotonic())))
+    else:
+        raise ValueError(f"PR still not merged at the deadline (state={state})")
+
+    details = json.loads(read(*view, "--json",
+                              "state,baseRefName,headRefName,headRefOid,mergeCommit"))
+    base, branch = details["baseRefName"], details["headRefName"]
+    landed = (details["mergeCommit"] or {}).get("oid", "")
+    if details["state"] != "MERGED" or details["headRefOid"] != tip or not oid(landed):
+        raise ValueError("merged PR does not identify the reviewed tip and its landing commit")
+    base_ref = f"refs/heads/{base}"
+    git("check-ref-format", base_ref)
+    git("check-ref-format", f"refs/heads/{branch}")
+    if base.startswith("-"):
+        raise ValueError(f"invalid base branch: {base}")
+    if args.expected_base is not None and base != args.expected_base:
+        raise ValueError(f"PR landed on {base}, expected {args.expected_base}")
+    url = read("gh", "repo", "view", repo, "--json", "url", "-q", ".url")
+    if not url:
+        raise ValueError(f"missing clone URL for {repo}")
+    upstream = f"refs/remotes/upstream/{base}"
+    git("fetch", f"{url}.git", f"+refs/heads/{base}:{upstream}")
+    target = git("rev-parse", "--verify", upstream)
+    if subprocess.run(["git", "merge-base", "--is-ancestor", landed, target]).returncode:
+        raise ValueError(f"cannot establish that landing commit {landed} is on {base}")
+    if git("rev-parse", f"{landed}^{{tree}}") != git("rev-parse", f"{tip}^{{tree}}"):
+        raise ValueError(f"landed tree at {landed} differs from reviewed tip {tip}")
+
+    local = subprocess.run(["git", "show-ref", "--verify", "--quiet", base_ref]).returncode
+    if local == 0:
+        local_tip = git("rev-parse", "--verify", base_ref)
+        ancestry = subprocess.run(["git", "merge-base", "--is-ancestor", local_tip, target]).returncode
+        if ancestry == 1:
+            commits = git("log", "--oneline", f"{target}..{local_tip}")
+            message = f"local {base} has commits absent from the fetched base:\n{commits}"
+            if branch == base and local_tip == tip:
+                command = shlex.join((*CHECKOUT, "-B", base, target)) + " &&\n" + shlex.join(REFRESH_SUBMODULES)
+                message += ("\nFor this same-name fork branch, follow the merge skill's manual step "
+                            "after rechecking the local tip and worktree:\n" + command)
+            raise ValueError(message)
+        if ancestry != 0:
+            raise ValueError(f"cannot establish the ancestry of local {base}")
+    elif local != 1:
+        raise ValueError(f"cannot inspect local {base}")
+
+    if git(*STATUS):
+        raise ValueError("worktree is dirty after waiting for the merge; refusing to check out the base")
+    current = subprocess.run(["git", "symbolic-ref", "--quiet", "HEAD"], text=True,
+                             capture_output=True, check=False)
+    if local == 1:
+        subprocess.run((*CHECKOUT, "-b", base, target), check=True)
+    else:
+        if current.stdout.strip() != base_ref:
+            subprocess.run((*CHECKOUT, base, "--"), check=True)
+        if git("symbolic-ref", "HEAD") != base_ref:
+            raise ValueError(f"checkout did not leave HEAD on {base}")
+        subprocess.run(("git", "-c", "submodule.recurse=false", "merge", "--ff-only",
+                        "--no-overwrite-ignore", "--no-autostash", target),
+                       check=True)
+    if git("symbolic-ref", "HEAD") != base_ref or git("rev-parse", "HEAD") != target:
+        raise ValueError(f"checkout did not reach {base} at {target}")
+    # Apply Git's ignored-file protection in each checkout, including nested submodules.
+    subprocess.run(REFRESH_SUBMODULES, check=True)
+    if (git("symbolic-ref", "HEAD") != base_ref or git("rev-parse", "HEAD") != target
+            or git(*STATUS)):
+        raise ValueError(f"checkout did not leave a clean {base} at {target}")
+    print(f"{base} at {target}; landed tree at {landed} equals reviewed tip {tip}", flush=True)
+    if args.health:
+        rc = subprocess.run(args.health).returncode
+        return rc if rc >= 0 else 128 - rc
+    return 0
+
+
+def oid(value):
+    return re.fullmatch(r"[0-9a-f]{40}", value)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", metavar="OWNER/REPO")
+    parser.add_argument("pr")
+    parser.add_argument("tip")
+    parser.add_argument("--expected-base")
+    parser.add_argument("--wait", type=int, default=600, help="seconds until the merge deadline")
+    parser.add_argument("--interval", type=int, default=10, help="seconds between polls")
+    parser.add_argument("--health", nargs=argparse.REMAINDER, help="command and arguments, run on the base")
+    args = parser.parse_args()
+    if (not re.fullmatch(r"[\w-]+/[\w.-]+", args.repo, re.ASCII)
+            or not re.fullmatch(r"[1-9][0-9]*", args.pr) or not oid(args.tip)
+            or args.wait <= 0 or args.interval < 0 or args.health == []):
+        parser.error("expected OWNER/REPO, positive PR and wait, full tip, and an optional health command")
+    try:
+        return confirm(args)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print(f"confirm-landing: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
