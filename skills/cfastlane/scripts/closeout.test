@@ -304,7 +304,8 @@ class CloseoutTest(unittest.TestCase):
         self.settled_pr()
         self.executable(self.root / "bin/git", r'''#!/usr/bin/env bash
 set -eu
-if [[ "$PWD" == "$CLOSEOUT_FIXTURE/main" && "$1" == merge ]]; then
+if [[ "$PWD" == "$CLOSEOUT_FIXTURE/main" ]] &&
+   { [[ "$1" == merge ]] || [[ "$1" == -c && "${3-}" == merge ]]; }; then
   "$FIXTURE_GIT" commit --allow-empty -qm concurrent
   "$FIXTURE_GIT" rev-parse HEAD > "$CLOSEOUT_FIXTURE/concurrent-tip"
 fi
@@ -379,7 +380,8 @@ printf '%s\n' "$2" >> "$CLOSEOUT_FIXTURE/hook-tip"
         self.git(self.main, "reset", "--hard", self.tip)
         result = self.confirmation(1)
         self.assertIn("candidate", result.stderr)
-        self.assertIn(f"git checkout --no-overwrite-ignore --recurse-submodules -B main {landed}", result.stderr)
+        self.assertIn(f"git checkout --no-overwrite-ignore --no-recurse-submodules -B main {landed}", result.stderr)
+        self.assertIn("git submodule foreach --recursive", result.stderr)
         self.assertEqual(self.tip, self.git(self.main, "rev-parse", "HEAD"))
 
     def test_confirm_mismatched_tree_does_not_reset(self):
@@ -392,27 +394,69 @@ printf '%s\n' "$2" >> "$CLOSEOUT_FIXTURE/hook-tip"
         self.confirmation(7, "--health", "sh", "-c", "exit 7")
         self.assertEqual(landed, self.git(self.main, "rev-parse", "HEAD"))
 
-    def test_confirm_health_sees_updated_submodule(self):
+    def landed_submodule_change(self, ignored_path=None):
         dep = self.root / "dependency"
+        module = self.main / "dependency"
         self.git(self.root, "init", "-qb", "main", dep)
+        if ignored_path:
+            (dep / ".gitignore").write_text(ignored_path + "\n")
+            self.git(dep, "add", ".gitignore")
         self.git(dep, "commit", "--allow-empty", "-qm", "old dependency")
         old = self.git(dep, "rev-parse", "HEAD")
         self.git(self.main, "submodule", "add", "-q", dep, "dependency")
         self.git(self.main, "commit", "-qm", "add dependency")
         self.git(self.main, "push", "-q", "origin", "main")
         self.base = self.git(self.main, "rev-parse", "HEAD")
+        if ignored_path:
+            (dep / ignored_path).write_text("upstream settings\n")
+            self.git(dep, "add", "--force", ignored_path)
         self.git(dep, "commit", "--allow-empty", "-qm", "new dependency")
         new = self.git(dep, "rev-parse", "HEAD")
         self.git(self.main, "switch", "-qc", "with-submodule")
-        self.git(self.main / "dependency", "fetch", "-q")
-        self.git(self.main / "dependency", "checkout", "-q", "--detach", new)
+        self.git(module, "fetch", "-q")
+        self.git(module, "checkout", "-q", "--detach", new)
         self.git(self.main, "commit", "-qam", "update dependency")
         self.tip = self.git(self.main, "rev-parse", "HEAD")
         self.git(self.main, "switch", "-q", "main")
-        self.git(self.main / "dependency", "checkout", "-q", "--detach", old)
-        self.settled_pr()
+        self.git(module, "checkout", "-q", "--detach", old)
+        return self.settled_pr(), old, new
+
+    def test_confirm_health_sees_updated_submodule(self):
+        _, _, new = self.landed_submodule_change()
         self.confirmation(0, "--health", "sh", "-c",
                           'test "$(git -C dependency rev-parse HEAD)" = "$1"', "health", new)
+
+    def assert_confirm_preserves_ignored_submodule_file(self, transition):
+        landed, old, _ = self.landed_submodule_change("local.cfg")
+        if transition == "create":
+            self.git(self.main, "branch", "-m", "local")
+        elif transition == "switch":
+            self.git(self.main, "switch", "-qc", "local")
+            self.git(self.main, "branch", "--force", "main", landed)
+        module = self.main / "dependency"
+        self.git(self.main, "config", "submodule.recurse", "true")
+        self.git(module, "config", "submodule.recurse", "true")
+        ignored = module / "local.cfg"
+        ignored.write_text("precious local settings\n")
+        healthy = self.root / "healthy"
+        result = subprocess.run([self.confirm, "example/project", "42", self.tip, "--wait", "1",
+                                 "--interval", "0", "--health", "touch", healthy],
+                                cwd=self.main, env=self.env, capture_output=True, text=True)
+        self.assertEqual("precious local settings\n", ignored.read_text(), result.stdout + result.stderr)
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("dependency", result.stderr)
+        self.assertIn("local.cfg", result.stderr)
+        self.assertEqual(old, self.git(module, "rev-parse", "HEAD"))
+        self.assertFalse(healthy.exists())
+
+    def test_confirm_creating_base_preserves_ignored_submodule_file(self):
+        self.assert_confirm_preserves_ignored_submodule_file("create")
+
+    def test_confirm_switching_base_preserves_ignored_submodule_file(self):
+        self.assert_confirm_preserves_ignored_submodule_file("switch")
+
+    def test_confirm_fast_forward_preserves_ignored_submodule_file(self):
+        self.assert_confirm_preserves_ignored_submodule_file("fast-forward")
 
     def test_open_unmoved_and_existing_pr(self):
         self.close("open")

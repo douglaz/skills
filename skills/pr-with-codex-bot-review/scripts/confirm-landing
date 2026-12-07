@@ -8,7 +8,10 @@ import subprocess
 import sys
 import time
 
-CHECKOUT = ("git", "checkout", "--no-overwrite-ignore", "--recurse-submodules")
+CHECKOUT = ("git", "checkout", "--no-overwrite-ignore", "--no-recurse-submodules")
+REFRESH_SUBMODULES = ("git", "submodule", "foreach", "--recursive",
+                      'test "$(git rev-parse HEAD)" = "$sha1" || '
+                      'git checkout --no-overwrite-ignore --no-recurse-submodules --detach "$sha1"')
 STATUS = ("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 
 
@@ -71,7 +74,7 @@ def confirm(args):
             commits = git("log", "--oneline", f"{target}..{local_tip}")
             message = f"local {base} has commits absent from the fetched base:\n{commits}"
             if branch == base and local_tip == tip:
-                command = shlex.join((*CHECKOUT, "-B", base, target))
+                command = shlex.join((*CHECKOUT, "-B", base, target)) + " &&\n" + shlex.join(REFRESH_SUBMODULES)
                 message += ("\nFor this same-name fork branch, follow the merge skill's manual step "
                             "after rechecking the local tip and worktree:\n" + command)
             raise ValueError(message)
@@ -91,14 +94,13 @@ def confirm(args):
             subprocess.run((*CHECKOUT, base, "--"), check=True)
         if git("symbolic-ref", "HEAD") != base_ref:
             raise ValueError(f"checkout did not leave HEAD on {base}")
-        subprocess.run(("git", "merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", target),
+        subprocess.run(("git", "-c", "submodule.recurse=false", "merge", "--ff-only",
+                        "--no-overwrite-ignore", "--no-autostash", target),
                        check=True)
     if git("symbolic-ref", "HEAD") != base_ref or git("rev-parse", "HEAD") != target:
         raise ValueError(f"checkout did not reach {base} at {target}")
-    if local == 0:
-        # A fast-forward updates gitlinks without checking out the initialized submodules.
-        git("submodule", "foreach", "--recursive",
-            'test "$(git rev-parse HEAD)" = "$sha1" || git checkout --no-overwrite-ignore --detach "$sha1"')
+    # Apply Git's ignored-file protection in each checkout, including nested submodules.
+    subprocess.run(REFRESH_SUBMODULES, check=True)
     if (git("symbolic-ref", "HEAD") != base_ref or git("rev-parse", "HEAD") != target
             or git(*STATUS)):
         raise ValueError(f"checkout did not leave a clean {base} at {target}")

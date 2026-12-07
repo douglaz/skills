@@ -209,7 +209,10 @@ tree equals the reviewed tip. The fetched base can include later commits. The sc
 worktree again after waiting, including untracked files and submodules. It creates a missing local
 base at the fetched commit or checks out the existing base and fast-forwards it. Git refuses a
 divergent fast-forward, an occupied branch on checkout or an overwrite of an ignored file.
-The script refreshes initialized submodules and confirms the checkout is clean at the fetched commit.
+The script refreshes initialized submodules individually with Git's ignored-file protection. If
+Git refuses a submodule checkout, the base may already have advanced. Preserve the files Git names
+and complete the guarded submodule refresh shown below before retrying. Only a clean checkout at
+the fetched commit proceeds to the health command.
 
 For a same-name fork PR, the local base may be the feature branch itself. The script lists the
 local-only commits and prints a manual reset command if the local branch is still exactly the
@@ -222,7 +225,9 @@ reviewed tip. Use that command only after confirming all of the following in the
 - `git status --porcelain --untracked-files=all --ignore-submodules=none` prints nothing.
 
 ```bash
-git checkout --no-overwrite-ignore --recurse-submodules -B "$BASE" "$TARGET"
+git checkout --no-overwrite-ignore --no-recurse-submodules -B "$BASE" "$TARGET" &&
+  git submodule foreach --recursive 'test "$(git rev-parse HEAD)" = "$sha1" ||
+    git checkout --no-overwrite-ignore --no-recurse-submodules --detach "$sha1"'
 ```
 
 Pass the repository's gate from its `AGENTS.md` as `--health COMMAND [ARGS...]`, or run it on
