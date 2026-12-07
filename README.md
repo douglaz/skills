@@ -327,9 +327,11 @@ managers.
 `scripts/session.sh` starts and resumes the session. `scripts/close.py` commits after its banned-text
 and allowed-path scans, and refuses any submodule with uncommitted or untracked files.
 `scripts/review.sh` reuses fastlane's panel; `scripts/receipt.py` records post-live evidence for
-close-out. `scripts/meter.py` reads Codex and Claude transcripts and reports
-new tokens (uncached input plus output), separating the combined session from reviewer seats by its
-recorded session ID; report other usage separately or name missing measurements.
+close-out. `scripts/meter.py` reads Codex and Claude transcripts and reports token breakdowns,
+model calls and estimated USD at dated list prices. Its `--cost-line` option summarizes new and
+total tokens, turns and cost for the combined session, each reviewer seat and the assistant when
+given a Claude transcript. It names unpriced models, unmeasured readers and missing seats.
+The meter only measures and never limits work.
 It reuses `fastlane`'s `launch-unit.sh`, `wait.sh`, `make-diff.sh` and `review.sh`, so install both.
 Keep the packet's `waits` file at its root for the shared wait record and deploy/live busy check.
 `scripts/cfastlane.test`, run by `./check.sh`, covers the meter, scans, receipt and launchers.

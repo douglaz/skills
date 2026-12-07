@@ -207,8 +207,9 @@ live-run output directories each round; keep earlier findings and judgments for 
    `scripts/close.py PKT commit` again before filing follow-ups. Any resulting product fix goes through
    review, script commit and live test again. Push, PR and merge only as the project's rule
    allows. The merge lane uses [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
-   Take the readings below, write them as the packet's one cost line in `brief-log.md`, and report
-   the result, findings and missing seats. Give the owner the cost only when asked (owner,
+   Run `scripts/meter.py PKT --cost-line --assistant-transcript FILE` with the assistant's Claude
+   transcript and put the line in `brief-log.md`. Report the result, findings and missing seats.
+   Give the owner the cost only when asked (owner,
    2026-12-05).
 
 Use fastlane's wait record and busy check unchanged: session and review units are `other`, and
@@ -218,21 +219,26 @@ bounded polling and wait hand-off rules, re-arming on 124. Never override a busy
 
 ## Measuring tokens
 
-Measure without limiting anything. At close-out, record new tokens (uncached input plus output)
-for each role, with total tokens as a diagnostic, in the cost line:
+The meter only measures. It never stops, caps, checkpoints or warns. Give the owner the cost
+only when asked. Run `scripts/meter.py PKT --cost-line` for one line with new tokens, total tokens,
+turns and estimated USD for the combined session and each reviewer seat. Add
+`--assistant-transcript FILE` for the assistant's Claude usage from `meter-start` through now,
+or use `--until ISO_UTC` to give the end of the window.
 
-- `scripts/meter.py PKT`: the combined session.
-- `scripts/meter.py PKT --phase review`: reviewers, including earlier rounds (keep `review-start`).
-- `scripts/meter.py --claude-transcript <your transcript> --since <packet start, ISO UTC>`:
-  the assistant's session when it is Claude. For a different transcript format use the
-  project's token ledger.
+`scripts/meter.py PKT` and `scripts/meter.py PKT --phase review` write the detailed session and
+review JSON. They show uncached input (including cache writes), cached reads, output, new tokens
+(uncached input plus output), total tokens (new plus cached reads), model calls and costs.
+When a Codex rollout has per-response records, the meter counts and prices those records. Older
+rollouts use increases in the cumulative counter. The legacy JSON totals preserve the last
+snapshot. If it misses a response, the cost line shows both the response and snapshot token counts.
+The meter selects the combined session by its recorded ID and keeps it out of the review totals.
+Keep `review-start` and the review folders to include earlier rounds. Launched seats without usable
+transcripts and seats whose probes failed are named separately. Costs use the dated token-ledger
+prices file (`--prices FILE` overrides it). Missing model rates are listed as unpriced.
 
-The meter selects the combined session by its recorded session ID and excludes that ID from
-review totals, even when the session resumes after starting readers. It reads Codex and Claude
-transcripts. Report Grok usage separately from its
-available usage records; if it cannot be measured, name that limitation rather than reporting zero
-or including it in a claimed panel total. No missing measurement stops work. Memory, disk,
-wall-clock and project quota limits still apply as in fastlane.
+`scripts/meter.py --claude-transcript FILE --since ISO_UTC` still reads a single Claude transcript.
+For other assistant transcript formats use the project's token ledger. Memory, disk, wall-clock
+and project quota limits still apply as in fastlane.
 
 ## When not to use it
 

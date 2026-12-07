@@ -43,15 +43,17 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 codex_session() { # NAME CWD INPUT CACHED OUTPUT; NAME is also the recorded session id
   local d=$CFASTLANE_CODEX_SESSIONS/2026/01/01; mkdir -p "$d"
   { printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$1" "$2"
+    printf '{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}\n'
+    printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}}\n'
     printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1,"total_tokens":2}}}}\n'
     printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s,"total_tokens":%s}}}}\n' "$3" "$4" "$5" "$(($3 + $5))"
   } > "$d/$1.jsonl"
 }
 claude_session() { # NAME CWD  (two records of one message, then another message)
   local d=$CFASTLANE_CLAUDE_PROJECTS/${2//[^A-Za-z0-9]/-}; mkdir -p "$d"
-  { printf '{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","usage":{"input_tokens":5,"cache_creation_input_tokens":5,"cache_read_input_tokens":900,"output_tokens":1}}}\n'
-    printf '{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m1","usage":{"input_tokens":10,"cache_creation_input_tokens":90,"cache_read_input_tokens":900,"output_tokens":50}}}\n'
-    printf '{"type":"assistant","timestamp":"2026-01-01T00:00:09Z","message":{"id":"m2","usage":{"input_tokens":20,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":30}}}\n'
+  { printf '{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":5,"cache_creation_input_tokens":5,"cache_read_input_tokens":900,"output_tokens":1}}}\n'
+    printf '{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10,"cache_creation_input_tokens":90,"cache_creation":{"ephemeral_5m_input_tokens":60,"ephemeral_1h_input_tokens":30},"cache_read_input_tokens":900,"output_tokens":50,"iterations":[{"type":"advisor_message","model":"claude-opus-5-5","input_tokens":100,"cache_read_input_tokens":10,"output_tokens":5}]}}}\n'
+    printf '{"type":"assistant","timestamp":"2026-01-01T00:00:09Z","message":{"id":"m2","model":"claude-opus-5-5","usage":{"input_tokens":20,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":30}}}\n'
   } > "$d/$1.jsonl"
 }
 new_fix() { # a packet, a clean worktree with one commit, empty transcript stores
@@ -103,6 +105,164 @@ claude_session reviewer "$FIX/wt"                        # an opus reviewer: 200
 codex_session astra "$FIX/pkt" 100 0 10                  # a codex reviewer: 110 new
 check "a claude-engine session is metered by its transcript, reviewers excluded" '[ "$(new_tokens)" = 200 ]'
 check "the review phase excludes the claude-engine session" '[ "$(new_tokens --phase review)" = 310 ]'
+
+echo "whole packet cost"
+new_fix
+mkdir -p "$FIX/pkt/turns/1/session" "$FIX/pkt/review/opus" "$FIX/pkt/review/sol" "$FIX/pkt/review-r2/opus" \
+  "$FIX/pkt/review/neon" "$FIX/pkt/review/neon-probe" "$FIX/pkt/review-retry-1/grok"
+echo 'session id: combined' > "$FIX/pkt/turns/1/session/err"
+echo 'session id: sol-run' > "$FIX/pkt/review/sol/err"
+for seat in "$FIX/pkt/review/"*/ "$FIX/pkt/review-r2/opus/" "$FIX/pkt/review-retry-1/grok/"; do
+  echo "unit" > "${seat}unit"
+done
+touch -d '2026-01-01T00:00:00Z' "$FIX/pkt/review/opus/unit"
+touch -d '2025-12-31T23:59:57Z' "$FIX/pkt/review-r2/opus/unit"
+touch -d '2025-12-31T23:59:59Z' "$FIX/pkt/review-r2/opus/exit"
+echo 'probe failed' > "$FIX/pkt/review/grok-missing"
+echo 'probe failed' > "$FIX/pkt/review-retry-1/neon-missing"
+date -d '2026-01-01T00:00:02Z' +%s > "$FIX/pkt/meter-start"
+codex_session sol-run "$FIX/wt" 100 0 10
+claude_session opus-run "$FIX/wt"
+claude_session assistant "$FIX/wt"
+assistant=$(printf '%s\n' "$CFASTLANE_CLAUDE_PROJECTS"/*/assistant.jsonl)
+printf '{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"content":[{"type":"text","text":"You are a code reviewer in a fast lane. Read the review brief %s/pkt/review-brief.md in full first and follow it."}]}}\n' \
+  "$FIX" >> "${assistant%/*}/opus-run.jsonl"
+cat >> "$assistant" <<'JSON'
+{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"before","model":"claude-opus-5-5","usage":{"input_tokens":900,"output_tokens":100}}}
+{"type":"assistant","timestamp":"2026-01-01T01:00:03+01:00","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":999,"output_tokens":999}}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"id":"error","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}}
+JSON
+cat > "${assistant%/*}/unknown.jsonl" <<'JSON'
+{"type":"assistant","timestamp":"2025-12-31T23:59:59Z","message":{"id":"unknown","model":"claude-opus-5-6","usage":{"input_tokens":20,"output_tokens":10}}}
+JSON
+cat > "$FIX/prices.json" <<'JSON'
+{
+  "as_of": "2026-01-01",
+  "claude": {
+    "claude-opus-5-5": {"input":4,"cache_read":0.2,"cache_write_5m":5,"cache_write_1h":8,"output":20}
+  },
+  "codex": {
+    "gpt-6.2-sol": {"input":2,"cached_input":0.1,"cache_write":3,"output":10,
+      "long_context":{"threshold":300000,"input":4,"cached_input":0.2,"cache_write":6,"output":15}}
+  }
+}
+JSON
+python3 -I - "$FIX/wt" > "$CFASTLANE_CODEX_SESSIONS/2026/01/01/combined.jsonl" <<'PY'
+import json
+import sys
+
+def record(kind, **payload):
+    print(json.dumps(dict(type=kind, payload=payload)))
+
+def counts(i, cached, written, out):
+    return dict(input_tokens=i, cached_input_tokens=cached, cache_write_input_tokens=written,
+                output_tokens=out, total_tokens=i + out)
+
+record('session_meta', id='combined', cwd=sys.argv[1])
+record('turn_context', model='gpt-6.2-sol[1m]')
+first = counts(1000, 700, 30, 50)
+record('token_usage_record', response_id='one', usage=first, thread_token_usage=first)
+record('event_msg', type='token_count', info=dict(total_token_usage=first))
+record('event_msg', type='token_count', info=dict(total_token_usage=first))
+record('token_usage_record', response_id='one', usage=first, thread_token_usage=first)
+second = counts(300100, 200000, 50, 80)
+total = counts(301100, 200700, 80, 130)
+record('token_usage_record', response_id='two', usage=second, thread_token_usage=total)
+record('event_msg', type='token_count', info=dict(total_token_usage=total))
+# The final response's tokens reached the response log, but the cumulative snapshot is still at call two.
+third = counts(100, 90, 0, 10)
+record('token_usage_record', response_id='three', usage=third, thread_token_usage=counts(301200, 200790, 80, 140))
+PY
+METER=(python3 -I "$HERE/meter.py" "$FIX/pkt" --prices "$FIX/prices.json"
+  --assistant-transcript "${assistant#"$FIX/"}" --until 2026-01-01T00:00:02Z)
+(cd "$FIX" && "${METER[@]}" --cost-line) > "$FIX/cost-line"; RC=$?
+check "cost line names each measured reader, the assistant and missing measurements" \
+  '[ "$RC" = 0 ] && grep -qF "session 100,550 new, 301,340 total (snapshot 100,530 new, 301,230 total), 3 turns, \$0.443029 (prices 2026-01-01)" "$FIX/cost-line" &&
+   grep -qF "sol 110 new, 110 total, 2 turns, \$0.000300" "$FIX/cost-line" &&
+   grep -qF "opus 200 new, 1,100 total, 2 turns, \$0.002942" "$FIX/cost-line" &&
+   grep -qF "assistant 150 new, 1,050 total, 1 turn, \$0.002262" "$FIX/cost-line" &&
+   grep -qF "opus not measured (review-r2)" "$FIX/cost-line" &&
+   grep -qF "neon not measured (review)" "$FIX/cost-line" &&
+   grep -qF "grok missing seat (review)" "$FIX/cost-line" &&
+   grep -qF "grok not measured (review-retry-1)" "$FIX/cost-line" &&
+   grep -qF "neon missing seat (review-retry-1)" "$FIX/cost-line" &&
+   grep -qF "unpriced: claude-opus-5-6" "$FIX/cost-line" && ! grep -qF "neon-probe" "$FIX/cost-line"'
+(cd "$FIX" && "${METER[@]}") > "$FIX/session-reading"; session_rc=$?
+(cd "$FIX" && "${METER[@]}" --phase review) > "$FIX/review-reading"; review_rc=$?
+python3 -I - "$FIX" <<'PY'
+import json
+import math
+from pathlib import Path
+import sys
+
+fixture = Path(sys.argv[1])
+session, review = [json.loads((fixture / name).read_text()) for name in ('session-reading', 'review-reading')]
+assert session == json.loads((fixture / 'pkt/meter.json').read_text())
+assert review == json.loads((fixture / 'pkt/review-meter.json').read_text())
+
+def counts(row, uncached, cached, written, output, new, total, turns, price, snapshot=None):
+    snapshot_new, snapshot_total = snapshot or (new, total)
+    expected = dict(uncached_input=uncached, cached_input=cached, cache_write=written, output=output,
+                    new=snapshot_new, total=snapshot_total, measured_new=new, measured_total=total, turns=turns)
+    assert {k: row[k] for k in expected} == expected, row
+    if price is None:
+        assert row['cost_usd'] is None, row
+    else:
+        assert math.isclose(row['cost_usd'], price), row
+    assert row['prices_as_of'] == '2026-01-01', row
+
+assert session['new_tokens'] == 100530 and session['total_diagnostic'] == 301230
+counts(session, 100410, 200790, 80, 140, 100550, 301340, 3, .443029, snapshot=(100530, 301230))
+combined, = session['participants']
+assert (combined['kind'], combined['session'], combined['cwd']) == ('codex', 'combined.jsonl', str(fixture / 'wt'))
+counts(combined, 100410, 200790, 80, 140, 100550, 301340, 3, .443029, snapshot=(100530, 301230))
+
+assistant = session['assistant']
+counts(assistant, 100, 900, 90, 50, 150, 1050, 1, .002262)
+counts(assistant['participants'][0], 100, 900, 90, 50, 150, 1050, 1, .002262)
+assert review['assistant'] == assistant
+
+assert review['new_tokens'] == 340 and review['total_diagnostic'] == 1240
+counts(review, 240, 900, 90, 100, 340, 1240, 5, None)
+assert math.isclose(review['priced_cost_usd'], .003242)
+rows = {row['session']: row for row in review['participants'] if row['session']}
+opus, sol, unknown = (rows[name] for name in ('opus-run.jsonl', 'sol-run.jsonl', 'unknown.jsonl'))
+assert opus['seat'] == 'opus' and sol['seat'] == 'sol'
+counts(opus, 120, 900, 90, 80, 200, 1100, 2, .002942)
+counts(sol, 100, 0, 0, 10, 110, 110, 2, .0003)
+counts(unknown, 20, 0, 0, 10, 30, 30, 1, None)
+assert unknown['unpriced_models'] == ['claude-opus-5-6']
+unavailable = [row for row in review['participants'] if row['session'] is None]
+assert len(unavailable) == 5 and review['unmeasured_participants'] == 5
+assert all(row['new'] is None and row['total'] is None and row['cost_usd'] is None for row in unavailable)
+PY
+RC=$?
+check "exact usage, costs, window, and compatible JSON in both phases" '[ "$session_rc" = 0 ] && [ "$review_rc" = 0 ] && [ "$RC" = 0 ]'
+
+# A final snapshot can also include every response. In that case both token readings agree.
+printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":301200,"cached_input_tokens":200790,"cache_write_input_tokens":80,"output_tokens":140,"total_tokens":301340}}}}\n' \
+  >> "$CFASTLANE_CODEX_SESSIONS/2026/01/01/combined.jsonl"
+(cd "$FIX" && "${METER[@]}") > "$FIX/agreed-reading"; agreed_rc=$?
+python3 -I - "$FIX/agreed-reading" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+row = json.loads(Path(sys.argv[1]).read_text())
+assert (row['new_tokens'], row['total_diagnostic'], row['measured_new'], row['measured_total'],
+        row['turns']) == (100550, 301340, 100550, 301340, 3)
+PY
+RC=$?
+check "matching response records and snapshots report the same token reading" '[ "$agreed_rc" = 0 ] && [ "$RC" = 0 ]'
+
+# The snapshot-only reviewer reaches 110 tokens, restarts at 50, and grows to 150.
+cat >> "$CFASTLANE_CODEX_SESSIONS/2026/01/01/sol-run.jsonl" <<'JSON'
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":50,"output_tokens":0,"total_tokens":50}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":150,"output_tokens":0,"total_tokens":150}}}}
+JSON
+(cd "$FIX" && "${METER[@]}" --cost-line) > "$FIX/restart-cost-line"; RC=$?
+check "snapshot-only restarts count the first call and preserve the final counter" \
+  '[ "$RC" = 0 ] && grep -qF "sol 260 new, 260 total (snapshot 150 new, 150 total), 4 turns, \$0.000600" "$FIX/restart-cost-line"'
 
 echo "commit and receipt"
 new_fix
