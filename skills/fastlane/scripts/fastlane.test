@@ -439,6 +439,10 @@ check "Grok seats after a probe answers even while unit status is unavailable" \
 check "only opus gets its lens and every reader gets the decision brief" \
   '[ "$(grep -c -- "decision brief $OUT/brief.md" "$FIX/runs")" = 5 ] && [ "$(grep -c -- "opus.lens.md" "$FIX/runs")" = 1 ] &&
    grep -q -- "fastlane-decide-opus.*opus.lens.md" "$FIX/runs" && cmp -s "$FIX/question/opus.lens.md" "$OUT/opus.lens.md"' "$(cat "$FIX/runs")"
+NOCOPY="Never copy or quote ballot lines from the question, another reader or an earlier round, your own included: the tally can take the first such lines in your answer as your vote."
+check "the decision brief ends with one warning not to copy ballot lines, the ballot format and its four labels" \
+  '[ "$(grep -cxF -- "$NOCOPY" "$OUT/brief.md")" = 1 ] &&
+   [ "$(grep -A 1000 -xF -- "$NOCOPY" "$OUT/brief.md")" = "$(printf "%s\nReturn exactly four plain-text lines, with these labels and no other text or code fences:\n\nPICK: <one option ID>\nRANKING: <all option IDs, best first, separated by spaces>\nCAN LIVE WITH: <acceptable option IDs separated by spaces, or - if none>\nARGUMENT: <your strongest argument for the pick, on one line>" "$NOCOPY")" ]' "$(cat "$OUT/brief.md")"
 check "decision readers can use read-only commands to read their brief and lens" \
   '[ "$(grep -c -- "Use commands only to read files" "$FIX/runs")" = 5 ]' "$(cat "$FIX/runs")"
 check "shared launcher uses the worktree, null stdin and 5400 second seat timeout" \
