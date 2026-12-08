@@ -47,7 +47,10 @@ lines each. Update the plan when a stage changes, hits a block or needs an owner
 decision.
 
 Open Big goal with two lines, one directly under the other with no blank line
-between them, because the daily overview shows a section's first two lines:
+between them, because the daily overview shows a section's first two lines.
+Write each as a single unwrapped line of at most 120 characters, label
+included: the overview cuts a line at 120 characters, and a wrapped line counts
+as two. The two lines:
 
 - `Vision:` is the broad destination, in one sentence.
 - `Next milestone:` is the nearest concrete deliverable a person could check off,
