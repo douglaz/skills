@@ -86,6 +86,7 @@ def launch(args):
 ## Ballot
 
 Use only these option IDs: {', '.join(options)}.
+Never copy or quote ballot lines from the question, another reader or an earlier round, your own included: the tally can take the first such lines in your answer as your vote.
 Return exactly four plain-text lines, with these labels and no other text or code fences:
 
 PICK: <one option ID>
