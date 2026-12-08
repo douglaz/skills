@@ -97,7 +97,7 @@ Run these each round, in one batch where they don't depend on each other:
 1. **ListAgents.** It shows which sessions are `running` or `idle`. Many rows are `offline` duplicates of an
    earlier run of the same name; ignore those. The live row is the one to message.
 2. **`scripts/scan-round.sh > <scratch>/round.out`**, then read it, or grep it for
-   `^#####|DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|MISSING|TMP|STALE|DATE|UNREADABLE|daily owner summary|^\s+> |✻|●`. Redirect to a file: the output is long, and
+   `^#####|DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|MISSING|TMP|STALE|DATE|UNREADABLE|NOMILESTONE|daily owner summary|^\s+> |✻|●`. Redirect to a file: the output is long, and
    a pipe through `tail` hides failures. Check the scan exit before filtering its output. Per machine it gives:
    - **panes:** the last status lines of each Claude Code or Codex pane. `DIALOG` means a permission prompt or picker is open.
      `STALL` means the visible tail shows a limit retry.
@@ -121,7 +121,7 @@ Run these each round, in one batch where they don't depend on each other:
 | Needs the owner | an `[ASKS]` line, "waiting on your decision", "may I", a merge or deploy go, a sign-in, or `DATE` while the session drains a backlog or works on no stage | Raise it even if you raised it before and it is still open |
 | Permission prompt | `DIALOG`, "Do you want to proceed", a numbered picker | Tell the owner which session and what it asks. Don't answer it (see Permission prompts) |
 | Failure or stall | "failed", exit codes other than 0 on real work, an expired wait with no re-arm, "Usage limit reached", a stalled sessions row or `STALL` | Route transcript stalls to the owning session and handle a pane retry as described below. For other failures, check that the session has seen it and tell the owner if it has yet to see it or can't recover |
-| Plan needs attention | `MISSING`, `TMP`, `STALE` or `UNREADABLE` | Ask the owning session to write or refresh the plan using the template |
+| Plan needs attention | `MISSING`, `TMP`, `STALE`, `UNREADABLE` or `NOMILESTONE` | Ask the owning session to write or refresh the plan using the template. For `NOMILESTONE`, ask it to open Big goal with the template's two lines |
 | Idle, next step approved | the plan has an approved stage left, or the session finished a packet and its lane continues | Tell it to proceed (Relaying) and report that in one line |
 | Idle, nothing approved | done, and no next step anyone authorised | Ask the owner what it should do next, with a recommendation |
 | Idle by the owner's choice | the owner put it on hold, or its next step is the owner's own action (test on a phone, a sign-in) | Report once. Repeat only if it becomes stale or blocks something |
@@ -168,8 +168,9 @@ Run these each round, in one batch where they don't depend on each other:
 - Tell an idle session with approved steps left to proceed with its next stage. When `DATE` appears and the
   session is draining a backlog or working on no stage, ask the owner which work should take priority.
 - For `MISSING`, `TMP`, `STALE` or `UNREADABLE`, ask the owning session to write or refresh its own plan. Point
-  it to the four opening sections in [the plan template](references/plan-template.md). The owning session makes
-  all plan edits and keeps the plan linked from its brief and memory.
+  it to the four opening sections in [the plan template](references/plan-template.md). For `NOMILESTONE`, ask
+  it to open Big goal with the template's `Vision:` and `Next milestone:` lines. The owning session makes all
+  plan edits and keeps the plan linked from its brief and memory.
 - At the first round after 00:00 UTC, look for `daily owner summary is due`. The notice stays pending
   until a round collects the complete overview for the current UTC date. A failed plan round keeps any
   previous complete overview. Send the summary only when the notice is present and the `Plans checked`

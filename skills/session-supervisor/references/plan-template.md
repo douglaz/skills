@@ -58,6 +58,8 @@ as two. The two lines:
   that date, otherwise with `no date`. Change it when the milestone is reached.
 
 Below them keep the goal's source files and anything else the plan needs.
+The check flags `NOMILESTONE` when either opening line is missing, has no text after its label,
+or exceeds 120 characters, or when the lines are out of order or separated.
 
 Replace `YYYY-MM-DD` on the `Updated:` line with the date you updated the plan in UTC.
 The check reads this date below the title, the four opening headings

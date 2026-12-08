@@ -1077,9 +1077,12 @@ plan = plan.replace("| Confirm the inventory | not started | | Confirm who can s
 plan = plan.replace("Equipment moves between rooms and some lists may be out of date.", "PLAN_RISK")
 fixture = work / "PLAN.md"
 fixture.write_text(plan, encoding="utf-8")
-(work / "PLAN-midnight.md").write_text(
-    plan.replace(f"Updated: {today}", "Updated: 2099-06-01")
-        .replace("Target: none", "Target: 2099-06-12 target"), encoding="utf-8")
+midnight = (plan.replace(f"Updated: {today}", "Updated: 2099-06-01")
+                .replace("Target: none", "Target: 2099-06-12 target"))
+(work / "PLAN-midnight.md").write_text(midnight, encoding="utf-8")
+assert midnight.count("Vision: PLAN_GOAL ") == 1
+(work / "PLAN-midnight-no-milestone.md").write_text(
+    midnight.replace("Vision: PLAN_GOAL ", "PLAN_REPLACEMENT PLAN_GOAL ", 1), encoding="utf-8")
 
 
 def entry(name, path, machine="local"):
@@ -1194,6 +1197,83 @@ for bad in (work / "plan-bad-path", work / "plan-bad-name"):
     for machine in ("local", "remote"):
         result = check(bad.read_text(), f"--select={machine}")
         assert (result.returncode, result.stdout) == (2, ""), result
+
+vision, milestone = plan.split("\n## Big goal\n\n", 1)[1].splitlines()[:2]
+opening = f"{vision}\n{milestone}"
+assert plan.count(opening) == 1
+vision_120 = "Vision: " + "é" * 112
+milestone_120 = "Next milestone: " + "x" * 104
+# The raw vision is over the limit even though masking shortens it in the overview.
+vision_121 = "Vision: " + "x" * 97 + "@example.invalid"
+assert (len(vision_120), len(milestone_120), len(vision_121)) == (120, 120, 121)
+
+bad_openings = {
+    "no-vision": milestone,
+    "no-milestone": vision,
+    "reversed": f"{milestone}\n{vision}",
+    "blank-between": f"{vision}\n\n{milestone}",
+    "text-between": f"{vision}\nPLAN_BETWEEN\n{milestone}",
+    "text-before": f"PLAN_BEFORE\n{opening}",
+    "empty-vision": f"Vision:   \n{milestone}",
+    "empty-milestone": f"{vision}\nNext milestone:   ",
+    "vision-case": f"{vision.replace('Vision:', 'vision:', 1)}\n{milestone}",
+    "milestone-case": f"{vision}\n{milestone.replace('Next milestone:', 'Next Milestone:', 1)}",
+    "vision-no-colon": f"{vision.replace('Vision:', 'Vision', 1)}\n{milestone}",
+    "milestone-no-colon": f"{vision}\n{milestone.replace('Next milestone:', 'Next milestone', 1)}",
+    "vision-no-space": f"{vision.replace('Vision: ', 'Vision:', 1)}\n{milestone}",
+    "milestone-no-space": f"{vision}\n{milestone.replace('Next milestone: ', 'Next milestone:', 1)}",
+    "vision-121": f"{vision_121}\n{milestone}",
+    "milestone-121": f"{vision}\n{milestone_120}x",
+}
+milestone_examples = []
+example_target = dt.date(2099, 4, 19)
+example_days = (example_target - today).days
+clean_fields = f"target=none days_left=- updated_age=0d {stats}"
+example_fields = f"target={example_target} target days_left={example_days} updated_age=0d {stats}"
+later = today + dt.timedelta(days=9)
+dated_clean = plan.replace("Target: none", f"Target: {later} commitment", 1)
+dated_fields = f"target={later} commitment days_left=9 updated_age=0d {stats}"
+cases = {
+    "template-example": (template.replace("Updated: YYYY-MM-DD", f"Updated: {today}"),
+                         f"{example_fields} {'DATE' if example_days <= 7 else 'OK'}"),
+    "width-120-with-body": (plan.replace(opening, f"  {vision_120}  \n  {milestone_120}  ", 1),
+                            f"{clean_fields} OK"),
+    "dated-clean": (dated_clean, f"{dated_fields} OK"),
+    "dated-only-nomilestone": (dated_clean.replace(opening, milestone, 1), f"{dated_fields} NOMILESTONE"),
+}
+cases.update((name, (plan.replace(opening, replacement, 1), f"{clean_fields} NOMILESTONE"))
+             for name, replacement in bad_openings.items())
+with os.fdopen(os.memfd_create("supervisor-milestone-fixture"), "w+b") as data:
+    fd = data.fileno()
+    path = f"/proc/self/fd/{fd}"
+    for name, (content, expected) in cases.items():
+        data.seek(0)
+        data.truncate()
+        data.write(content.encode())
+        data.flush()
+        row = expect_row(name, path, expected, fds=(fd,))
+        milestone_examples.append(row)
+        if name == "dated-only-nomilestone":
+            overview = check(entry(name, path), "--overview", fds=(fd,))
+            expected_details = [
+                "    About: PLAN_ABOUT <email> / Second opening line <nsec>",
+                f"    Big goal: {milestone}",
+                "    Current: PLAN_CURRENT reconcile lists. (stage: Reconcile the lists)",
+                "    Next: PLAN_NEXT " + "x" * 100 + " <email> x",
+                "      PLAN_STAGE <email>: done",
+                "      Reconcile the lists: in progress",
+                "      Confirm the inventory: not started",
+            ]
+            assert (overview.returncode, overview.stdout.splitlines(), overview.stderr) == (
+                0, [row.rstrip("\n"), *expected_details], ""), (name, overview)
+
+combined = dated.replace(f"Updated: {today}", f"Updated: {old}", 1).replace(opening, milestone, 1)
+variant.write_text(combined, encoding="utf-8")
+milestone_examples.append(expect_row("combined-flags", variant,
+    f"target={soon} commitment days_left=2 updated_age=4d {stats} {tmp}STALE DATE NOMILESTONE"))
+variant.write_text(combined.replace(f"Updated: {old}", f"Updated: {soon}", 1), encoding="utf-8")
+milestone_examples.append(expect_row("unreadable-opening", variant, f"{no_stats} {tmp}UNREADABLE"))
+print("".join(milestone_examples), end="")
 PY
 then
   pass 'plan rows count stages and owner items, distinguish flags and reject malformed plans and registry rows'
@@ -1367,6 +1447,35 @@ if [[ $scan_rc -eq 0 && $(cat "$plan_state/plans-summary-day") == 2099-06-05 &&
   pass 'the next UTC round publishes both reclassified rows and releases the summary'
 else
   fail 'release summary after rechecking on the new UTC date' "exit $scan_rc or due notice and updated flags disagree: $scan"
+fi
+
+clean_scan=$scan
+clean_rc=$scan_rc
+expected_overview=$(sed -e '/^  "\(local\|remote\)-midnight" /s/$/ NOMILESTONE/' \
+  -e 's/^    Big goal: Vision: PLAN_GOAL /    Big goal: PLAN_REPLACEMENT PLAN_GOAL /' "$overview")
+printf 'local-midnight\tlocal\t%s\tfixture-session\nremote-midnight\tremote\t%s\tfixture-session\n' \
+  "$WORK/PLAN-midnight-no-milestone.md" "$WORK/PLAN-midnight-no-milestone.md" > "$registry"
+scan_rc=0
+scan=$(bash -x "$HERE/scan-round.sh" 2> "$WORK/milestone-stderr") || scan_rc=$?
+midnight_plan_row() {
+  awk -v heading="##### $1: plans" -v project="  \"$1-midnight\" " \
+    '/^##### / { active = $0 == heading } active && index($0, project) == 1' <<< "$2"
+}
+for machine in local remote; do
+  clean_row=$(midnight_plan_row "$machine" "$clean_scan")
+  flagged_row=$(midnight_plan_row "$machine" "$scan")
+  if [[ -n $clean_row && $flagged_row == "$clean_row NOMILESTONE" ]]; then
+    printf '%s\n' "$flagged_row"
+    pass "$machine plans section adds NOMILESTONE to the existing fixture row"
+  else
+    fail "$machine plans section reports NOMILESTONE" 'missing flag or the rest of the row differed'
+  fi
+done
+if [[ $scan_rc -eq $clean_rc && $scan_rc -eq 0 && $scan != *PLAN_* &&
+      $(cat "$WORK/milestone-stderr") != *PLAN_* && $(cat "$overview") == "$expected_overview" ]]; then
+  pass 'NOMILESTONE preserves round exit and private overview rendering without exposing opening text'
+else
+  fail 'NOMILESTONE round exit, overview or privacy' "exit $scan_rc (clean $clean_rc), changed overview or leaked text"
 fi
 
 printf '\nsession-supervisor.test: %s passed, %s failed\n' "$PASS" "$FAIL"
