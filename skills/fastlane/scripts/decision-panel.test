@@ -10,11 +10,11 @@ write_ballot() {
   local seat=$1 pick=$2 rank remaining
   mkdir -p "$WORK/panel/$seat"
   rank=$pick
-  for remaining in A B C; do
+  for remaining in ${PANEL_OPTIONS:-A B C}; do
     if [ "$remaining" != "$pick" ]; then rank="$rank $remaining"; fi
   done
-  printf 'PICK: %s\nRANKING: %s\nCAN LIVE WITH: A C\nARGUMENT: %s gives the best result.\n' \
-    "$pick" "$rank" "$pick" > "$WORK/panel/$seat/answer.md"
+  printf 'PICK: %s\nRANKING: %s\nCAN LIVE WITH: %s\nARGUMENT: %s gives the best result.\n' \
+    "$pick" "$rank" "${PANEL_ACCEPTABLE:-A C}" "$pick" > "$WORK/panel/$seat/answer.md"
   echo 'success exited 0' > "$WORK/panel/$seat/exit"
 }
 
@@ -22,10 +22,10 @@ check_tally() {
   local name=$1 counts=$2 expected=$3
   shift 3
   # PANEL_SEATS, when set, is the launch's seats file; states then follow its seats in order.
-  local seats=(${PANEL_SEATS:-opus astra sol grok fable}) seat state index=0 actual rc prefix= lines=2
+  local seats=(${PANEL_SEATS:-opus astra sol grok fable}) seat state index=0 rc prefix= lines=2 unparsed= preface i
   rm -rf "$WORK/panel"
   mkdir "$WORK/panel"
-  printf 'A\nB\nC\n' > "$WORK/panel/options"
+  printf '%s\n' ${PANEL_OPTIONS:-A B C} > "$WORK/panel/options"
   if [ -n "${PANEL_SEATS:-}" ]; then
     echo "$PANEL_SEATS" > "$WORK/panel/seats"
     if [[ " $PANEL_SEATS " != *" astra "* ]]; then prefix=$'Not seated: astra\n' lines=3; fi
@@ -35,6 +35,56 @@ check_tally() {
     seat=${seats[index++]}
     case $state in
       A|B|C) write_ballot "$seat" "$state" ;;
+      preamble) write_ballot "$seat" B; sed -i '1i I read the brief.\n' "$WORK/panel/$seat/answer.md" ;;
+      prose) write_ballot "$seat" A
+        sed -i '1i I read the brief.\n' "$WORK/panel/$seat/answer.md"
+        printf '\nMore about A.\n\nOne more reason.\n' >> "$WORK/panel/$seat/answer.md" ;;
+      fence) write_ballot "$seat" A; sed -i '1i ```text' "$WORK/panel/$seat/answer.md"
+        printf '%s\n' '```' >> "$WORK/panel/$seat/answer.md" ;;
+      spaces) write_ballot "$seat" A; sed -i 's/$/   /' "$WORK/panel/$seat/answer.md" ;;
+      conflict) write_ballot "$seat" B; printf 'PICK: A\n' >> "$WORK/panel/$seat/answer.md" ;;
+      revised-pick) write_ballot "$seat" A; printf 'PICK: B (on reflection)\n' >> "$WORK/panel/$seat/answer.md" ;;
+      punctuated-pick) write_ballot "$seat" A; printf 'PICK: B.\n' >> "$WORK/panel/$seat/answer.md" ;;
+      quoted-conflict|quoted-agreement|quoted-dash|quoted-bold|quoted-italic-dash|quoted-italic-option|quoted-dash-inside-italics)
+        if [ "$state" = quoted-agreement ]; then write_ballot "$seat" A; else write_ballot "$seat" B; fi
+        case $state in
+          quoted-dash) sed -i '1s/$/-- after reconsidering/' "$WORK/panel/$seat/answer.md" ;;
+          quoted-bold) sed -i '1s/B$/\*\*B\*\*/' "$WORK/panel/$seat/answer.md" ;;
+          quoted-italic-dash) sed -i '1s/B$/_B_--after reconsidering/' "$WORK/panel/$seat/answer.md" ;;
+          quoted-italic-option) sed -i '1s/B$/_Option B_/' "$WORK/panel/$seat/answer.md" ;;
+          quoted-dash-inside-italics) sed -i '1s/B$/_B-_ (after reconsidering)/' "$WORK/panel/$seat/answer.md" ;;
+        esac
+        printf '%s\n' 'Opus voted as follows.' '```text' 'PICK: A' 'RANKING: A B' \
+          'CAN LIVE WITH: A B' 'ARGUMENT: I prefer A.' '```' 'I read the full brief.' \
+          'I weighed the tradeoffs.' 'Here is my own ballot.' > "$WORK/preface"
+        cat "$WORK/preface" "$WORK/panel/$seat/answer.md" > "$WORK/answer"
+        mv "$WORK/answer" "$WORK/panel/$seat/answer.md" ;;
+      late-pick)
+        write_ballot "$seat" A
+        for ((i=0; i<20; i++)); do printf 'Further reasoning.\n'; done >> "$WORK/panel/$seat/answer.md"
+        printf 'PICK: B (after reconsidering)\n' >> "$WORK/panel/$seat/answer.md" ;;
+      code-pick) write_ballot "$seat" A; printf '%s\n' 'PICK: `B`' >> "$WORK/panel/$seat/answer.md" ;;
+      italic-pick) write_ballot "$seat" A; printf 'PICK: _B_\n' >> "$WORK/panel/$seat/answer.md" ;;
+      bracketed-pick) write_ballot "$seat" A; printf 'PICK: (B)\n' >> "$WORK/panel/$seat/answer.md" ;;
+      quoted-pick) write_ballot "$seat" A; printf 'PICK: "B"\n' >> "$WORK/panel/$seat/answer.md" ;;
+      prefixed-pick) write_ballot "$seat" A; printf 'PICK: Option B\n' >> "$WORK/panel/$seat/answer.md" ;;
+      annotation-mentions-another) write_ballot "$seat" A; printf 'PICK: A (rather than B)\n' >> "$WORK/panel/$seat/answer.md" ;;
+      lowercase-pick) write_ballot "$seat" A; printf 'PICK: b\n' >> "$WORK/panel/$seat/answer.md" ;;
+      empty-pick) write_ballot "$seat" A; printf 'PICK: \n' >> "$WORK/panel/$seat/answer.md" ;;
+      order) write_ballot "$seat" B; sed -i '1{h;d;};2G' "$WORK/panel/$seat/answer.md" ;;
+      gap) write_ballot "$seat" B; sed -i '2i\ ' "$WORK/panel/$seat/answer.md" ;;
+      invalid-pick) write_ballot "$seat" B; sed -i 's/PICK: B/PICK: X/' "$WORK/panel/$seat/answer.md" ;;
+      wrong-lead) write_ballot "$seat" B; sed -i 's/PICK: B/PICK: A/' "$WORK/panel/$seat/answer.md" ;;
+      short-rank) write_ballot "$seat" B; sed -i 's/RANKING:.*/RANKING: B A/' "$WORK/panel/$seat/answer.md" ;;
+      duplicate-acceptable) write_ballot "$seat" B; sed -i 's/CAN LIVE WITH:.*/CAN LIVE WITH: A A/' "$WORK/panel/$seat/answer.md" ;;
+      invalid-utf8) write_ballot "$seat" B; sed -i '$s/$/\xff/' "$WORK/panel/$seat/answer.md" ;;
+      window-edge|below-window)
+        write_ballot "$seat" A
+        preface=9
+        if [ "$state" = below-window ]; then preface=10; fi
+        for ((i=0; i<preface; i++)); do printf 'Context.\n\n'; done > "$WORK/preface"
+        cat "$WORK/preface" "$WORK/panel/$seat/answer.md" > "$WORK/answer"
+        mv "$WORK/answer" "$WORK/panel/$seat/answer.md" ;;
       -) ;;
       failed) write_ballot "$seat" B; echo 'exit-code exited 1' > "$WORK/panel/$seat/exit" ;;
       pending) write_ballot "$seat" B; rm "$WORK/panel/$seat/exit" ;;
@@ -42,19 +92,66 @@ check_tally() {
       malformed) write_ballot "$seat" B; sed -i 's/RANKING:.*/RANKING: B A A/' "$WORK/panel/$seat/answer.md" ;;
       unknown) write_ballot "$seat" B; sed -i 's/CAN LIVE WITH:.*/CAN LIVE WITH: X/' "$WORK/panel/$seat/answer.md" ;;
       limit) write_ballot "$seat" B; printf "You've hit your limit · resets at 9am\n" > "$WORK/panel/$seat/answer.md" ;;
+      empty) write_ballot "$seat" B; : > "$WORK/panel/$seat/answer.md" ;;
+      notice-edge) write_ballot "$seat" B; printf 'No ballot.\n\nI considered PICK: B.\n%0366d' 0 > "$WORK/panel/$seat/answer.md" ;;
+      long-lines) write_ballot "$seat" B; printf 'I pick B.\nHere are my reasons.\nFirst reason.\nSecond reason.\n' > "$WORK/panel/$seat/answer.md" ;;
+      long-chars) write_ballot "$seat" B; printf '%0401d' 0 > "$WORK/panel/$seat/answer.md" ;;
+      unseated) write_ballot astra B; sed -i 's/RANKING:.*/RANKING: B/' "$WORK/panel/astra/answer.md" ;;
     esac
   done
-  actual=$("$HERE/decision-panel.py" collect 0 "$WORK/panel"); rc=$?
+  "$HERE/decision-panel.py" collect 0 "$WORK/panel" > "$WORK/actual"; rc=$?
   if [ "$expected" != OWNER_DECISION ]; then
     expected="$expected accepted under the owner's 2026-11-05 panel rule"
   fi
-  expected=$(printf '%sCounts (%s answering): %s\nVERDICT: %s' "$prefix" "${counts%% *}" "${counts#* }" "$expected")
-  if [ "$rc" = 0 ] && [ "$actual" = "$expected" ] && [ "$(tail -n "$lines" "$WORK/panel/synthesis.md")" = "$expected" ]; then
+  if [ -n "${PANEL_UNPARSED:-}" ]; then unparsed=", $PANEL_UNPARSED"; fi
+  printf '%sCounts (%s answering%s): %s\nVERDICT: %s\n' \
+    "$prefix" "${counts%% *}" "$unparsed" "${counts#* }" "$expected" > "$WORK/expected"
+  if [ "$rc" = 0 ] && cmp -s "$WORK/actual" "$WORK/expected" &&
+     tail -n "$lines" "$WORK/panel/synthesis.md" | cmp -s - "$WORK/expected"; then
     PASS=$((PASS+1)); printf '  ok   %s\n' "$name"
+    if [ "${PANEL_SHOW_TALLY:-}" = 1 ]; then cat "$WORK/actual"; fi
   else
-    FAIL=$((FAIL+1)); printf '  FAIL %s (exit %s)\n       expected: %s\n       actual: %s\n' "$name" "$rc" "$expected" "$actual"
+    FAIL=$((FAIL+1)); printf '  FAIL %s (exit %s)\n       expected: %s\n       actual: %s\n' \
+      "$name" "$rc" "$(cat "$WORK/expected")" "$(cat "$WORK/actual")"
   fi
 }
+
+PANEL_OPTIONS='A B' PANEL_ACCEPTABLE=B PANEL_SEATS='opus sol grok neon' PANEL_SHOW_TALLY=1 \
+  check_tally 'a preamble cannot turn a 2–2 tie into an accept' '4 A=2 B=2' OWNER_DECISION A preamble A B
+PANEL_SEATS='opus sol grok neon' PANEL_SHOW_TALLY=1 \
+  check_tally 'surrounding prose leaves both agreeing votes counted' '2 A=2 B=0 C=0' A A prose
+if grep -qx -- '- sol picked A. A gives the best result.' "$WORK/panel/synthesis.md" &&
+   ! grep -q 'More about A\|One more reason' "$WORK/panel/synthesis.md"; then
+  PASS=$((PASS+1)); printf '  ok   synthesis uses only the argument line\n'
+else
+  FAIL=$((FAIL+1)); printf '  FAIL synthesis uses only the argument line\n'
+fi
+check_tally 'a code fence around the ballot is tolerated' '2 A=2 B=0 C=0' A A fence
+check_tally 'trailing spaces are tolerated' '2 A=2 B=0 C=0' A A spaces
+check_tally 'a ballot can start on the tenth non-empty line' '2 A=2 B=0 C=0' A A window-edge
+
+PANEL_SEATS='opus sol grok neon' PANEL_UNPARSED='1 unparsed: sol' PANEL_SHOW_TALLY=1 \
+  check_tally 'conflicting picks: unparsed sol blocks a 2 of 3 accept' '3 A=2 B=1 C=0' OWNER_DECISION A conflict A B
+PANEL_OPTIONS='A B' PANEL_ACCEPTABLE=B PANEL_SEATS='opus sol grok neon' \
+  PANEL_UNPARSED='1 unparsed: sol' PANEL_SHOW_TALLY=1 \
+  check_tally 'quoted ballot conflicts with the reader’s ballot starting on line 11' \
+    '3 A=2 B=1' OWNER_DECISION A quoted-conflict A B
+PANEL_OPTIONS='A B' PANEL_ACCEPTABLE=B PANEL_SEATS='opus sol grok neon' \
+  check_tally 'a later ballot with the same pick still counts once' '2 A=2 B=0' A A quoted-agreement
+for state in quoted-dash quoted-bold quoted-italic-dash quoted-italic-option quoted-dash-inside-italics; do
+  PANEL_OPTIONS='A B' PANEL_ACCEPTABLE=B PANEL_SEATS='opus sol grok neon' PANEL_UNPARSED='1 unparsed: sol' \
+    check_tally "$state: Sol's later conflicting pick makes the quote unparsed" '3 A=2 B=1' OWNER_DECISION A "$state" A B
+done
+for state in revised-pick punctuated-pick late-pick code-pick italic-pick bracketed-pick quoted-pick prefixed-pick \
+  annotation-mentions-another lowercase-pick empty-pick order gap invalid-pick wrong-lead short-rank malformed \
+  unknown duplicate-acceptable invalid-utf8 below-window long-lines long-chars; do
+  PANEL_SEATS='opus sol grok neon' PANEL_UNPARSED='1 unparsed: sol' \
+    check_tally "$state: unparsed sol blocks a 2 of 3 accept" '3 A=2 B=1 C=0' OWNER_DECISION A "$state" A B
+done
+for state in limit empty notice-edge failed pending unseated; do
+  PANEL_SEATS='opus sol grok neon' \
+    check_tally "$state: a missing ballot leaves the unanimous votes accepted" '2 A=2 B=0 C=0' A A "$state" A
+done
 
 check_tally 'zero answers go to the owner' '0 A=0 B=0 C=0' OWNER_DECISION
 check_tally 'one answering reader is unanimous even without opus' '1 A=0 B=1 C=0' B - B
@@ -84,11 +181,15 @@ else
   FAIL=$((FAIL+1)); printf '  FAIL late fable cannot change a published verdict (exit %s): %s\n' "$rc" "$actual"
 fi
 
-check_tally 'failed and malformed answers are missing' '1 A=1 B=0 C=0' A A failed malformed unknown launch-failed
-if grep -qx -- '- opus picked A. A gives the best result.' "$WORK/panel/synthesis.md"; then
-  PASS=$((PASS+1)); printf '  ok   synthesis includes the pick and argument\n'
+PANEL_UNPARSED='2 unparsed: sol grok' \
+  check_tally 'failed answers are missing and malformed answers block acceptance' '1 A=1 B=0 C=0' \
+    OWNER_DECISION A failed malformed unknown launch-failed
+if grep -qx -- '- opus picked A. A gives the best result.' "$WORK/panel/synthesis.md" &&
+   grep -qx -- '- sol had an answer that did not parse as a ballot.' "$WORK/panel/synthesis.md" &&
+   grep -qx -- '- astra had no valid completed ballot.' "$WORK/panel/synthesis.md"; then
+  PASS=$((PASS+1)); printf '  ok   synthesis includes the argument and distinguishes unparsed and missing seats\n'
 else
-  FAIL=$((FAIL+1)); printf '  FAIL synthesis includes the pick and argument\n'
+  FAIL=$((FAIL+1)); printf '  FAIL synthesis includes the argument and distinguishes unparsed and missing seats\n'
 fi
 
 rm "$WORK/panel/launch-complete" "$WORK/panel/synthesis.md"
@@ -114,6 +215,7 @@ printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/sleep"
 chmod +x "$WORK/bin/systemctl" "$WORK/bin/sleep"
 
 touch "$WORK/panel/launch-complete"
+rm "$WORK/panel/sol/answer.md" "$WORK/panel/grok/answer.md"
 printf 'fastlane-fixture-astra\n' > "$WORK/panel/astra/unit"
 rm "$WORK/panel/astra/exit"
 for state in unreachable active inactive; do

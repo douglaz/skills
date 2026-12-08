@@ -340,6 +340,12 @@ including when the decision goes to the owner. Later collections return the publ
 
 Each ballot gives a pick, a full ranking, the options the reader can live with, and its strongest
 argument. The tally counts picks from valid, completed ballots, including fable if ready when collected.
+A ballot starts at the first run of the four consecutive ballot labels within the first ten non-empty
+lines, and the tally ignores surrounding text apart from additional `PICK:` lines. A completed answer
+is unparsed and sends the question to the owner if it has labels without a valid ballot, any `PICK:`
+whose trimmed value differs from the selected pick, or label-free text beyond a short notice of at
+most three non-empty lines and 400 characters.
+The counts line names each unparsed seat so you can open that seat's answer.
 A limit line, a failed unit or a missing answer contributes no vote. A unanimous nonempty panel is
 accepted; without astra (the default seats), only when opus is in it and at least two answered. A split of 2 of 3, 3 of 4 or 4 of 5 is accepted only when opus picked the majority option.
 Other splits and an empty panel go to the owner. Collect prints the counts and verdict and writes
