@@ -179,6 +179,12 @@ def report(project, path, today, args, mask):
             days_left = (date - today).days
             if days_left <= args.date_days and status_counts["not started"]:
                 flags.append("DATE")
+        goal_opening = plan.opening[1][:2]
+        prefixes = ("Vision: ", "Next milestone: ")
+        if len(goal_opening) != len(prefixes) or any(
+                not line.startswith(prefix) or not (len(prefix) < len(line) <= DETAIL_WIDTH)
+                for line, prefix in zip(goal_opening, prefixes)):
+            flags.append("NOMILESTONE")
     name = json.dumps(mask(project), ensure_ascii=False)
     stages = " ".join(f"{status.replace(' ', '_')}={count}" for status, count in zip(STATUSES, counts))
     print(f"  {name} target={target} days_left={days_left} updated_age={age} "
