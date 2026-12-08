@@ -261,6 +261,8 @@ Scans Claude Code and Codex panes across machines for pending decisions, open di
 and idle work. It also checks Claude Code transcripts for questions missed by pane scans
 and can relay answers into guarded Claude Code panes.
 The scan reports headless sessions and subagents stalled on a model request or limit retry.
+With a plan registry, it also flags missing, misplaced, stale or unreadable plans and near or overdue
+targets with stages still to start. It keeps a private overview for the daily owner summary.
 
 ```text
 /session-supervisor check the other sessions for anything that needs me

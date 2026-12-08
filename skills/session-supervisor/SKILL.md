@@ -31,6 +31,17 @@ on an unraised question is the failure this skill exists to prevent.
 - **Fleet file** `~/.config/session-supervisor/fleet`: one line per machine. Use `local` or `name local` for this
   machine and `name ssh-target` for a remote machine. For example `remote example.invalid`.
   The scripts read it; nothing else is hardcoded.
+- **Plan registry** `plans.tsv` beside the fleet file: one row per project, with four tab-separated fields
+  in this order: project name, fleet machine name, absolute plan path on that machine, session name.
+  Leave out the header. Blank lines and lines starting with `#` are ignored. Use unique project names
+  and match each machine name to an entry in the fleet file. Remove the registry when no projects are
+  registered. To update it, write the new rows to a file beside it and rename that file over `plans.tsv`
+  so a round can read a complete registry during edits.
+  Fields may contain spaces. Keep them on one line and use tabs only as separators. Invented example
+  (the gaps are tabs):
+  ```text
+  Tool inventory	local	/srv/workshop/notes/PLAN.md	inventory-session
+  ```
 - **Optional** `~/.config/session-supervisor/extra-checks.sh` (executable): machine-specific checks that run first
   in every round, such as account-switcher logs. Keep secrets out of its output.
 - **Recurring check:** a 30-minute cron (CronCreate, or `/loop 30m …`) with a prompt like: *"Check the other
@@ -86,7 +97,7 @@ Run these each round, in one batch where they don't depend on each other:
 1. **ListAgents.** It shows which sessions are `running` or `idle`. Many rows are `offline` duplicates of an
    earlier run of the same name; ignore those. The live row is the one to message.
 2. **`scripts/scan-round.sh > <scratch>/round.out`**, then read it, or grep it for
-   `^#####|DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|^\s+> |✻|●`. Redirect to a file: the output is long, and
+   `^#####|DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|MISSING|TMP|STALE|DATE|UNREADABLE|daily owner summary|^\s+> |✻|●`. Redirect to a file: the output is long, and
    a pipe through `tail` hides failures. Check the scan exit before filtering its output. Per machine it gives:
    - **panes:** the last status lines of each Claude Code or Codex pane. `DIALOG` means a permission prompt or picker is open.
      `STALL` means the visible tail shows a limit retry.
@@ -97,6 +108,8 @@ Run these each round, in one batch where they don't depend on each other:
    - **stalled sessions:** headless Claude Code sessions and subagents written within 12 hours that show a limit retry
      or have a pending model request and a transcript quiet for at least 20 minutes. Rows give routing details.
      After any usage limit, account switch or limit reset, read this section in that round and in the next one.
+   - **plans** shows project targets, days left, update age, stage counts, owner-item counts and flags. The round
+     writes a private plan overview in the local state folder and reports when the daily owner summary is due.
 3. **When a line is cut off,** read the whole message:
    `ssh <target> "python3 -I - .claude/projects <id>" < scripts/last-message.py`, with the id in parentheses from
    the `[ASKS]` row. Use `python3 -I scripts/last-message.py ~/.claude/projects <id>` locally. Or capture more
@@ -105,10 +118,11 @@ Run these each round, in one batch where they don't depend on each other:
 
 | Bucket | Signs | What you do this round |
 |---|---|---|
-| Needs the owner | an `[ASKS]` line, "waiting on your decision", "may I", a merge or deploy go, a sign-in | Raise it (next section), even if you raised it before and it is still open |
+| Needs the owner | an `[ASKS]` line, "waiting on your decision", "may I", a merge or deploy go, a sign-in, or `DATE` while the session drains a backlog or works on no stage | Raise it even if you raised it before and it is still open |
 | Permission prompt | `DIALOG`, "Do you want to proceed", a numbered picker | Tell the owner which session and what it asks. Don't answer it (see Permission prompts) |
 | Failure or stall | "failed", exit codes other than 0 on real work, an expired wait with no re-arm, "Usage limit reached", a stalled sessions row or `STALL` | Route transcript stalls to the owning session and handle a pane retry as described below. For other failures, check that the session has seen it and tell the owner if it has yet to see it or can't recover |
-| Idle, next step approved | finished a packet and its lane continues (next scoped packet, next ready P0/P1 the owner already authorised) | Tell it to proceed (Relaying) and report that in one line |
+| Plan needs attention | `MISSING`, `TMP`, `STALE` or `UNREADABLE` | Ask the owning session to write or refresh the plan using the template |
+| Idle, next step approved | the plan has an approved stage left, or the session finished a packet and its lane continues | Tell it to proceed (Relaying) and report that in one line |
 | Idle, nothing approved | done, and no next step anyone authorised | Ask the owner what it should do next, with a recommendation |
 | Idle by the owner's choice | the owner put it on hold, or its next step is the owner's own action (test on a phone, a sign-in) | Report once. Repeat only if it becomes stale or blocks something |
 | Working | `running`, a spinner, a live wait | Nothing. Report only real progress milestones |
@@ -142,6 +156,27 @@ Run these each round, in one batch where they don't depend on each other:
    owner's own action, or idle by the owner's choice. Never count an idle session with an unraised question or an
    approved next step as "nothing new", and never let a finished packet's report end the matter: the next
    question is "what does it do now?".
+
+## Big picture
+
+- Answer “what’s the plan?” from `plans-overview` first, then consult the project's own plan if more detail is
+  needed. The overview lives under `${XDG_STATE_HOME:-$HOME/.local/state}/session-supervisor`.
+  When it shows that plan checks failed or the check time is from a prior UTC date, give that original
+  check time. Verify time-sensitive counts and dates before relaying them as current.
+- Check each peer report ends with a plan line naming the stage it serves (or `none`), the target, and days
+  left if dated. Ask for the plan line when it is absent.
+- Tell an idle session with approved steps left to proceed with its next stage. When `DATE` appears and the
+  session is draining a backlog or working on no stage, ask the owner which work should take priority.
+- For `MISSING`, `TMP`, `STALE` or `UNREADABLE`, ask the owning session to write or refresh its own plan. Point
+  it to the four opening sections in [the plan template](references/plan-template.md). The owning session makes
+  all plan edits and keeps the plan linked from its brief and memory.
+- At the first round after 00:00 UTC, look for `daily owner summary is due`. The notice stays pending
+  until a round collects the complete overview for the current UTC date. A failed plan round keeps any
+  previous complete overview. Send the summary only when the notice is present and the `Plans checked`
+  date in the overview matches the current UTC date. Send the owner a short
+  summary per project with **About**, **Big goal**, **Current** and **Next**, including the current stage and
+  its status. Use `plans-overview` as the source. Keep the overview in the supervisor's private state folder.
+  For the daily summary, do not open other projects' plans.
 
 ## Raising a decision
 
@@ -228,9 +263,10 @@ owner and the session that owns the fix. Anything outside what the owner approve
 
 | Script | What it does |
 |---|---|
-| `scripts/scan-round.sh [FLEET] [HOURS]` | Reports pane tails, masked question lines and stalled sessions per machine. Writes the local `last-round` heartbeat after attempting every host |
+| `scripts/scan-round.sh [FLEET] [HOURS]` | Reports pane tails, masked question lines, stalled sessions and plan counts per machine. Writes the private plan overview and local `last-round` heartbeat |
 | `scripts/idle-questions.py PROJECTS_DIR [HOURS]` | Last-message age and question lines for each interactive Claude Code session (`entrypoint` cli). Prints no tool output |
 | `scripts/stalled-sessions.py PROJECTS_DIR [MINUTES] [HOURS]` | Reports routing details for headless Claude Code sessions and subagents in limit retry or waiting on a model request. Defaults to 20 minutes quiet and a 12-hour lookback |
+| `scripts/plan-status.py [--overview] [--stale-days N] [--date-days N]` | Reads registry rows for one machine on stdin. Uses Linux `/proc/self/fd` to check the opened plan's location. Flags plans older than 3 days and dated targets within 7 days or past with a stage still to start. The overview mode includes short masked text for the private overview file |
 | `scripts/last-message.py PROJECTS_DIR ID` | The full last assistant message of one session |
 | `scripts/relay.sh TARGET %N "TEXT"` | Types text into a Claude Code pane after the dialog and composer checks. Base64 preserves quoting in transit |
 | `scripts/watchdog.sh [--once\|--check]` | Checks round age and pane state. Uses the relay's composer checks for a round request, rechecks an expired question dialog before Escape, and can push standby heartbeats. `--check` only prints the current state and round age |
