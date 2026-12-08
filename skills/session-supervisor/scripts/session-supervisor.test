@@ -1064,7 +1064,10 @@ plan = plan.replace("Target: 2099-04-19 target", "Target: none")
 about = ("PLAN_ABOUT about@example.invalid\nSecond opening line nsec1" + "q" * 10 + "\n"
          + "q" * 48 + " Third opening line\nPLAN_FOURTH")
 plan = plan.replace("This project catalogs the equipment available to a community workshop.", about)
-plan = plan.replace("Publish the first inventory,", "PLAN_GOAL Publish the first inventory,")
+plan = plan.replace("Vision: Every piece", "Vision: PLAN_GOAL Every piece")
+plan = plan.replace("Next milestone: The two equipment", "Next milestone: PLAN_MILESTONE The two equipment")
+plan = plan.replace("Publish the first inventory,", "PLAN_GOAL_BODY Publish the first inventory,")
+assert all(mark in plan for mark in ("PLAN_GOAL Every", "PLAN_MILESTONE", "PLAN_GOAL_BODY"))
 plan = plan.replace("Check that the two equipment lists agree on shared items.", "PLAN_CURRENT reconcile lists.")
 plan = plan.replace("Ask the workshop leads to confirm the reconciled inventory.",
                     "PLAN_NEXT " + "x" * 100 + " CLIPMAILPREFIX@example.invalid " + "x" * 40 + " PLAN_PAST_WIDTH")
@@ -1221,10 +1224,12 @@ fi
 if [[ $scan != *PLAN_* && $(cat "$WORK/plan-stderr") != *PLAN_* &&
       $details != *PLAN_BLOCKED* && $details != *PLAN_OWNER* &&
       $details != *PLAN_RISK* && $details != *PLAN_FOURTH* && $details != *PLAN_PAST_WIDTH* &&
+      $details != *PLAN_GOAL_BODY* &&
       $details != *CLIPMAIL* && $details != *nsec1* &&
       $details != *'Third opening line'* && $details != *'@example.invalid'* ]] &&
    grep -Fxq '    About: PLAN_ABOUT <email> / Second opening line <nsec>' <<< "$details" &&
-   grep -Fq '    Big goal: PLAN_GOAL' <<< "$details" &&
+   grep -Fq '    Big goal: Vision: PLAN_GOAL Every piece' <<< "$details" &&
+   grep -Fq ' / Next milestone: PLAN_MILESTONE The two equipment lists are reconciled, no date.' <<< "$details" &&
    grep -Fxq '    Current: PLAN_CURRENT reconcile lists. (stage: Reconcile the lists)' <<< "$details" &&
    grep -Eq '^    Next: PLAN_NEXT x{100} <email> x{0,3}$' <<< "$details" &&
    [[ $(grep -Fxc '      PLAN_STAGE <email>: done' <<< "$details") == 2 ]]; then
