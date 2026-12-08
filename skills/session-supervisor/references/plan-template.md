@@ -1,0 +1,55 @@
+# Project plan
+
+Updated: YYYY-MM-DD
+
+## About
+
+This project catalogs the equipment available to a community workshop.
+
+## Big goal
+
+Publish the first inventory, as agreed in `decisions/first-inventory.md`.
+
+Target: 2099-04-19 target
+
+| Stage | Status | Blocked on | Needs owner |
+|---|---|---|---|
+| Gather equipment lists | done | | |
+| Reconcile the lists | in progress | | |
+| Confirm the inventory | not started | | Confirm who can sign off |
+
+## Current task
+
+Check that the two equipment lists agree on shared items.
+
+Stage: Reconcile the lists
+
+## Next task
+
+Ask the workshop leads to confirm the reconciled inventory.
+
+## Needs the owner
+
+Confirm who can sign off on the first inventory.
+
+## Risks
+
+Equipment moves between rooms and some lists may be out of date.
+
+## Using this template
+
+Keep one `PLAN.md` per project outside `/var/tmp`. Link it from the top of the
+project brief and from its memory index. Keep the four opening sections to a few
+lines each. Update the plan when a stage changes, hits a block or needs an owner
+decision.
+
+Replace `YYYY-MM-DD` on the `Updated:` line with the date you updated the plan in UTC.
+The check reads this date below the title, the four opening headings
+in this order and their opening text, `Target:`, the stage table and `Stage:`.
+Use `Target: none` or `Target: YYYY-MM-DD target` (or `commitment` when committed).
+Keep the table directly after the target, with the four columns shown and a single
+line per stage. Stage names are unique and may not contain a pipe. Use `done`,
+`in progress`, `not started` or `blocked` for status. In the last column, leave
+the cell blank or use `none` when there is no owner item. Use `Stage: none` if
+the current task serves no stage. Everything else is free text, including the
+content under Needs the owner and Risks.

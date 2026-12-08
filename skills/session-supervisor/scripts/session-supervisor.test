@@ -70,13 +70,34 @@ fi
 shift 4
 if [ "$1" = -- ]; then shift; fi
 case "$1" in
-  fixture@host.invalid) cd "$HOME" && exec sh -c "$2" ;;
+  fixture@host.invalid)
+    if [ -f "$TMUX_TMPDIR/next-utc-second" ]; then
+      mv -- "$TMUX_TMPDIR/next-utc-second" "$TMUX_TMPDIR/utc-second" || exit 1
+    fi
+    cd "$HOME" && exec sh -c "$2"
+    ;;
   stalled@host.invalid)
     cd "$TMUX_TMPDIR/remote-home" || exit 1
     printf 'fixture transport reader@example.invalid nsec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n' >&2
     exec sh -c "$2"
     ;;
   no-projects.invalid) cd "$TMUX_TMPDIR/empty-host" && exec sh -c "$2" ;;
+  plan-failure.invalid)
+    cd "$HOME" || exit 1
+    case "$2" in *'supervisor program boundary'*) echo 'fixture plan check failed'; exit 1 ;; esac
+    exec sh -c "$2"
+    ;;
+  plan-move.invalid)
+    cd "$HOME" || exit 1
+    case "$2" in
+      *'supervisor program boundary'*)
+        if [ -f "$TMUX_TMPDIR/next-registry" ]; then
+          mv -- "$TMUX_TMPDIR/next-registry" "$HOME/.config/session-supervisor/plans.tsv" || exit 1
+        fi
+        ;;
+    esac
+    exec sh -c "$2"
+    ;;
   unreachable.invalid) echo 'fixture host unavailable' >&2; exit 255 ;;
   *) echo 'unexpected fixture host' >&2; exit 1 ;;
 esac
@@ -1010,6 +1031,337 @@ if [[ $scan_rc -eq 2 ]]; then
   pass 'scan without a fleet file exits 2'
 else
   fail 'scan without a fleet file exits 2' "exit $scan_rc: $scan"
+fi
+
+registry=$(dirname "$fleet")/plans.tsv
+plan_state="$XDG_STATE_HOME/session-supervisor"
+overview="$plan_state/plans-overview"
+date_command=$(command -v date)
+export SUPERVISOR_TEST_REAL_DATE="$date_command"
+cat > "$WORK/bin/date" <<'SH'
+#!/bin/sh
+if [ "$*" = '+%s' ]; then cat "$TMUX_TMPDIR/utc-second"; else exec "$SUPERVISOR_TEST_REAL_DATE" "$@"; fi
+SH
+chmod +x "$WORK/bin/date"
+
+if python3 -I - "$HERE" "$WORK" "$registry" <<'PY'
+import datetime as dt
+import os
+import subprocess
+import sys
+from pathlib import Path
+from runpy import run_path
+from unittest.mock import patch
+
+scripts, work, registry = map(Path, sys.argv[1:])
+today = dt.datetime.now(dt.timezone.utc).date()
+soon = today + dt.timedelta(days=2)
+old = today - dt.timedelta(days=4)
+template = (scripts.parent / "references/plan-template.md").read_text(encoding="utf-8")
+template, _, _ = template.partition("\n## Using this template\n")
+plan = template.replace("Updated: YYYY-MM-DD", f"Updated: {today}")
+plan = plan.replace("Target: 2099-04-19 target", "Target: none")
+about = ("PLAN_ABOUT about@example.invalid\nSecond opening line nsec1" + "q" * 10 + "\n"
+         + "q" * 48 + " Third opening line\nPLAN_FOURTH")
+plan = plan.replace("This project catalogs the equipment available to a community workshop.", about)
+plan = plan.replace("Publish the first inventory,", "PLAN_GOAL Publish the first inventory,")
+plan = plan.replace("Check that the two equipment lists agree on shared items.", "PLAN_CURRENT reconcile lists.")
+plan = plan.replace("Ask the workshop leads to confirm the reconciled inventory.",
+                    "PLAN_NEXT " + "x" * 100 + " CLIPMAILPREFIX@example.invalid " + "x" * 40 + " PLAN_PAST_WIDTH")
+plan = plan.replace("Gather equipment lists", "PLAN_STAGE stage@example.invalid")
+plan = plan.replace("| Confirm the inventory | not started | | Confirm who can sign off |",
+                    "| Confirm the inventory | not started | PLAN_BLOCKED | PLAN_OWNER |")
+plan = plan.replace("Equipment moves between rooms and some lists may be out of date.", "PLAN_RISK")
+fixture = work / "PLAN.md"
+fixture.write_text(plan, encoding="utf-8")
+(work / "PLAN-midnight.md").write_text(
+    plan.replace(f"Updated: {today}", "Updated: 2099-06-01")
+        .replace("Target: none", "Target: 2099-06-12 target"), encoding="utf-8")
+
+
+def entry(name, path, machine="local"):
+    return f"{name}\t{machine}\t{path}\tfixture-session\n"
+
+
+def check(rows, *options, fds=()):
+    return subprocess.run([sys.executable, "-I", scripts / "plan-status.py", *options],
+                          input=rows, encoding="utf-8", capture_output=True, pass_fds=fds)
+
+
+def expect_row(name, path, expected, *, fds=()):
+    result = check(entry(name, path), fds=fds)
+    line = f'  "{name}" {expected}\n'
+    assert (result.returncode, result.stdout, result.stderr) == (0, line, ""), (name, result)
+    return line
+
+
+stats = "done=1 in_progress=1 not_started=1 blocked=0 owner_items=1"
+no_stats = "target=unknown days_left=- updated_age=- done=- in_progress=- not_started=- blocked=- owner_items=-"
+tmp = "TMP " if fixture.is_relative_to("/var/tmp") else ""
+examples = []
+# The gate keeps scratch under /var/tmp. An anonymous file gives the clean case a real readable
+# plan with no /var/tmp path, without creating any files outside the fixture area.
+with os.fdopen(os.memfd_create("supervisor-plan-fixture"), "w+b") as clean:
+    clean.write(plan.encode())
+    clean.seek(0)
+    fd = clean.fileno()
+    examples.append(expect_row("clean", f"/proc/self/fd/{fd}",
+                               f"target=none days_left=- updated_age=0d {stats} OK", fds=(fd,)))
+    examples.append(expect_row("missing", "/proc/self/fd/-1", f"{no_stats} MISSING"))
+    examples.append(expect_row("temporary", f"/var/tmp/../..{fixture}",
+                               f"target=none days_left=- updated_age=0d {stats} TMP"))
+    clean.seek(0)
+    clean.truncate()
+    clean.write(plan.replace(f"Updated: {today}", f"Updated: {old}").encode())
+    clean.seek(0)
+    examples.append(expect_row("stale", f"/proc/self/fd/{fd}",
+                               f"target=none days_left=- updated_age=4d {stats} STALE", fds=(fd,)))
+    clean.seek(0)
+    clean.truncate()
+    dated = plan.replace("Target: none", f"Target: {soon} commitment")
+    clean.write(dated.encode())
+    clean.seek(0)
+    examples.append(expect_row("date", f"/proc/self/fd/{fd}",
+                               f"target={soon} commitment days_left=2 updated_age=0d {stats} DATE", fds=(fd,)))
+
+if tmp:
+    with fixture.open() as linked:
+        fd = linked.fileno()
+        expect_row("resolved-temporary", f"/proc/self/fd/{fd}",
+                   f"target=none days_left=- updated_age=0d {stats} TMP", fds=(fd,))
+    read_plan = run_path(str(scripts / "plan-status.py"))["read_plan"]
+    original_open = open
+    with os.fdopen(os.memfd_create("supervisor-link-fixture"), "w+b") as outside:
+        outside.write(plan.encode())
+        outside.seek(0)
+        directory = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            # The registered spelling is outside /var/tmp, even though the link lives in the fixture.
+            movable = Path(f"/proc/self/fd/{directory}/movable-link")
+            movable.symlink_to(f"/proc/self/fd/{outside.fileno()}")
+
+            def retargeting_open(path, *args, **kwargs):
+                if path == movable:
+                    movable.unlink()
+                    movable.symlink_to(fixture)
+                return original_open(path, *args, **kwargs)
+
+            flags = []
+            with patch("builtins.open", retargeting_open):
+                parsed = read_plan(movable, today, flags)
+            assert parsed is not None and flags == ["TMP"], ("symlink retarget", flags)
+        finally:
+            os.close(directory)
+
+variant = work / "variant.md"
+variant.write_text(dated.replace("not started", "in progress", 1), encoding="utf-8")
+expect_row("dated-started", variant, f"target={soon} commitment days_left=2 updated_age=0d "
+           f"done=1 in_progress=2 not_started=0 blocked=0 owner_items=1 {tmp.strip() or 'OK'}")
+
+malformed = {
+    "missing-title": ("# Project plan", "Missing a title"),
+    "missing-updated": (f"Updated: {today}", ""),
+    "bad-updated": (f"Updated: {today}", "Updated: 2099-02-31"),
+    "future-updated": (f"Updated: {today}", f"Updated: {soon}"),
+    "missing-target": ("Target: none", ""),
+    "bad-kind": ("Target: none", f"Target: {soon} deadline"),
+    "bad-table": ("|---|---|---|---|", "|---|---|---|"),
+    "bad-status": ("| in progress |", "| started |"),
+    "missing-stage": ("Stage: Reconcile the lists", ""),
+    "bad-stage": ("Stage: Reconcile the lists", "Stage: made-up stage"),
+    "empty-about": (about, ""),
+    "wrong-order": ("## About", "## Next task"),
+}
+for heading in ("About", "Big goal", "Current task", "Next task"):
+    malformed[f"no {heading}"] = (f"## {heading}\n", "")
+for name, (before, after) in malformed.items():
+    assert plan.count(before) == 1, (name, before)
+    variant.write_text(plan.replace(before, after, 1), encoding="utf-8")
+    expect_row(name, variant, f"{no_stats} {tmp}UNREADABLE")
+examples.append(expect_row("unreadable", variant, f"{no_stats} {tmp}UNREADABLE"))
+(work / "plan-examples").write_text("".join(examples), encoding="utf-8")
+print("".join(examples), end="")
+
+hostile = f'$(touch "{work / "plan-executed"}") \'quoted\''
+registry.write_text(entry(f"local-plan {hostile}", fixture) + entry(f"remote-plan {hostile}", fixture, "remote"),
+                    encoding="utf-8")
+(work / "plan-bad-path").write_text(entry("option-path", "--overview", "remote"), encoding="utf-8")
+(work / "plan-bad-name").write_text(entry("malformed\nproject", fixture), encoding="utf-8")
+for bad in (work / "plan-bad-path", work / "plan-bad-name"):
+    for machine in ("local", "remote"):
+        result = check(bad.read_text(), f"--select={machine}")
+        assert (result.returncode, result.stdout) == (2, ""), result
+PY
+then
+  pass 'plan rows count stages and owner items, distinguish flags and reject malformed plans and registry rows'
+else
+  fail 'plan rows and registry validation' 'fixture status or rejection differed'
+fi
+
+printf 'local\nremote fixture@host.invalid\n' > "$fleet"
+"$date_command" -u -d '2099-06-01 00:00:01' +%s > "$WORK/utc-second"
+printf '2099-05-31\n' > "$plan_state/plans-summary-day"
+scan_rc=0
+scan=$(TZ=Pacific/Honolulu bash -x "$HERE/scan-round.sh" 2> "$WORK/plan-stderr") || scan_rc=$?
+details=$(cat "$overview")
+warning='Plan checks failed. Any overview below is from the last complete round.'
+retained="$warning"$'\n'"$details"
+if [[ $scan_rc -eq 0 && ! -e $WORK/plan-executed && $(stat -c %a "$overview") == 600 ]] &&
+   grep -Fxq '##### local: plans' <<< "$scan" && grep -Fxq '##### remote: plans' <<< "$scan" &&
+   grep -Fq '"local-plan $(touch' <<< "$scan" && grep -Fq '"remote-plan $(touch' <<< "$scan" &&
+   [[ $(grep -Fc "'quoted'\" target=none" <<< "$scan") == 2 ]] &&
+   grep -Fxq 'daily owner summary is due' <<< "$scan" &&
+   grep -Fxq 'Plans checked: 2099-06-01T00:00:01Z' "$overview" &&
+   [[ $(cat "$plan_state/plans-summary-day") == 2099-06-01 ]]; then
+  pass 'local and fake-SSH plan checks write a mode-600 overview and mark the first UTC round due'
+else
+  fail 'local and fake-SSH plan checks with a UTC summary stamp' "exit $scan_rc or expected fixture rows missing"
+fi
+
+if [[ $scan != *PLAN_* && $(cat "$WORK/plan-stderr") != *PLAN_* &&
+      $details != *PLAN_BLOCKED* && $details != *PLAN_OWNER* &&
+      $details != *PLAN_RISK* && $details != *PLAN_FOURTH* && $details != *PLAN_PAST_WIDTH* &&
+      $details != *CLIPMAIL* && $details != *nsec1* &&
+      $details != *'Third opening line'* && $details != *'@example.invalid'* ]] &&
+   grep -Fxq '    About: PLAN_ABOUT <email> / Second opening line <nsec>' <<< "$details" &&
+   grep -Fq '    Big goal: PLAN_GOAL' <<< "$details" &&
+   grep -Fxq '    Current: PLAN_CURRENT reconcile lists. (stage: Reconcile the lists)' <<< "$details" &&
+   grep -Eq '^    Next: PLAN_NEXT x{100} <email> x{0,3}$' <<< "$details" &&
+   [[ $(grep -Fxc '      PLAN_STAGE <email>: done' <<< "$details") == 2 ]]; then
+  pass 'the private overview alone has clipped masked opening lines and stage names with their status'
+else
+  fail 'plan output privacy and shape' 'a sentinel leaked, masking failed or an overview field was absent'
+fi
+
+cp -- "$registry" "$WORK/known-plan-registry"
+printf 'broken plan-failure.invalid\nlocal\nremote fixture@host.invalid\n' > "$fleet"
+printf 'broken-plan\tbroken\t%s\tfixture-session\n' "$WORK/PLAN.md" >> "$registry"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 1 && $scan != *'daily owner summary is due'* && $(cat "$overview") == "$retained" ]] &&
+   grep -Fxq 'fixture plan check failed' <<< "$scan" && grep -Fq '"local-plan $(touch' <<< "$scan" &&
+   grep -Fq '"remote-plan $(touch' <<< "$scan" && grep -Fxq '##### broken: plans' <<< "$scan"; then
+  pass 'a failing plan check labels the preserved overview and reports later machines without repeating the summary'
+else
+  fail 'failing plan check labels the preserved overview' "exit $scan_rc or expected sections missing"
+fi
+
+"$date_command" -u -d '2099-06-02 00:00:01' +%s > "$WORK/utc-second"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 1 && $(cat "$plan_state/plans-summary-day") == 2099-06-01 && $(cat "$overview") == "$retained" ]] &&
+   grep -Fxq 'daily owner summary pending (plan checks failed)' <<< "$scan"; then
+  pass 'a partial plan round at UTC midnight leaves the daily summary pending'
+else
+  fail 'partial plan round leaves daily summary pending' "exit $scan_rc or date stamp advanced"
+fi
+
+printf 'local\nremote fixture@host.invalid\n' > "$fleet"
+cp -- "$WORK/known-plan-registry" "$registry"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 0 && $(cat "$plan_state/plans-summary-day") == 2099-06-02 ]] &&
+   grep -Fxq 'daily owner summary is due' <<< "$scan" &&
+   grep -Fxq 'Plans checked: 2099-06-02T00:00:01Z' "$overview" && ! grep -Fxq "$warning" "$overview"; then
+  pass 'the first complete plan round releases the pending summary on the same UTC date'
+else
+  fail 'complete plan round releases the pending summary' "exit $scan_rc or daily notice missing"
+fi
+
+printf 'unmapped-plan\tunmapped-machine\t%s\tfixture-session\n' "$WORK/PLAN.md" >> "$registry"
+scan_rc=0
+scan=$("$HERE/scan-round.sh" 2>&1) || scan_rc=$?
+if [[ $scan_rc -eq 1 ]] && grep -Fxq 'plan registry project "unmapped-plan" has no fleet machine' <<< "$scan" &&
+   grep -Fq '"local-plan $(touch' <<< "$scan" && grep -Fq '"remote-plan $(touch' <<< "$scan"; then
+  pass 'an unknown registry machine fails the round while matched projects still report'
+else
+  fail 'unknown registry machine' "exit $scan_rc or expected project status missing"
+fi
+
+cp -- "$WORK/known-plan-registry" "$registry"
+printf 'local\nmove plan-move.invalid\nremote fixture@host.invalid\n' > "$fleet"
+printf 'trigger-plan\tmove\t%s\tfixture-session\n' "$WORK/PLAN.md" >> "$registry"
+awk 'BEGIN { FS = OFS = "\t" } $2 == "remote" { $2 = "local" } { print }' "$registry" > "$WORK/next-registry"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 0 && ! -e $WORK/next-registry ]] &&
+   grep -Fq '"remote-plan $(touch' <<< "$(awk '/^##### / { active = $0 == "##### remote: plans" } active' <<< "$scan")" &&
+   grep -Fq '"remote-plan $(touch' "$overview"; then
+  pass 'a registry edit during fake SSH leaves every project in the current round snapshot'
+else
+  fail 'registry snapshot across machines' "exit $scan_rc or a project disappeared after the registry edit"
+fi
+
+printf 'local\nremote fixture@host.invalid\n' > "$fleet"
+for bad_registry in "$WORK/plan-bad-path" "$WORK/plan-bad-name"; do
+  cp -- "$bad_registry" "$registry"
+  scan_rc=0
+  scan=$("$HERE/scan-round.sh" 2>&1) || scan_rc=$?
+  if [[ $scan_rc -eq 1 && ! -e $WORK/plan-executed && $(grep -Fc 'invalid plan registry row' <<< "$scan") == 1 ]] &&
+     grep -Fxq '##### local: plans' <<< "$scan" && grep -Fxq '##### remote: plans' <<< "$scan"; then
+    pass "local and remote plans sections refuse ${bad_registry##*/} before reading plans"
+  else
+    fail "local and remote plans sections reject ${bad_registry##*/}" "exit $scan_rc or validation missing"
+  fi
+done
+
+# An in-place registry writer can leave an empty file until its replacement rows arrive.
+"$date_command" -u -d '2099-06-03 00:00:01' +%s > "$WORK/utc-second"
+cp -- "$WORK/known-plan-registry" "$registry"
+"$HERE/scan-round.sh" > /dev/null
+latest=$(cat "$overview")
+"$date_command" -u -d '2099-06-04 00:00:01' +%s > "$WORK/utc-second"
+: > "$registry"
+scan_rc=0
+scan=$("$HERE/scan-round.sh" 2>&1) || scan_rc=$?
+if [[ $scan_rc -eq 1 && $(cat "$plan_state/plans-summary-day") == 2099-06-03 &&
+      $(cat "$overview") == "$warning"$'\n'"$latest" ]] &&
+   grep -Fxq 'plan registry is empty; remove it when no projects are registered' <<< "$scan"; then
+  pass 'an empty registry fails the round and preserves the previous overview and summary date'
+else
+  fail 'empty registry cannot publish a complete overview' "exit $scan_rc or the prior overview was replaced"
+fi
+
+rm -- "$registry"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 0 && $(grep -Fc 'no plan registry' <<< "$scan") == 2 && -z $(cat "$overview") ]] &&
+   grep -Fxq '##### remote: stalled sessions' <<< "$scan"; then
+  pass 'a missing plan registry leaves both machines running and clears previous overview data'
+else
+  fail 'round with no plan registry' "exit $scan_rc or missing no-registry notice"
+fi
+
+# Advance the clock during fake SSH, after the local plan has been checked.
+cp -- "$WORK/known-plan-registry" "$registry"
+"$HERE/scan-round.sh" > /dev/null
+before_crossing=$(cat "$overview")
+printf 'local-midnight\tlocal\t%s\tfixture-session\nremote-midnight\tremote\t%s\tfixture-session\n' \
+  "$WORK/PLAN-midnight.md" "$WORK/PLAN-midnight.md" > "$registry"
+"$date_command" -u -d '2099-06-04 23:59:59' +%s > "$WORK/utc-second"
+"$date_command" -u -d '2099-06-05 00:00:01' +%s > "$WORK/next-utc-second"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+before_midnight='target=2099-06-12 target days_left=8 updated_age=3d'
+if [[ $scan_rc -eq 0 && $(cat "$plan_state/plans-summary-day") == 2099-06-04 &&
+      $(grep -Fc "$before_midnight" <<< "$scan") == 2 && $(cat "$overview") == "$before_crossing" ]] &&
+   [[ $(grep -Fxc 'Plan reference date: 2099-06-04' <<< "$scan") == 2 ]] &&
+   grep -Fxq 'daily owner summary pending (UTC date changed during the round)' <<< "$scan"; then
+  pass 'a round crossing midnight uses one reference date and defers the new daily summary'
+else
+  fail 'one reference date across UTC midnight' "exit $scan_rc or summary date and checked rows disagree: $scan"
+fi
+
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+after_midnight='days_left=7 updated_age=4d .* STALE DATE$'
+if [[ $scan_rc -eq 0 && $(cat "$plan_state/plans-summary-day") == 2099-06-05 &&
+      $(grep -Ec "$after_midnight" <<< "$scan") == 2 && $(grep -Ec "$after_midnight" "$overview") == 2 ]] &&
+   grep -Fxq 'Plans checked: 2099-06-05T00:00:01Z' "$overview" &&
+   grep -Fxq 'daily owner summary is due' <<< "$scan"; then
+  pass 'the next UTC round publishes both reclassified rows and releases the summary'
+else
+  fail 'release summary after rechecking on the new UTC date' "exit $scan_rc or due notice and updated flags disagree: $scan"
 fi
 
 printf '\nsession-supervisor.test: %s passed, %s failed\n' "$PASS" "$FAIL"
