@@ -19,6 +19,9 @@ CORE = ("opus", "astra", "sol", "grok")
 SEATS = (*CORE, "fable")  # what a launch seated before the seats file listed its seats
 WAITED = (*CORE, "neon")  # neon, once seated, is waited on like grok
 FIELDS = ("PICK", "RANKING", "CAN LIVE WITH", "ARGUMENT")
+BALLOT_WINDOW = 10  # non-empty lines counted from the start of the answer
+NOTICE_MAX_LINES = 3
+NOTICE_MAX_CHARS = 400
 
 
 def option_ids(path):
@@ -99,22 +102,47 @@ ARGUMENT: <your strongest argument for the pick, on one line>
 
 
 def ballot(directory, options):
+    """Return the parsed ballot and whether the completed answer needs a ballot."""
     try:
         if (directory / "exit").read_text().strip() != "success exited 0":
-            return None
-        lines = (directory / "answer.md").read_text().strip().splitlines()
+            return None, False
+        text = (directory / "answer.md").read_bytes().decode(errors="surrogateescape")
     except (FileNotFoundError, UnicodeDecodeError):
-        return None
-    if len(lines) != len(FIELDS):
-        return None
+        return None, False
 
-    values = []
-    for field, line in zip(FIELDS, lines):
-        label, colon, value = line.partition(":")
-        if not colon or label != field or not value.strip():
-            return None
-        values.append(value.strip())
+    lines = text.splitlines()
+    parts = [line.split(":", 1) for line in lines]
+    labels = tuple(part[0] if len(part) == 2 else "" for part in parts)
+    non_empty = [i for i, line in enumerate(lines) if line.strip()]
+    if not any(label in FIELDS for label in labels):
+        return None, bool(non_empty) and (len(non_empty) > NOTICE_MAX_LINES or len(text) > NOTICE_MAX_CHARS)
+
+    for start in non_empty[:BALLOT_WINDOW]:
+        end = start + len(FIELDS)
+        if labels[start:end] == FIELDS:
+            values = [part[1].strip() for part in parts[start:end]]
+            answer = ballot_values(values, options)
+            break
+    else:
+        return None, True
+    if answer is None:
+        return None, True
+
+    pick, _ = answer
+    for label, part in zip(labels, parts):
+        if label == "PICK" and part[1].strip() != pick:
+            return None, True
+    return answer, True
+
+
+def ballot_values(values, options):
+    if not all(values):
+        return None
     pick, ranking, acceptable, argument = values
+    try:
+        argument.encode()  # the synthesis must be writable as text
+    except UnicodeEncodeError:
+        return None
     rank = ranking.split()
     if rank[0] != pick or Counter(rank) != Counter(options):
         return None
@@ -129,16 +157,19 @@ def tally(out, options):
     # An unseated seat is not a missing or failed one: it is left out of the panel entirely.
     seats = seated(out)
     answers = {}
+    unparsed = []
     for seat in seats:
-        answer = ballot(out / seat, options)
+        answer, needs_ballot = ballot(out / seat, options)
         if answer is not None:
             answers[seat] = answer
+        elif needs_ballot:
+            unparsed.append(seat)
 
     counts = Counter(pick for pick, _ in answers.values())
     total = len(answers)
     unseated = [seat for seat in CORE if seat not in seats]
     verdict = "OWNER_DECISION"
-    if total:
+    if total and not unparsed:
         pick, votes = counts.most_common(1)[0]
         opus_agrees = "opus" in answers and answers["opus"][0] == pick
         # Without astra, a unanimous vote needs opus in it and at least two answers.
@@ -148,12 +179,15 @@ def tally(out, options):
 
     counts_line = " ".join(f"{option}={counts[option]}" for option in options)
     result = f"Not seated: {' '.join(unseated)}\n" if unseated else ""
-    result += f"Counts ({total} answering): {counts_line}\nVERDICT: {verdict}\n"
+    unparsed_line = f", {len(unparsed)} unparsed: {' '.join(unparsed)}" if unparsed else ""
+    result += f"Counts ({total} answering{unparsed_line}): {counts_line}\nVERDICT: {verdict}\n"
     synthesis = ["# Decision panel", ""]
     for seat in (*CORE, *(("neon",) if "neon" in seats else ()), "fable"):
         if seat in answers:
             pick, argument = answers[seat]
             synthesis.append(f"- {seat} picked {pick}. {argument}")
+        elif seat in unparsed:
+            synthesis.append(f"- {seat} had an answer that did not parse as a ballot.")
         elif seat in unseated:
             synthesis.append(f"- {seat} was not seated.")
         else:
