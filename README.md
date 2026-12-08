@@ -260,6 +260,7 @@ front used about 110k tokens before starting work.
 Scans Claude Code and Codex panes across machines for pending decisions, open dialogs,
 and idle work. It also checks Claude Code transcripts for questions missed by pane scans
 and can relay answers into guarded Claude Code panes.
+The scan reports headless sessions and subagents stalled on a model request or limit retry.
 
 ```text
 /session-supervisor check the other sessions for anything that needs me

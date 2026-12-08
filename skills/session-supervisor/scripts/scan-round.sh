@@ -2,11 +2,12 @@
 # usage: scan-round.sh [FLEET_FILE] [HOURS]
 # One read-only scan round over every machine in the fleet file (default ~/.config/session-supervisor/fleet).
 # Per machine it prints:
-#   - "panes": each Claude Code tmux pane's last status lines, flagged DIALOG when a permission prompt or picker
-#     is open, plus [Q] lines ending in "?" and [D] lines that ask for a decision without one (from the last
-#     ~120 lines of scrollback);
+#   - "panes": each pane's last status lines, flagged DIALOG for an open prompt or picker and STALL for a
+#     visible limit retry, plus [Q] and [D] lines that ask for a decision (from the last ~120 lines of scrollback);
 #   - "last messages": each interactive session's last assistant message age and the lines in it that ask the
 #     owner something (idle-questions.py), which catches what scrolled out of the pane.
+#   - "stalled sessions": routing metadata for headless sessions and subagents in a limit retry or with a
+#     quiet pending model request (stalled-sessions.py).
 # Optional ~/.config/session-supervisor/extra-checks.sh runs first (machine-specific checks such as account
 # switchers). Emails and nostr keys are masked. Only the local round heartbeat is written.
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,9 +28,15 @@ scan() (
     fi
     recent=$(printf '%s\n' "$recent" | mask | grep -v '^\s*$' | tail -120)
     body=$(printf '%s\n' "$recent" | grep -vE '^[─╌]+')
-    flag=""
-    printf '%s\n' "$visible" | grep -v '^\s*$' | tail -15 | grep -E 'Esc to cancel|Enter to select|Enter to confirm|Do you want to (proceed|make|create|allow)' >/dev/null && flag="DIALOG"
-    echo "=== $p $t $flag"
+    flags=""
+    visible_tail=$(printf '%s\n' "$visible" | grep -v '^\s*$' | tail -15)
+    if printf '%s\n' "$visible_tail" | grep -E 'Esc to cancel|Enter to select|Enter to confirm|Do you want to (proceed|make|create|allow)' >/dev/null; then
+      flags="DIALOG"
+    fi
+    if printf '%s\n' "$visible_tail" | grep -iE '\blimit[[:space:]]+reached\b' | grep -iE '\bretrying[[:space:]]+in\b' >/dev/null; then
+      flags="${flags:+$flags }STALL"
+    fi
+    echo "=== $p $t $flags"
     printf '%s\n' "$body" | grep -vE 'accept edits on|auto mode on|\| (Opus|Fable|Sonnet|Haiku)|^  ● main|tokens$|remote-control|Remote Control' | tail -7 | cut -c1-170
     printf '%s\n' "$recent" | grep -E '\?\**\s*$|❓' | grep -vE 'How is Claude|^❯' | tail -3 | sed 's/^/  [Q] /' | cut -c1-200
     printf '%s\n' "$recent" | grep -iE 'you decide|your (decision|yes|go-ahead|answer|call|pick|merge)|waiting on you|say the word|asked of (the )?owner|awaiting (the )?owner|merge question|needs your|"yes" means|may I ' | grep -vE '^❯' | tail -2 | sed 's/^/  [D] /' | cut -c1-200
@@ -77,6 +84,10 @@ while read -r name target || [[ -n $name ]]; do
   echo "##### $name: last messages (interactive sessions, last $hours h)"
   if [ "$target" = local ]; then timeout 200 python3 -I "$here/idle-questions.py" "$HOME/.claude/projects" "$hours" </dev/null
   else ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$target" "timeout 200 python3 -I - .claude/projects '$hours'" < "$here/idle-questions.py"
+  fi 2>&1 | mask || failed=1
+  echo "##### $name: stalled sessions"
+  if [ "$target" = local ]; then timeout 200 python3 -I "$here/stalled-sessions.py" "$HOME/.claude/projects" </dev/null
+  else ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$target" "timeout 200 python3 -I - .claude/projects" < "$here/stalled-sessions.py"
   fi 2>&1 | mask || failed=1
 done < "$fleet"
 # A round with a failed host still ran. Write the heartbeat after every host was attempted.

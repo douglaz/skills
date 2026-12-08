@@ -71,6 +71,12 @@ shift 4
 if [ "$1" = -- ]; then shift; fi
 case "$1" in
   fixture@host.invalid) cd "$HOME" && exec sh -c "$2" ;;
+  stalled@host.invalid)
+    cd "$TMUX_TMPDIR/remote-home" || exit 1
+    printf 'fixture transport reader@example.invalid nsec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n' >&2
+    exec sh -c "$2"
+    ;;
+  no-projects.invalid) cd "$TMUX_TMPDIR/empty-host" && exec sh -c "$2" ;;
   unreachable.invalid) echo 'fixture host unavailable' >&2; exit 255 ;;
   *) echo 'unexpected fixture host' >&2; exit 1 ;;
 esac
@@ -166,6 +172,15 @@ elif state == "inactive":
 elif state == "clip-key":
     clip_key = "KMQZ" * 14 + "KM"
     frame(["x" * 174 + " nsec1" + clip_key[:10], clip_key[10:], "clipping fixture"])
+elif state in {"limit-retry", "retry-scrollback", "retry-split-rows"}:
+    retry_line = "Usage LIMIT Reached · RETRYING IN 3 hours"
+    if state == "retry-scrollback":
+        os.write(1, ("\r\n".join([retry_line] + ["Previous output"] * (height + 5)) + "\r\n").encode())
+        composer([""])
+    elif state == "retry-split-rows":
+        frame(["Usage LIMIT Reached", "RETRYING IN 3 hours", "retry fixture ready"])
+    else:
+        frame([retry_line, "retry fixture ready"])
 else:
     if state == "open-dialog":
         transcript.append(footer)
@@ -732,6 +747,260 @@ if [[ $last_rc -eq 0 ]] && cmp -s "$WORK/last-actual" "$WORK/last-expected"; the
   pass 'last-message prints the complete last assistant message'
 else
   fail 'last-message prints the complete last assistant message' "exit $last_rc: $(cat "$WORK/last-actual")"
+fi
+
+python3 -I - "$projects/fixture" "$WORK" <<'PY'
+import datetime as dt
+import json
+import os
+import sys
+from pathlib import Path
+
+project, work = map(Path, sys.argv[1:])
+now = dt.datetime.now(dt.timezone.utc)
+wrapped_key = "QZ" * 29
+wrapped_keys = ["nsec1" + wrapped_key[:10] + separator + wrapped_key[10:]
+                for separator in ("\n", "\r\n", "\r", "\v", "\f", "\u200b")]
+wrapped_keys.append("n\u2060s\u00adec1" + wrapped_key[:10] + "-" + wrapped_key[10:])
+secret_cwd = "/".join(("/fixture/reader@example.invalid", "nsec1" + "q" * 58, *wrapped_keys))
+
+
+def record(kind, minutes=30, **fields):
+    timestamp = (now - dt.timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
+    return {"type": kind, "timestamp": timestamp, "entrypoint": "sdk-cli", **fields}
+
+
+tool_result = record("user", message={"content": [
+    {"type": "tool_result", "content": "STALLED_PRIVATE_RESULT"},
+]})
+prompt = record("user", message={"content": "STALLED_PRIVATE_PROMPT"})
+finished = record("assistant", message={"content": [
+    {"type": "text", "text": "STALLED_PRIVATE_TEXT"},
+]})
+tool_call = record("assistant", message={"content": [
+    {"type": "tool_use", "input": {"value": "STALLED_PRIVATE_INPUT"}},
+]})
+assistant_error = record("assistant", 5, isApiErrorMessage=True, message={"content": [
+    {"type": "text", "text": "STALLED_PRIVATE_API_MESSAGE"},
+]})
+ended = record("cost-state")
+attachment = record("attachment", attachment={"text": "STALLED_PRIVATE_ATTACHMENT"})
+
+
+def retry(minutes, wait):
+    return record("system", minutes, subtype="api_error", retryInMs=wait,
+                  error={"status": 429, "message": "STALLED_PRIVATE_RETRY", "formatted": "STALLED_PRIVATE_FORMATTED"})
+
+
+def write(file, minutes, *records):
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(''.join(json.dumps(item) + '\n' for item in records) + '{truncated\n', encoding="utf-8")
+    mtime = now.timestamp() - minutes * 60
+    os.utime(file, (mtime, mtime))
+
+
+def call(message_id, tool_id):
+    return record("assistant", message={"id": message_id, "content": [
+        {"type": "tool_use", "id": tool_id, "input": {"value": "STALLED_PRIVATE_INPUT"}},
+    ]})
+
+
+def result(tool_id):
+    return record("user", message={"content": [
+        {"type": "tool_result", "tool_use_id": tool_id, "content": "STALLED_PRIVATE_RESULT"},
+    ]})
+
+
+parallel_calls = (
+    call("earlier-message", "earlier-tool"),
+    call("parallel-message", "first-tool"),
+    {**finished, "message": {**finished["message"], "id": "parallel-message"}},
+    call("parallel-message", "second-tool"),
+)
+partial_results = (*parallel_calls, result("earlier-tool"), result("second-tool"))
+all_results = (*partial_results, result("first-tool"), attachment)
+
+write(project / "pending.jsonl", 35, {**tool_result, "cwd": "/fixture/work"}, attachment)
+write(project / "parent.jsonl", 7, record("attachment", entrypoint="cli"))
+write(project / "parent/subagents/agent-child.jsonl", 40,
+      {**tool_result, "entrypoint": "cli", "cwd": "/fixture/child"})
+write(project / "parallel-working.jsonl", 35, *partial_results)
+write(project / "parallel-pending.jsonl", 35, *all_results)
+write(project / "pending-prompt.jsonl", 35, *parallel_calls, prompt)
+write(project / "parent/subagents/agent-parallel-working.jsonl", 40, *partial_results)
+write(project / "parent/subagents/agent-parallel-pending.jsonl", 40, *all_results)
+write(project / "retry.jsonl", 0, retry(90, 21600000), finished, retry(27, 21600000),
+      record("system", 15, subtype="turn_duration"), retry(0, 13300000), record("api-request", 0))
+write(project / "assistant-error.jsonl", 0, assistant_error)
+write(project / "finished.jsonl", 35, prompt, finished)
+write(project / "ended-pending.jsonl", 35, prompt, ended, attachment)
+write(project / "ended-retry.jsonl", 0, retry(0, 13300000), ended, attachment)
+write(project / "working.jsonl", 35, tool_result, tool_call)
+write(project / "recovered.jsonl", 35, retry(40, 13300000), finished)
+write(project / "too-old.jsonl", 13 * 60, retry(13 * 60, 13300000))
+write(project / "interactive.jsonl", 35, {**tool_result, "entrypoint": "cli"})
+write(project / "recent-user.jsonl", 5, prompt)
+write(project / "masked-local.jsonl", 30, {**prompt, "cwd": secret_cwd})
+write(work / "remote-home/.claude/projects/fixture/masked-remote.jsonl", 30, {**prompt, "cwd": secret_cwd})
+
+outside = work / "outside"
+write(outside / "leaked.jsonl", 30, prompt)
+(project / "linked-file.jsonl").symlink_to(outside / "leaked.jsonl")
+(project.parent / "linked-project").symlink_to(outside, target_is_directory=True)
+PY
+
+stalled_rc=0
+stalled=$(python3 -I - "$projects" < "$HERE/stalled-sessions.py") || stalled_rc=$?
+if [[ $stalled_rc -eq 0 ]]; then
+  pass 'the detector runs with its program on stdin and defaults'
+else
+  fail 'the detector runs with its program on stdin and defaults' "exit $stalled_rc"
+fi
+
+expect_stalled() {
+  local name=$1 pattern=$2
+  if grep -Eq -- "$pattern" <<< "$stalled"; then
+    pass "$name"
+  else
+    fail "$name" 'expected routing row missing'
+  fi
+}
+
+expect_stalled 'quiet headless tool result remains pending after unrelated and malformed records' \
+  '^  \[request pending\] age=35\.[0-9]m cwd="/fixture/work" session="pending" last=user$'
+expect_stalled 'quiet subagent tool result reports its parent ID and write age' \
+  '^  \[request pending\] age=40\.[0-9]m cwd="/fixture/child" agent="child" parent="parent" parent_age=7\.[0-9]m last=user$'
+expect_stalled 'quiet headless result reports pending once every sibling result arrives' \
+  '^  \[request pending\] age=35\.[0-9]m cwd="fixture" session="parallel-pending" last=user$'
+expect_stalled 'quiet subagent result reports pending once every sibling result arrives' \
+  '^  \[request pending\] age=40\.[0-9]m cwd="fixture" agent="parallel-pending" parent="parent" parent_age=7\.[0-9]m last=user$'
+expect_stalled 'quiet prompt reports pending even after a tool call' \
+  '^  \[request pending\] age=35\.[0-9]m cwd="fixture" session="pending-prompt" last=user$'
+expect_stalled 'fresh retry reports the first retry in the current run and the latest wait' \
+  '^  \[limit retry\] age=27\.[0-9]m retry_in=221\.7m cwd="fixture" session="retry" last=system/api_error$'
+expect_stalled 'fresh marked assistant error reports a retry without an announced wait' \
+  '^  \[limit retry\] age=5\.[0-9]m cwd="fixture" session="assistant-error" last=assistant$'
+
+for excluded in finished ended-pending ended-retry working recovered too-old interactive recent-user linked-file leaked; do
+  if grep -Fq "session=\"$excluded\"" <<< "$stalled"; then
+    fail "detector excludes $excluded" 'unexpected routing row'
+  else
+    pass "detector excludes $excluded"
+  fi
+done
+
+for route in session agent; do
+  if grep -Fq "$route=\"parallel-working\"" <<< "$stalled"; then
+    fail "detector excludes $route with an outstanding sibling tool" 'unexpected routing row'
+  else
+    pass "detector excludes $route with an outstanding sibling tool"
+  fi
+done
+
+if [[ $stalled != *STALLED_PRIVATE_* ]]; then
+  pass 'detector output omits message text, tool inputs and results, and retry error text'
+else
+  fail 'detector output omits message text, tool inputs and results, and retry error text' 'private fixture text was printed'
+fi
+
+if [[ $stalled == *'cwd="/fixture/<email>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>" session="masked-local"'* &&
+      $stalled != *'reader@example.invalid'* && $stalled != *'nsec1qqqq'* && $stalled != *QZQZQZ* ]]; then
+  pass 'the standalone detector masks routing secrets before printing'
+else
+  fail 'the standalone detector masks routing secrets before printing' 'redacted row missing or synthetic routing secret exposed'
+fi
+
+stalled_rc=0
+stalled=$(python3 -I "$HERE/stalled-sessions.py" "$projects" 1 0.2) || stalled_rc=$?
+if [[ $stalled_rc -eq 0 ]]; then
+  expect_stalled 'custom MINUTES includes a quiet prompt that the default excludes' \
+    '^  \[request pending\] age=5\.[0-9]m cwd="fixture" session="recent-user" last=user$'
+else
+  fail 'custom MINUTES includes a quiet prompt that the default excludes' "exit $stalled_rc"
+fi
+if [[ $stalled_rc -eq 0 && $stalled != *'session="pending"'* ]]; then
+  pass 'custom HOURS excludes a transcript beyond the lookback'
+else
+  fail 'custom HOURS excludes a transcript beyond the lookback' "exit $stalled_rc or unexpected routing row"
+fi
+
+for argc_fixture in missing-root negative-minutes nonnumeric-hours; do
+  case "$argc_fixture" in
+    missing-root) args=("$WORK/no-projects") ;;
+    negative-minutes) args=("$projects" -1) ;;
+    nonnumeric-hours) args=("$projects" 20 invalid) ;;
+  esac
+  stalled_rc=0
+  python3 -I "$HERE/stalled-sessions.py" "${args[@]}" > "$WORK/stalled-$argc_fixture.out" 2>&1 || stalled_rc=$?
+  if [[ $stalled_rc -eq 2 ]]; then
+    pass "detector rejects $argc_fixture"
+  else
+    fail "detector rejects $argc_fixture" "expected exit 2, got $stalled_rc"
+  fi
+done
+
+visible_retry=$(new_pane limit-retry limit-retry)
+old_retry=$(new_pane retry-scrollback retry-scrollback)
+split_retry=$(new_pane retry-split-rows retry-split-rows)
+wait_for_prompt "$visible_retry" 'retry fixture ready'
+wait_for_prompt "$old_retry" 'fixture footer'
+wait_for_prompt "$split_retry" 'retry fixture ready'
+
+stalled_section() {
+  awk -v heading="##### $1: stalled sessions" '/^##### / { section = ($0 == heading) } section'
+}
+
+printf 'local\nremote stalled@host.invalid\n' > "$fleet"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+for machine in local remote; do
+  section=$(stalled_section "$machine" <<< "$scan")
+  if [[ $scan_rc -eq 0 && "$section" == *"##### $machine: stalled sessions"* &&
+        "$section" == *"cwd=\"/fixture/<email>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>\" session=\"masked-$machine\" last=user"* &&
+        "$section" != *'reader@example.invalid'* && "$section" != *'nsec1qqqq'* && "$section" != *QZQZQZ* ]]; then
+    pass "$machine stalled-session section reports its detector rows with masking"
+  else
+    fail "$machine stalled-session section reports its detector rows with masking" "exit $scan_rc or masked row missing"
+  fi
+done
+section=$(stalled_section remote <<< "$scan")
+if grep -Fxq 'fixture transport <email> <nsec>' <<< "$section" &&
+   [[ $section != *'reader@example.invalid'* && $section != *'nsec1qqqq'* ]]; then
+  pass 'the stalled-session section also masks transport stderr'
+else
+  fail 'the stalled-session section also masks transport stderr' 'redacted transport notice missing or synthetic secret exposed'
+fi
+
+if grep -Eq "^=== $visible_retry .* STALL$" <<< "$scan"; then
+  pass 'scan marks a visible limit retry case-insensitively'
+else
+  fail 'scan marks a visible limit retry case-insensitively' 'pane flag missing'
+fi
+if tmux capture-pane -p -t "$old_retry" -S - > "$WORK/retry-scrollback.out" &&
+   grep -Fxq 'Usage LIMIT Reached · RETRYING IN 3 hours' "$WORK/retry-scrollback.out" &&
+   grep -Eq "^=== $old_retry " <<< "$scan" &&
+   ! grep -Eq "^=== $old_retry .* STALL$" <<< "$scan"; then
+  pass 'scan ignores a retry quoted in scrollback above the visible pane'
+else
+  fail 'scan ignores a retry quoted in scrollback above the visible pane' 'scrollback fixture or pane status incorrect'
+fi
+if grep -Eq "^=== $split_retry " <<< "$scan" &&
+   ! grep -Eq "^=== $split_retry .* STALL$" <<< "$scan"; then
+  pass 'scan requires both retry phrases on the same row'
+else
+  fail 'scan requires both retry phrases on the same row' 'split retry pane status incorrect'
+fi
+
+printf 'broken no-projects.invalid\nlocal\n' > "$fleet"
+mkdir "$WORK/empty-host"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 1 ]] &&
+   grep -Fxq 'cannot read PROJECTS_DIR' <<< "$(stalled_section broken <<< "$scan")" &&
+   grep -Fq 'session="masked-local"' <<< "$(stalled_section local <<< "$scan")"; then
+  pass 'a failing detector sets the scan exit while later machines still report'
+else
+  fail 'a failing detector sets the scan exit while later machines still report' "exit $scan_rc or expected sections missing"
 fi
 
 rm -- "$fleet"
