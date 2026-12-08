@@ -86,13 +86,17 @@ Run these each round, in one batch where they don't depend on each other:
 1. **ListAgents.** It shows which sessions are `running` or `idle`. Many rows are `offline` duplicates of an
    earlier run of the same name; ignore those. The live row is the one to message.
 2. **`scripts/scan-round.sh > <scratch>/round.out`**, then read it, or grep it for
-   `^#####|DIALOG|\[Q\]|\[D\]|\[ASKS\]|^\s+> |✻|●`. Redirect to a file: the output is long, and
+   `^#####|DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|^\s+> |✻|●`. Redirect to a file: the output is long, and
    a pipe through `tail` hides failures. Check the scan exit before filtering its output. Per machine it gives:
    - **panes:** the last status lines of each Claude Code or Codex pane. `DIALOG` means a permission prompt or picker is open.
+     `STALL` means the visible tail shows a limit retry.
      `[Q]` and `[D]` are question-like lines from the last ~120 lines of scrollback.
    - **last messages:** each interactive Claude Code session's idle age and the lines of its last message that ask something
      (`[ASKS]`). This is the reliable part. Pane tails miss questions that sit above a long table, that are
      headed "❓ Q56" with no "?" at the line end, or that a reconnect notice pushed off screen.
+   - **stalled sessions:** headless Claude Code sessions and subagents written within 12 hours that show a limit retry
+     or have a pending model request and a transcript quiet for at least 20 minutes. Rows give routing details.
+     After any usage limit, account switch or limit reset, read this section in that round and in the next one.
 3. **When a line is cut off,** read the whole message:
    `ssh <target> "python3 -I - .claude/projects <id>" < scripts/last-message.py`, with the id in parentheses from
    the `[ASKS]` row. Use `python3 -I scripts/last-message.py ~/.claude/projects <id>` locally. Or capture more
@@ -103,11 +107,17 @@ Run these each round, in one batch where they don't depend on each other:
 |---|---|---|
 | Needs the owner | an `[ASKS]` line, "waiting on your decision", "may I", a merge or deploy go, a sign-in | Raise it (next section), even if you raised it before and it is still open |
 | Permission prompt | `DIALOG`, "Do you want to proceed", a numbered picker | Tell the owner which session and what it asks. Don't answer it (see Permission prompts) |
-| Failure or stall | "failed", exit codes other than 0 on real work, an expired wait with no re-arm, "Usage limit reached" | Check that the session has seen it. If not, or it can't recover, tell the owner |
+| Failure or stall | "failed", exit codes other than 0 on real work, an expired wait with no re-arm, "Usage limit reached", a stalled sessions row or `STALL` | Route transcript stalls to the owning session and handle a pane retry as described below. For other failures, check that the session has seen it and tell the owner if it has yet to see it or can't recover |
 | Idle, next step approved | finished a packet and its lane continues (next scoped packet, next ready P0/P1 the owner already authorised) | Tell it to proceed (Relaying) and report that in one line |
 | Idle, nothing approved | done, and no next step anyone authorised | Ask the owner what it should do next, with a recommendation |
 | Idle by the owner's choice | the owner put it on hold, or its next step is the owner's own action (test on a phone, a sign-in) | Report once. Repeat only if it becomes stale or blocks something |
 | Working | `running`, a spinner, a live wait | Nothing. Report only real progress milestones |
+
+   For a flagged headless session or subagent, find the owning session from the working directory or parent id.
+   Ask it to "stop it and resume it from its transcript". The supervisor never stops or restarts another session's process.
+   For `STALL` in a Claude Code pane, confirm the retry is still visible, the owner's rules allow typing there,
+   and the pane has no dialog or owner draft. Then press Escape and send a short resume note through
+   `scripts/relay.sh` with its dialog and draft checks. Report `STALL` in other panes to the owner.
 
    Every `[STOPPED]` row (no question, transcript quiet for an hour or more) gets a bucket this round, named in
    the report: waiting on a named job, waiting on the owner's own action, on hold by the owner, nudged, or asked.
@@ -218,8 +228,9 @@ owner and the session that owns the fix. Anything outside what the owner approve
 
 | Script | What it does |
 |---|---|
-| `scripts/scan-round.sh [FLEET] [HOURS]` | Reports pane tails and masked question lines per machine. Writes the local `last-round` heartbeat after attempting every host |
+| `scripts/scan-round.sh [FLEET] [HOURS]` | Reports pane tails, masked question lines and stalled sessions per machine. Writes the local `last-round` heartbeat after attempting every host |
 | `scripts/idle-questions.py PROJECTS_DIR [HOURS]` | Last-message age and question lines for each interactive Claude Code session (`entrypoint` cli). Prints no tool output |
+| `scripts/stalled-sessions.py PROJECTS_DIR [MINUTES] [HOURS]` | Reports routing details for headless Claude Code sessions and subagents in limit retry or waiting on a model request. Defaults to 20 minutes quiet and a 12-hour lookback |
 | `scripts/last-message.py PROJECTS_DIR ID` | The full last assistant message of one session |
 | `scripts/relay.sh TARGET %N "TEXT"` | Types text into a Claude Code pane after the dialog and composer checks. Base64 preserves quoting in transit |
 | `scripts/watchdog.sh [--once\|--check]` | Checks round age and pane state. Uses the relay's composer checks for a round request, rechecks an expired question dialog before Escape, and can push standby heartbeats. `--check` only prints the current state and round age |
