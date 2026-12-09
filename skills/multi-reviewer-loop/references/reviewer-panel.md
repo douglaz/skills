@@ -80,6 +80,10 @@ fi
 # Unquoted on purpose: this is a space-separated ladder and the split IS the loop.
 CLAUDE_MODEL_LADDER="${CLAUDE_REVIEWER_MODELS:-opus}"
 CLAUDE_MODEL=""
+PROBE_REVIEW_FLAGS=()
+if [[ ${REVIEW_MODE:-} == external\ * ]]; then
+  PROBE_REVIEW_FLAGS=(--safe-mode --strict-mcp-config --mcp-config '{"mcpServers":{}}')
+fi
 _pj=$(mktemp) || { echo "cannot create the probe scratch file"; exit 1; }
 # Deleted inline at the end of this block, NOT via `trap ... EXIT`. Bash keeps one EXIT
 # trap per shell, and § 1's preflight already installed one for its own scratch file —
@@ -89,6 +93,7 @@ for _m in $CLAUDE_MODEL_LADDER; do
   "$TO" --kill-after=15 90 env -u CLAUDE_CODE_AUTO_COMPACT_WINDOW CLAUDE_CODE_PROMPT_CACHE_TTL=5m claude -p 'Reply with exactly: PANEL_OK' \
     --model "$_m" --output-format json \
     --tools "Read" --allowedTools "Read" --disallowedTools "Edit,Write,NotebookEdit" \
+    "${PROBE_REVIEW_FLAGS[@]+"${PROBE_REVIEW_FLAGS[@]}"}" \
     </dev/null >"$_pj" 2>/dev/null || _rc=$?
   # All three conjuncts, because each catches what the others miss: the exit code
   # catches the hang (124, or 137 via --kill-after), `.is_error` catches a fast
@@ -241,6 +246,41 @@ treat it as a failed reviewer and mark that pass `DEGRADED` — a flapping model
 spend the loop's passes on retries. On a two-rung ladder those two conditions coincide;
 on a longer one they do not, and this cap wins over the failure table's shorter phrasing.
 
+## Preparing review mode
+
+After resolving the review's base and output directory, and before probing a model, run this
+from the reviewed worktree root. Set `FASTLANE_SCRIPTS` to the absolute path of
+`../fastlane/scripts` relative to the installed multi-reviewer-loop skill. For the PR
+pre-review use its resolved base as `DIFF_BASE` and its output directory as `REVIEW_DIR`.
+
+```bash
+case ${FASTLANE_REVIEW_MODE:-} in
+  ''|auto|external) ;;
+  *) echo "FASTLANE_REVIEW_MODE must be auto, external, or empty" >&2; exit 2 ;;
+esac
+REVIEW_MODE='external detector-missing'
+if [ -x "$FASTLANE_SCRIPTS/review-mode.sh" ]; then
+  REVIEW_MODE=$("$FASTLANE_SCRIPTS/review-mode.sh" "$PWD" "$DIFF_BASE") \
+    || REVIEW_MODE='external detector-error'
+fi
+printf 'review mode: %s\n' "$REVIEW_MODE"
+REVIEW_CONTEXT=
+CODEX_CONTEXT_FLAGS=()
+CLAUDE_REVIEW_FLAGS=()
+if [[ $REVIEW_MODE != internal\ * ]]; then
+  REVIEW_CONTEXT=$("$FASTLANE_SCRIPTS/review-context.sh" "$PWD" "$DIFF_BASE" "$REVIEW_DIR/trusted-rules") \
+    || exit 1
+  CODEX_CONTEXT_FLAGS=(-C / --skip-git-repo-check -c project_doc_max_bytes=0)
+  CLAUDE_REVIEW_FLAGS=(--safe-mode --strict-mcp-config --mcp-config '{"mcpServers":{}}')
+fi
+```
+
+Use the external commands and the base copies if the mode detector is missing. If trusted
+rules preparation fails, report the pass unrun. The neutral Codex working directory keeps
+checkout configuration, hooks and MCP out of startup. The prompt supplies the worktree
+path for reading files and running Git commands there.
+
+
 ## Setup, once per pass
 
 ```bash
@@ -324,6 +364,7 @@ lists is not a finding again unless you rate it P0 or P1; say why.
 - If you find nothing, output exactly: No findings.
 EOF
 } >"$CLAUDE_PROMPT_FILE"
+if [ -n "$REVIEW_CONTEXT" ]; then printf '\n%s\n' "$REVIEW_CONTEXT" >>"$CLAUDE_PROMPT_FILE"; fi
 ```
 
 The `if` form (rather than `[ -n ... ] && printf`) is deliberate: the `&&` form
@@ -357,10 +398,17 @@ RC_TIMEOUT=1500   # 25 min; a normal pass is 5-15
 [ -n "${TO:-}" ] \
   || { echo "no validated GNU timeout — see § Resolving; bound the pass another way"; exit 1; }
 
-"$TO" --kill-after=60 "$RC_TIMEOUT" \
-  codex review --base "$DIFF_BASE" \
-  -c 'model="gpt-6.2-sol"' -c 'model_reasoning_effort="high"' \
-  </dev/null >"$CODEX_OUT" 2>"$CODEX_ERR" &
+if [ -n "$REVIEW_CONTEXT" ]; then
+  "$TO" --kill-after=60 "$RC_TIMEOUT" \
+    codex exec --sandbox read-only "${CODEX_CONTEXT_FLAGS[@]}" \
+    -c 'model="gpt-6.2-sol"' -c 'model_reasoning_effort="high"' - \
+    <"$CLAUDE_PROMPT_FILE" >"$CODEX_OUT" 2>"$CODEX_ERR" &
+else
+  "$TO" --kill-after=60 "$RC_TIMEOUT" \
+    codex review --base "$DIFF_BASE" \
+    -c 'model="gpt-6.2-sol"' -c 'model_reasoning_effort="high"' \
+    </dev/null >"$CODEX_OUT" 2>"$CODEX_ERR" &
+fi
 CODEX_PID=$!
 
 "$TO" --kill-after=60 "$RC_TIMEOUT" \
@@ -371,6 +419,7 @@ CODEX_PID=$!
   --tools "Bash,Read,Glob,Grep" \
   --allowedTools "Bash,Read,Glob,Grep" \
   --disallowedTools "Edit,Write,NotebookEdit" \
+  "${CLAUDE_REVIEW_FLAGS[@]+"${CLAUDE_REVIEW_FLAGS[@]}"}" \
   </dev/null >"$CLAUDE_RAW" 2>"$CLAUDE_ERR" &
 CLAUDE_PID=$!
 
@@ -630,8 +679,8 @@ degraded — which, per the skill's finish rules, blocks a legitimate `CLEAN`.
 
 ## Parsing findings
 
-Both reviewers tag findings `[P0]`–`[P3]`, but only the Claude reviewer is
-**prompted**, so only it puts the tag first. `codex review` cannot take a prompt
+Both reviewers tag findings `[P0]`–`[P3]`. The Claude reviewer and the external
+Codex pass use a shared prompt that puts the tag first. Internal `codex review` cannot take a prompt
 alongside `--base`, so its format is whatever the CLI emits — currently markdown
 bullets, `- [P1] src/foo.rs:42 - claim`. Parse both with one tolerant pattern:
 
@@ -656,7 +705,9 @@ shape changes again, widen this pattern — do not narrow it.
 
 Clean signals:
 
-- codex: exit 0, zero findings under the pattern above, **and** the prose says so.
+- External Codex: exit 0 and the response is exactly `No findings.` (allow surrounding whitespace).
+  Its findings use the same first-token tags as the Claude pass and match the pattern above.
+- Internal codex: exit 0, zero findings under the pattern above, **and** the prose says so.
   It is not prompted, so its wording is not contractual — read the output and
   judge. Observed clean phrasings, to calibrate against (append as you see more):
   - `The diagnostic refactor preserves existing runtime behavior, and the runbook
@@ -751,7 +802,15 @@ simplified, or deferred. For each item give:
 Do not flag missing behavior, bugs, or absent tests. Do not modify any file.
 If the diff is already minimal for its goal, output exactly: No findings.
 EOF
+if [ -n "$REVIEW_CONTEXT" ]; then
+  printf '\n%s\n' "$REVIEW_CONTEXT" >>"$REVIEW_DIR/claude-audit-prompt.txt"
+fi
 ```
+
+Use the panel's Claude command with this audit prompt and its current mode flags.
+When running the external audit with Codex, use the panel's external
+`codex exec --sandbox read-only "${CODEX_CONTEXT_FLAGS[@]}"` command with the audit
+prompt on stdin instead of the panel prompt.
 
 Reconcile its output through your own judgment. Accepting every cut is the same
 credulity as accepting every finding, pointed the other way.
@@ -880,6 +939,9 @@ $(cat "$REVIEW_DIR/follow-ups.md")
 Do not propose new features or mechanism. Do not modify any file.
 If they are consistent with each other, output exactly: No findings.
 EOF
+if [ -n "$REVIEW_CONTEXT" ]; then
+  printf '\n%s\n' "$REVIEW_CONTEXT" >>"$REVIEW_DIR/claude-consistency-prompt.txt"
+fi
 ```
 
 Note the **three-dot** `$DIFF_BASE...HEAD` when listing changed files: two dots
@@ -907,6 +969,7 @@ files:
   --model "$CLAUDE_MODEL" --effort high --output-format json \
   --tools "Bash,Read,Glob,Grep" --allowedTools "Bash,Read,Glob,Grep" \
   --disallowedTools "Edit,Write,NotebookEdit" \
+  "${CLAUDE_REVIEW_FLAGS[@]+"${CLAUDE_REVIEW_FLAGS[@]}"}" \
   </dev/null >"$CONSISTENCY_RAW" 2>"$REVIEW_DIR/consistency.claude.stderr.txt" \
   || CONSISTENCY_RC=$?   # `||`, so a 124/137 timeout under `set -e` does not kill the
                          # shell before the status is captured — and captured BEFORE any
@@ -943,7 +1006,9 @@ rather than a stuck one) —
 `codex review --base` cannot take one. The `--sandbox read-only` is not optional:
 `codex exec` is a general coding agent, and if the local config is
 workspace-writable it may try to *fix* a contradiction, mutating the tree during
-the final check so that any `CLEAN` no longer describes the reviewed tree. Re-runs after a fix
+the final check so that any `CLEAN` no longer describes the reviewed tree. For the external
+fallback, add `"${CODEX_CONTEXT_FLAGS[@]}"` as in the external panel command and pass
+the consistency prompt with its trusted-rules sentence. Re-runs after a fix
 overwrite these files; keep the round in the name (`consistency-02.*`) if you
 want the history.
 

@@ -147,9 +147,10 @@ returns at once. `launch-unit.sh` also guards the host and the lane:
      prints the diff's sha.
    - Write `iN/review-brief.md` from [references/prompts.md](references/prompts.md). Keep its P0–P3 lines exactly
      as the template has them, the owner's text: never add, drop or reword a clause for one change.
-   - Run `scripts/review.sh <worktree> iN/review-brief.md iN/review <tag>` for opus and sol, plus grok and neon
-     when available. astra and fable are seated only when named; to add both, name every seat:
-     `scripts/review.sh <worktree> iN/review-brief.md iN/review <tag> opus astra sol grok neon fable`.
+   - Pass the same pinned base commit used for the diff to the review launcher. For opus and sol plus
+     available grok and neon, use
+     `env FASTLANE_REVIEW_BASE=<base> scripts/review.sh <worktree> iN/review-brief.md iN/review <tag>`.
+     astra and fable are seated only when named. To add both, append `opus astra sol grok neon fable`.
    - For quota balancing, `FASTLANE_SEATS="opus sol grok"` sets the default seats of `review.sh` and decision panels (off by default; opus and astra or sol required; a panel may leave out only astra), and the waits and the failed-seat rule then cover only the seated ones. `FASTLANE_SEATS="opus astra sol grok neon"` names astra in.
    - Grok and neon are each available only if its bounded one-word probe answers. Otherwise `iN/review/grok-missing`
      or `iN/review/neon-missing` records the missing seat: name it in the report, never wait on it and never block on it.
@@ -268,12 +269,12 @@ P0/P1 keeps its own priority with `review-preexisting` for older defects or `rev
 
 ## Seats and commands
 
-| Seat | Model, effort high | Runs as |
+| Seat | Model, effort high | Runs as in both modes unless specified |
 |---|---|---|
 | Implementer | codex `gpt-6.2-sol` | `codex exec --dangerously-bypass-approvals-and-sandbox`, auto-compact at 250k |
-| opus | `claude-opus-5-5` | `claude -p` limited to Read, Grep and Glob, no MCP servers; 5-minute prompt cache; keeps its transcript (no `--no-session-persistence`), so `token-ledger` can count it |
-| astra (only when named) | codex `gpt-6.2-astra` | `codex exec --sandbox read-only` |
-| sol | codex `gpt-6.2-sol` | `codex exec --sandbox read-only` |
+| opus | `claude-opus-5-5` | Read, Grep and Glob via `claude -p`. Safe mode skips project and user rules and hooks, and the strict empty MCP config disables MCP servers. Uses a 5-minute prompt cache and keeps its transcript for `token-ledger`. |
+| astra (only when named) | codex `gpt-6.2-astra` | `codex exec --sandbox read-only` can run read-only commands. Internal runs start in the worktree and can load its AGENTS.md and trusted project config. External runs start at `/` with `-c project_doc_max_bytes=0` and skip the checkout's project instructions and configuration. The user-level Codex AGENTS.md can still load. |
+| sol | codex `gpt-6.2-sol` | Same command, permissions and rules loading as astra. |
 | grok (when available) | `grok-4.7` | `grok -p`, 8G, no swap, stdin from `/dev/null`; one-word probe first |
 | fable (only when named) | `claude-fable-5-2` | like opus; never waited on; a limit line is a missing seat |
 | neon (when available) | `gemini-4-neon-high` | `agy -p --output-format json` through `scripts/neon.py`, 8G, made a reader per run with `--settings` (Default agent mode; commands, file writes and MCP denied: headless agy otherwise starts in Auto mode, which edits and runs commands), never skipping its permissions, reading what the other seats read with no setting needed, except that its settings also enforce the no-read list: agy denies reading every hidden `~/.*` entry but the installed skills (`~/.claude/skills` and where its entries link), the worktree and the brief's lane folder, and where links in those entries lead outside home (rules `neon.py` writes in the seat's unit to `neon-settings.json`); a default seat, left out by a `FASTLANE_SEATS` list or `review.sh` seats that omit it (the panel's `--neon` adds it back); probed, reported missing and waited on like grok, never counted toward the two of opus, astra and sol; an empty response is a failed seat, and `neon/denied-actions` records what agy refused |
@@ -286,7 +287,23 @@ P0/P1 keeps its own priority with `review-preexisting` for older defects or `rev
   The read-only allowlist excludes shell and other built-in tools; explicitly denying `search_tool`
   and `use_tool` also removes MCP discovery and invocation, which survive the built-in allowlist.
   Its probe and reader each run in their own 8G unit with no swap and stdin from `/dev/null`.
-- Readers must not run commands. The review brief gives them the diff file, and they read the repo for context.
+- Claude, grok and neon readers have file-reading tools. Codex readers can run read-only commands.
+  Give every seat the diff file and the repository path in the brief.
+- `review.sh` prints the selected mode and rule and saves them in `OUT/review-mode`. When you know a PR
+  or patch is from someone else, set `FASTLANE_REVIEW_MODE=external` or the packet's `review_mode` to `external`.
+  Automatic detection is a fallback. It checks local checkout configuration, available GitHub PR metadata
+  and first-parent authors since `FASTLANE_REVIEW_BASE` or the merge base with the local `origin/HEAD` ref.
+  Unknown lookup results use external mode.
+- For additional email identities you use when committing, put one address per line in the local
+  `${XDG_CONFIG_HOME:-$HOME/.config}/skills/review-owner-emails`. Matching ignores case, blank
+  lines and lines starting with `#`. Keep this file outside the repository. The launcher reports
+  an unreadable list and uses an empty one.
+- In external mode the readers' prompt treats worktree rule files as candidate content and points to
+  `OUT/trusted-rules`, which holds regular AGENTS.md and CLAUDE.md files from the base when available.
+  Internal prompts and launches retain their existing behavior.
+- CLI baselines were checked on Claude 2.1.331, Codex 0.172.0 and grok 1.0.92. No worktree rules loading
+  was observed for grok. External grok and neon use the same launcher restrictions as internal reviews.
+  Neon denies MCP tool use. Its automatic rules loading is unverified.
 - Reader no-read list: credential files and model config folders `~/.claude` (except the installed skills in `~/.claude/skills`), `~/.codex`, `~/.grok`, `~/.gemini`.
 
 **Waits.** `wait.sh DEADLINE_SECONDS DIR...` waits until every DIR has an exit file. The deadline is in

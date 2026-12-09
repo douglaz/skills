@@ -17,7 +17,9 @@
 # hidden ~/.* entry but the installed skills (~/.claude/skills and where its entries link), and where
 # links in those entries lead outside home. An empty response is a failed seat; OUT_DIR/neon/denied-actions
 # records refusals.
-# Readers can't run commands: put the diff in a file (make-diff.sh) and name it in the brief.
+# Codex readers can run read-only commands. Put the diff in a file (make-diff.sh) for every seat.
+# FASTLANE_REVIEW_MODE=external forces external review. Otherwise detect it using
+# FASTLANE_REVIEW_BASE or the merge base with origin/HEAD, and record the decision in OUT_DIR.
 # FASTLANE_SEATS, for quota balancing, replaces that default (e.g. "opus sol grok", or
 # "opus astra sol grok neon" to add astra); off when unset.
 # It must name opus and astra or sol, each seat once, from opus, astra, sol, grok, neon and fable; an
@@ -51,12 +53,28 @@ if [ "${1:-}" = --decision ]; then
 fi
 [ $# -ge 4 ] || { echo "usage: $0 WORKTREE BRIEF_FILE OUT_DIR TAG [SEAT...]" >&2; exit 2; }
 WT=$1 BRIEF=$2 OUT=$3 TAG=$4; shift 4
+case ${FASTLANE_REVIEW_MODE:-} in ''|auto|external) ;; *)
+  echo "FASTLANE_REVIEW_MODE must be auto, external, or empty" >&2; exit 2 ;;
+esac
 if [ $# -eq 0 ]; then SEATS=$(default_seats) || exit 2; set -- $SEATS; fi
 H=$(cd "$(dirname "$0")" && pwd)
 [ -d "$WT" ] || { echo "no worktree $WT" >&2; exit 2; }
 [ -s "$BRIEF" ] || { echo "no review brief $BRIEF" >&2; exit 2; }
 case "$BRIEF" in /*) ;; *) BRIEF=$(pwd)/$BRIEF ;; esac
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
+MODE=$("$H/review-mode.sh" "$WT" "${FASTLANE_REVIEW_BASE:-}") || MODE='external detector-error'
+[ ! -L "$OUT/review-mode" ] || { echo "review-mode output must not be a symlink" >&2; exit 2; }
+printf '%s\n' "$MODE" > "$OUT/review-mode"
+printf 'review mode: %s\n' "$MODE"
+RULES=
+CODEX_CWD=$WT
+case $MODE in
+  internal\ *) ;;
+  *)
+    RULES=$("$H/review-context.sh" "$WT" "${FASTLANE_REVIEW_BASE:-}" "$OUT/trusted-rules")
+    # The document byte limit does not disable a trusted checkout's Codex config layers.
+    CODEX_CWD=/ ;;
+esac
 CODEX=$HOME/.npm-global/bin/codex; [ -x "$CODEX" ] || CODEX=$(command -v codex)
 CLAUDE=$HOME/.npm-global/bin/claude; [ -x "$CLAUDE" ] || CLAUDE=$(command -v claude)
 TIMEOUT=$(command -v timeout) ENV=$(command -v env)
@@ -99,6 +117,11 @@ launch_reader() {
     printf 'launch failed (exit %s)\n' "$rc" > "$OUT/$s-launch-failed"
   }
 }
+codex_reader() {
+  FASTLANE_CWD=$CODEX_CWD launch_reader "$U" "$D" -- \
+    "$TIMEOUT" 5400 "$CODEX" exec --skip-git-repo-check --sandbox read-only \
+    -m "$M" -c model_reasoning_effort=high "$@" -o "$D/answer.md" "$P"
+}
 wait_probe() {
   if [ "$DECISION" = yes ]; then set -- --exit-file-only; fi
   "$H/wait.sh" "$@" 120 "$PROBE"
@@ -113,6 +136,7 @@ for s in "$@"; do
   else
     P="You are a code reviewer in a fast lane. Read the review brief $BRIEF in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
   fi
+  if [ -n "$RULES" ]; then P="$P $RULES"; fi
   case $s in
     opus|fable)
       if [ "$s" = opus ]; then M=${FASTLANE_OPUS_MODEL:-claude-opus-5-5}; else M=${FASTLANE_FABLE_MODEL:-claude-fable-5-2}; fi
@@ -123,9 +147,7 @@ for s in "$@"; do
         --safe-mode --strict-mcp-config --mcp-config '{"mcpServers":{}}' ;;
     astra|sol)
       if [ "$s" = astra ]; then M=${FASTLANE_ASTRA_MODEL:-gpt-6.2-astra}; else M=${FASTLANE_SOL_MODEL:-gpt-6.2-sol}; fi
-      FASTLANE_CWD=$WT launch_reader "$U" "$D" -- \
-        "$TIMEOUT" 5400 "$CODEX" exec --skip-git-repo-check --sandbox read-only \
-        -m "$M" -c model_reasoning_effort=high -o "$D/answer.md" "$P" ;;
+      if [ -n "$RULES" ]; then codex_reader -c project_doc_max_bytes=0; else codex_reader; fi ;;
     grok|neon)
       if [ "$s" = grok ]; then X=$(command -v grok) || X=; WORD=GROK_OK
       else X=$(command -v agy) || X=; WORD=NEON_OK; fi

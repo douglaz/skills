@@ -29,6 +29,10 @@ STUB
 cat > "$WORK/bin/systemd-run" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$FIX/runs"
+if [ -n "${FASTLANE_ARGV_LOG:-}" ]; then
+  printf '%s\0' "$@" >> "$FASTLANE_ARGV_LOG"
+  printf '\0' >> "$FASTLANE_ARGV_LOG"
+fi
 unit= out=
 for a in "$@"; do
   case $a in
@@ -54,6 +58,7 @@ export FASTLANE_TEST_SLEEP
 cat > "$WORK/bin/sleep" <<'STUB'
 #!/bin/sh
 # Let the probe finish after the waiter's first polling tick, independently of status queries.
+if [ "$1" = 2 ] && [ -n "${FASTLANE_ARGV_LOG:-}" ]; then exit 0; fi
 if [ "$1" = 15 ] && [ -f "$FIX/probe-answer" ]; then
   { IFS= read -r out; IFS= read -r unit; } < "$FIX/probe-answer"
   echo GROK_OK > "$out"
@@ -74,9 +79,22 @@ done
 chmod +x "$WORK/bin/systemctl" "$WORK/bin/systemd-run" "$WORK/bin/sleep" "$WORK/bin/df"
 PATH="$WORK/bin:$PATH"
 LU=$HERE/launch-unit.sh WS=$HERE/wait.sh
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export XDG_CONFIG_HOME="$WORK/config"
+# Most launch fixtures exercise the existing internal commands. Give their lanes a local
+# default branch and an identity before the launcher classifies them.
+git init -q "$WORK/lane-repo" || exit 1
+git -C "$WORK/lane-repo" config user.name "Fixture Reviewer" || exit 1
+git -C "$WORK/lane-repo" config user.email someone@example.invalid || exit 1
+lane_tree=$(git -C "$WORK/lane-repo" write-tree) || exit 1
+lane_base=$(git -C "$WORK/lane-repo" commit-tree "$lane_tree" -m base) || exit 1
+git -C "$WORK/lane-repo" update-ref HEAD "$lane_base" || exit 1
+git -C "$WORK/lane-repo" update-ref refs/remotes/origin/default "$lane_base" || exit 1
+git -C "$WORK/lane-repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/default || exit 1
 
 new_fix() { # a fresh lane folder with an empty record, 100 GiB free, nothing active
   FIX="$WORK/fix"; rm -rf "$FIX"; mkdir -p "$FIX/active" "$FIX/lane/i1"
+  cp -R "$WORK/lane-repo/.git" "$FIX/lane/.git" || exit 1
   : > "$FIX/lane/waits"; echo $((100 * 1048576)) > "$FIX/free-kb"; : > "$FIX/runs"
   export FIX
 }
@@ -198,6 +216,12 @@ out=$( (cd "$FIX/lane" && env FASTLANE_CWD="$FIX/lane" FASTLANE_MIN_FREE_GB=30 "
 check "a lane's lower floor (FASTLANE_MIN_FREE_GB=30) lets the same launch start" '[ "$rc" = 0 ]' "rc $rc: $out"
 
 # --- panel seats and grok availability ---------------------------------------------------------
+if python3 -I "$HERE/review-fixtures.py" "$HERE" "$WORK"; then
+  ok "external review mode and the captured internal commands"
+else
+  bad "external review mode and the captured internal commands"
+fi
+
 new_fix
 echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
 "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?

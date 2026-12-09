@@ -267,6 +267,24 @@ a reason to. The panel skills can afford that `exit 1` — the panel
 is their whole job. Here it would stop a PR over a missing convenience binary, which
 is worse than opening it with the box unticked.
 
+Find the default branch and make a private output directory before preparing the mode:
+
+```bash
+BASE=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)
+RD=$(mktemp -d "/tmp/pr-review-$(basename "$(git rev-parse --show-toplevel)")-XXXXXX")
+```
+
+Set `DIFF_BASE` to `origin/<default-branch>` for a regular clone. On a fork clone, resolve
+and fetch the actual base as described in
+[multi-reviewer-loop Preflight](../multi-reviewer-loop/SKILL.md#1-preflight) and set
+`DIFF_BASE` to that ref. Use the same resolved ref for the mode, trusted rules and diff.
+Set `FASTLANE_REVIEW_MODE=external` when reviewing someone else's PR or patch.
+Automatic detection is a fallback.
+Set `REVIEW_DIR` to `RD`, then run
+[Preparing review mode](../multi-reviewer-loop/references/reviewer-panel.md#preparing-review-mode)
+with the installed fastlane scripts. If external rules preparation fails, report the optional
+review unrun and leave its box unticked.
+
 Put the probe in a file and run it as a child, so its `exit 1`s end the child and not
 your shell — and make the child print **only the model** on stdout:
 
@@ -274,7 +292,7 @@ your shell — and make the child print **only the model** on stdout:
 # probe.sh:
 #   { <the block from multi-reviewer-loop § Resolving the Claude reviewer's model> ; } >&2
 #   printf '%s' "$CLAUDE_MODEL"
-CLAUDE_MODEL=$(bash probe.sh) || CLAUDE_MODEL=""
+CLAUDE_MODEL=$(env REVIEW_MODE="$REVIEW_MODE" bash probe.sh) || CLAUDE_MODEL=""
 ```
 
 **The `>&2` is the load-bearing part.** Every progress line in that block is a plain
@@ -295,17 +313,13 @@ stdout it needs to suppress flows straight into the variable.
 If no ladder candidate answers, likewise skip and say so. No reachable model here means
 no pre-review happened — a thing to report, not to work around.
 
-On a fork clone, resolve and fetch the actual base as described in
-[multi-reviewer-loop Preflight](../multi-reviewer-loop/SKILL.md#1-preflight) and substitute
-that ref for the block's `origin/<base>` before running the review.
+After preparing the mode and probing, write the prompt and run the pre-review:
 
 ```bash
-BASE=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)
-RD=$(mktemp -d "/tmp/pr-review-$(basename "$(git rev-parse --show-toplevel)")-XXXXXX")
 cat >"$RD/prompt.txt" <<EOF
-Review the changes on this branch against origin/${BASE}, as a pre-PR review.
+Review the changes on this branch against ${DIFF_BASE}, as a pre-PR review.
 
-Scope: \`git diff origin/${BASE}\` plus untracked source files from
+Scope: \`git diff ${DIFF_BASE}\` plus untracked source files from
 \`git status --short\` (they are not in the diff). Read CLAUDE.md / AGENTS.md and
 the surrounding code when a finding depends on them.
 
@@ -333,6 +347,7 @@ modify any file. Output exactly "No findings." if clean.
 Verify before you claim; what you could not verify is a question, not a finding. A follow-up the brief already
 lists is not a finding again unless you rate it P0 or P1; say why.
 EOF
+if [ -n "$REVIEW_CONTEXT" ]; then printf '\n%s\n' "$REVIEW_CONTEXT" >>"$RD/prompt.txt"; fi
 
 # Validate, do not merely locate — the same rule the probe follows. A busybox `timeout`
 # ahead of GNU `gtimeout` is non-empty here, so the `elif` below would blame an
@@ -372,6 +387,7 @@ else
     --model "$CLAUDE_MODEL" --effort high --output-format json \
     --tools "Bash,Read,Glob,Grep" --allowedTools "Bash,Read,Glob,Grep" \
     --disallowedTools "Edit,Write,NotebookEdit" \
+    "${CLAUDE_REVIEW_FLAGS[@]+"${CLAUDE_REVIEW_FLAGS[@]}"}" \
     </dev/null >"$RD/claude.json" 2>"$RD/claude.stderr" || CLAUDE_RC=$?
 fi
 
