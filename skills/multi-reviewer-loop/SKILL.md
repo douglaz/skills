@@ -75,8 +75,11 @@ nothing and never exiting.
   `gpt-6.2-sol` is unavailable, retry once with the environment default model and
   note the fallback. Every codex call, including model overrides and fallbacks,
   must explicitly set `model_reasoning_effort=high`; if unsupported, report the
-  reviewer unavailable. If another flag is not recognized, retry without it and
-  note the incompatibility; both CLIs change between versions.
+  reviewer unavailable. In external mode, keep `--safe-mode`, `--strict-mcp-config`
+  and `--mcp-config` with the empty configuration for Claude. For Codex, keep
+  `-C /`, `-c project_doc_max_bytes=0` and `--sandbox read-only`. If a reviewer rejects
+  any of these options, report it unavailable for the pass. For any other unrecognized
+  flag, retry without that flag and note the incompatibility.
 - Web search is enabled by default in current Codex CLI releases, so do not pass
   `--enable web_search_cached`.
 
@@ -411,7 +414,7 @@ a reviewer.
    Nothing to review."
 
 5. **Select the [review mode](references/reviewer-panel.md#preparing-review-mode)** before probing.
-   Set `FASTLANE_REVIEW_MODE=external` when reviewing someone else's PR or patch.
+   For someone else's PR or patch, set `FASTLANE_REVIEW_MODE=external` before that step.
    Automatic detection is a fallback.
 
    **Resolve `$CLAUDE_MODEL`** with the bounded probe in

@@ -342,7 +342,16 @@ assert 'codex exec --sandbox read-only "${CODEX_CONTEXT_FLAGS[@]}"' in panel.spl
     "## The inverted (skeptical) audit prompt", 1
 )[0]
 assert 'CODEX_CONTEXT_FLAGS=(-C / --skip-git-repo-check -c project_doc_max_bytes=0)' in panel
-assert '"$FASTLANE_SCRIPTS/review-mode.sh" "$PWD" "$DIFF_BASE"' in panel
+assert ('env "FASTLANE_REVIEW_MODE=${FASTLANE_REVIEW_MODE:-}" '
+        '"$FASTLANE_SCRIPTS/review-mode.sh" "$PWD" "$DIFF_BASE"') in panel, (
+            "the mode block forwards the validated shell setting to the detector"
+        )
+retry = " ".join(loop.split("  reviewer unavailable.", 1)[1].split("\n- ", 1)[0].split())
+assert "If a reviewer rejects any of these options, report it unavailable for the pass." in retry
+for flag in ("--safe-mode", "--strict-mcp-config", "--mcp-config",
+             "-C /", "-c project_doc_max_bytes=0", "--sandbox read-only"):
+    assert f"`{flag}`" in retry, flag
+assert "For any other unrecognized flag, retry without that flag" in retry
 assert 'printf \'review mode: %s\\n\' "$REVIEW_MODE"' in panel
 assert '"$FASTLANE_SCRIPTS/review-context.sh" "$PWD" "$DIFF_BASE" "$REVIEW_DIR/trusted-rules"' in panel
 assert "CLAUDE_REVIEW_FLAGS=()" in panel

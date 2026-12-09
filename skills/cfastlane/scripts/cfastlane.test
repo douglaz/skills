@@ -11,6 +11,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0
 unset FASTLANE_SEATS  # the default seats unless a check sets the switch
+unset FASTLANE_REVIEW_MODE
 ok() { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
@@ -918,6 +919,24 @@ check "forced packet mode and base reach fastlane and the actual decision reache
    tail -n 1 "$FIX/review.env" | cmp -s "$FIX/pkt/base" - &&
    grep -Fxq "review mode: external switch" "$FIX/review.out" &&
    grep -Fq "\"mode\": \"external\", \"mode_reason\": \"switch\"" "$FIX/pkt/review-launches.jsonl"'
+for packet_mode in absent auto; do
+  review_fixture
+  review_brief
+  if [ "$packet_mode" = auto ]; then
+    sed -i 's/{"name":/{"review_mode":"auto","name":/' "$FIX/pkt/config.json"
+  fi
+  env FASTLANE_REVIEW_MODE=external sh "$HERE/review.sh" "$FIX/pkt" opus sol > "$FIX/review.out"; RC=$?
+  check "exported external mode reaches fastlane with packet mode $packet_mode" \
+    '[ "$RC" = 0 ] && [ "$(head -n 1 "$FIX/review.env")" = external ] &&
+     grep -Fxq "review mode: external switch" "$FIX/review.out" &&
+     grep -Fq "\"mode\": \"external\", \"mode_reason\": \"switch\"" "$FIX/pkt/review-launches.jsonl"'
+done
+review_fixture
+review_brief
+env FASTLANE_REVIEW_MODE=internal sh "$HERE/review.sh" "$FIX/pkt" opus sol > "$FIX/review.out" 2> "$FIX/review.err"; RC=$?
+check "an invalid exported mode fails before launching a reader" \
+  '[ "$RC" = 1 ] && grep -Fq "FASTLANE_REVIEW_MODE must be auto, external, or empty" "$FIX/review.err" &&
+   [ ! -s "$FIX/launches" ] && [ ! -e "$FIX/pkt/review-launches.jsonl" ]'
 for invalid in internal null; do
   review_fixture
   review_brief

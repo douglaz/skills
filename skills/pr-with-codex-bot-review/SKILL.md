@@ -278,7 +278,7 @@ Set `DIFF_BASE` to `origin/<default-branch>` for a regular clone. On a fork clon
 and fetch the actual base as described in
 [multi-reviewer-loop Preflight](../multi-reviewer-loop/SKILL.md#1-preflight) and set
 `DIFF_BASE` to that ref. Use the same resolved ref for the mode, trusted rules and diff.
-Set `FASTLANE_REVIEW_MODE=external` when reviewing someone else's PR or patch.
+Set `FASTLANE_REVIEW_MODE=external` in the shell running mode setup when reviewing someone else's PR or patch.
 Automatic detection is a fallback.
 Set `REVIEW_DIR` to `RD`, then run
 [Preparing review mode](../multi-reviewer-loop/references/reviewer-panel.md#preparing-review-mode)

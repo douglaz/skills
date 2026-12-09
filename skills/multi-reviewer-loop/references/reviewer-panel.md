@@ -260,7 +260,7 @@ case ${FASTLANE_REVIEW_MODE:-} in
 esac
 REVIEW_MODE='external detector-missing'
 if [ -x "$FASTLANE_SCRIPTS/review-mode.sh" ]; then
-  REVIEW_MODE=$("$FASTLANE_SCRIPTS/review-mode.sh" "$PWD" "$DIFF_BASE") \
+  REVIEW_MODE=$(env "FASTLANE_REVIEW_MODE=${FASTLANE_REVIEW_MODE:-}" "$FASTLANE_SCRIPTS/review-mode.sh" "$PWD" "$DIFF_BASE") \
     || REVIEW_MODE='external detector-error'
 fi
 printf 'review mode: %s\n' "$REVIEW_MODE"
@@ -276,7 +276,9 @@ fi
 ```
 
 Use the external commands and the base copies if the mode detector is missing. If trusted
-rules preparation fails, report the pass unrun. The neutral Codex working directory keeps
+rules preparation fails, report the pass unrun. In external mode, apply the
+[required isolation options](../SKILL.md#tool-dependencies) to every attempt. A reviewer
+that rejects one of them is unavailable for the pass. The neutral Codex working directory keeps
 checkout configuration, hooks and MCP out of startup. The prompt supplies the worktree
 path for reading files and running Git commands there.
 

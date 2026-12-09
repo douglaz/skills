@@ -176,6 +176,11 @@ with (packet / 'review-launches.lock').open('a') as lock:
     requested_mode = json.loads((packet / 'config.json').read_text()).get('review_mode', 'auto')
     if requested_mode not in ('auto', 'external'):
         sys.exit('config.json review_mode must be auto or external')
+    caller_mode = os.environ.get('FASTLANE_REVIEW_MODE', '')
+    if caller_mode not in ('', 'auto', 'external'):
+        sys.exit('FASTLANE_REVIEW_MODE must be auto, external, or empty')
+    if caller_mode == 'external':
+        requested_mode = 'external'
     base = (packet / 'base').read_text().strip()
     full, digest = verified_patch(base)
     launch = prepare_launch(base, full, digest, previous)
