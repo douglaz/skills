@@ -442,6 +442,21 @@ done
 [[ ! -s $work/systemd ]] || fail 'dry-run tried to start a unit'
 passed 'each launcher dry-run prints only its local role and resource caps'
 
+for role in watchdog standby; do
+  case $role in
+    watchdog) memory=256M cpu=50 ;;
+    standby) memory=128M cpu=20 ;;
+  esac
+  : > "$work/systemd"
+  status=0
+  "$here/launch.sh" "$role" || status=$?
+  [[ $status == 99 ]] || fail "$role did not return the systemd-run stub's status"
+  for cap in "MemoryMax=$memory" MemorySwapMax=0 OOMPolicy=continue "CPUQuota=$cpu%" CPUWeight=20 IOWeight=20; do
+    grep -Fq -- " -p $cap " "$work/systemd" || fail "$role did not pass -p $cap to systemd-run"
+  done
+  passed "$role passes all six caps with its role-specific settings"
+done
+
 printf 'local\n' > "$config/fleet"
 "$here/scan-round.sh" > "$work/round"
 [[ $(cat "$state/last-round") == "$FIXTURE_NOW" ]] || fail 'successful round heartbeat'

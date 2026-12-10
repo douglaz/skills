@@ -99,8 +99,10 @@ The fast lane removes test gates, never safety gates.
 ## The loop
 
 Each iteration lives in `iN/`. The scripts are in `scripts/` next to this file. Every one launches a capped
-`systemd-run --user` unit (16G, or 8G for grok; no swap, OOMPolicy=continue, an exit file) through `scripts/launch-unit.sh` and
-returns at once. `launch-unit.sh` also guards the host and the lane:
+`systemd-run --user` unit through `scripts/launch-unit.sh` and returns at once. The launcher
+sets `MemoryMax=16G` by default (`FASTLANE_MEM` overrides it), `MemorySwapMax=0`,
+`OOMPolicy=continue`, `CPUQuota=800%`, `CPUWeight=20` and `IOWeight=20`. It also
+writes an exit file and guards the host and the lane:
 - **Disk floor.** It refuses while the working directory's filesystem or the nix store has less than 45 GiB free
   (`FASTLANE_MIN_FREE_GB` sets a lane's own floor). Build a flake from a git checkout or a small dedicated folder: a
   flake in a folder outside git, or named with `path:`, is copied whole into the nix store on every call. Build

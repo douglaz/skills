@@ -94,6 +94,7 @@ cmd_up() {
       -E PATH="$PATH" -E NIX_DISK_IMAGE="$STATE/disk.qcow2" -E TMPDIR="$STATE/tmp" \
       -E QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" -E QEMU_OPTS="$qemu_opts" \
       -p KillMode=mixed -p MemoryMax="$MEM" -p MemorySwapMax=0 \
+      -p OOMPolicy=continue -p CPUQuota=800% -p CPUWeight=20 -p IOWeight=20 \
       -p "StandardOutput=file:$STATE/console.log" -p "StandardError=file:$STATE/console.err" \
       "$vm/bin/run-browser-vm-vm"
     echo "browser-vm: booting (the first boot builds a store image and takes a few minutes)..." >&2

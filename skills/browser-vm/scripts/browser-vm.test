@@ -130,22 +130,40 @@ check test "$rc" -eq 1
 check grep -qx 'configured: yes' "$out"
 # `up` with a config set, against stand-ins for nix, systemd and ssh: the "guest" boots and its
 # browser answers, but its tunnel unit is not running, as when the config never reached it.
-if [ -w /dev/kvm ]; then
-  stub=$(mktemp -d); mkdir -p "$stub/vm/bin"; : >"$stub/vm/bin/run-browser-vm-vm"
-  printf '#!/bin/sh\necho %s/vm\n' "$stub" >"$stub/nix"
-  printf '#!/bin/sh\ntouch %s/running\n' "$stub" >"$stub/systemd-run"
-  printf '#!/bin/sh\ncase "$*" in *is-active*) test -e %s/running ;; *stop*) rm -f %s/running ;; esac\n' "$stub" "$stub" >"$stub/systemctl"
-  printf '#!/bin/sh\ncase "$*" in *"is-active --quiet vm-vpn"*|*is-failed*|*"-O check"*) exit 1 ;; esac\nexit 0\n' >"$stub/ssh"
-  chmod +x "$stub"/nix "$stub"/systemd-run "$stub"/systemctl "$stub"/ssh
-  PATH="$stub:$PATH" BROWSER_VM_SSH_PORT=1 ./browser-vm up >"$out" 2>&1 && rc=0 || rc=$?
-  desc="up with a config whose tunnel is not running in the guest fails, says why and stops the VM"
-  check test "$rc" -eq 1
-  check grep -qF 'did not take the WireGuard config' "$out"
-  check test ! -e "$stub/running"
-  rm -rf "$stub"
-else
-  echo "  skip up-with-a-config check: /dev/kvm is not writable here, and \`up\` stops before it"
-fi
+stub=$(mktemp -d); mkdir -p "$stub/vm/bin"; : >"$stub/vm/bin/run-browser-vm-vm"
+printf '#!/bin/sh\necho %s/vm\n' "$stub" >"$stub/nix"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/run"\ntouch "%s/running"\n' "$stub" "$stub" >"$stub/systemd-run"
+printf '#!/bin/sh\ncase "$*" in *is-active*) test -e %s/running ;; *stop*) rm -f %s/running ;; esac\n' "$stub" "$stub" >"$stub/systemctl"
+printf '#!/bin/sh\ncase "$*" in *"is-active --quiet vm-vpn"*|*is-failed*|*"-O check"*) exit 1 ;; esac\nexit 0\n' >"$stub/ssh"
+chmod +x "$stub"/nix "$stub"/systemd-run "$stub"/systemctl "$stub"/ssh
+
+stubbed_up() (
+  # Allow the KVM check to pass on hosts without KVM. The systemd-run stub only records arguments.
+  function [ {
+    if [[ $# == 3 && $1 == -w && $2 == /dev/kvm && $3 == ']' ]]; then
+      return 0
+    fi
+    builtin [ "$@"
+  }
+  export -f [
+  rm -f "$stub/run"
+  env "$@" PATH="$stub:$PATH" BROWSER_VM_SSH_PORT=1 ./browser-vm up
+)
+stubbed_up -u BROWSER_VM_MEM >"$out" 2>&1 && rc=0 || rc=$?
+desc="up with a config whose tunnel is not running in the guest fails, says why and stops the VM"
+check test "$rc" -eq 1
+check grep -qF 'did not take the WireGuard config' "$out"
+check test ! -e "$stub/running"
+for cap in MemoryMax=6G MemorySwapMax=0 OOMPolicy=continue CPUQuota=800% CPUWeight=20 IOWeight=20; do
+  desc="up passes -p $cap"
+  check grep -Fq -- " -p $cap " "$stub/run"
+done
+for memory in 4G 8G; do
+  stubbed_up BROWSER_VM_MEM="$memory" >"$out" 2>&1 || true
+  desc="up uses BROWSER_VM_MEM=$memory"
+  check grep -Fq -- " -p MemoryMax=$memory " "$stub/run"
+done
+rm -rf "$stub"
 
 ./browser-vm vpn clear >"$out" 2>&1 && rc=0 || rc=$?
 desc="vpn clear removes the stored config"

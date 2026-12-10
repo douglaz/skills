@@ -273,7 +273,7 @@ owner and the session that owns the fix. Anything outside what the owner approve
 | `scripts/watchdog.sh [--once\|--check]` | Checks round age and pane state. Uses the relay's composer checks for a round request, rechecks an expired question dialog before Escape, and can push standby heartbeats. `--check` only prints the current state and round age |
 | `scripts/decision-alert.sh` | Sends the rate-limited, content-free alert for a decision in the text report |
 | `scripts/standby.sh [--once]` | Checks the primary's alive and last-round stamps and alerts for stale stamps. It never types |
-| `scripts/launch.sh [--dry-run] watchdog\|standby` | Starts one local user unit. The watchdog gets 256M of memory and 50% CPU, and the standby gets 128M and 20%. Both have zero swap and `OOMPolicy=continue` |
+| `scripts/launch.sh [--dry-run] watchdog\|standby` | Starts one local user unit. The watchdog gets 256M of memory and 50% CPU, and the standby gets 128M and 20%. Both set `MemorySwapMax=0`, `OOMPolicy=continue`, `CPUWeight=20` and `IOWeight=20` |
 
 The watchdog alerts when a permission prompt or draft blocks a stale round.
 It recognizes a busy turn by the timed spinner line and alerts only past the busy threshold.

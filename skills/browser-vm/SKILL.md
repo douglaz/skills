@@ -52,16 +52,17 @@ command or write the path out.
 $B status || $B up
 ```
 
-`up` is idempotent: it builds the VM if needed, starts it as a memory-capped
-`systemd-run --user` unit, waits for the browser and opens the tunnel. The
+`up` is idempotent. It builds the VM if needed, starts it as a capped
+`systemd-run --user` unit, waits for the browser and opens the tunnel. The unit
+sets `MemoryMax=6G` by default (`BROWSER_VM_MEM` overrides it), `MemorySwapMax=0`,
+`OOMPolicy=continue`, `CPUQuota=800%`, `CPUWeight=20` and `IOWeight=20`. The
 first ever run downloads Chromium and builds a store image, which can take
 several minutes; once those are cached a start takes about half a minute. It needs `nix`, KVM
 (`/dev/kvm`), `systemd-run --user`, `ssh`, `curl` and Node 22 or newer.
 
 Leave the VM running when you finish: the next task starts instantly and the
 logins stay warm. Run `$B down` only if the user asks or the machine is short
-of memory (the unit is capped at 6G). The disk and the browser profile survive
-`down`.
+of memory. The disk and the browser profile survive `down`.
 
 If `up` fails, read its message: it names the busy port, the build log or the
 console log to look at. State lives in `~/.local/state/browser-vm` unless
