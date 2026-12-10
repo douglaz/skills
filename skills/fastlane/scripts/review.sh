@@ -10,10 +10,12 @@
 # Grok: grok-4.7, effort high, 8G; probe is bounded at 90 seconds. On probe failure,
 # OUT_DIR/grok-missing records why; no grok reader starts and nothing waits on that seat.
 # Neon (a default seat, like grok an extra one): agy with gemini-4-neon-high, 8G, JSON output read by
-# neon.py, session settings that deny commands, file writes and MCP tools; probed and reported missing (OUT_DIR/neon-missing) like grok. Its workspace is the
-# worktree and the brief's lane folder (a fastlane work dir or a cfastlane packet, found by its
-# `waits` file, else the brief's folder), and it reads files anywhere else too, except the no-read
-# locations its settings deny (OUT_DIR/neon/neon-settings.json, written by neon.py in the unit): every
+# neon.py, session settings that deny commands, file writes and MCP tools; probed and reported missing (OUT_DIR/neon-missing) like grok.
+# Internal reviews use the worktree and the brief's lane folder (a fastlane work dir or a cfastlane
+# packet, found by its `waits` file, else the brief's folder). External reviews start in an empty
+# folder under /tmp and only add a lane folder that is separate from the worktree. neon.py removes
+# the temporary workspace when its seat ends. Reads by path work outside the workspace too, except
+# for the no-read locations in OUT_DIR/neon/neon-settings.json (written by neon.py in the unit): every
 # hidden ~/.* entry but the installed skills (~/.claude/skills and where its entries link), and where
 # links in those entries lead outside home. An empty response is a failed seat; OUT_DIR/neon/denied-actions
 # records refusals.
@@ -91,10 +93,35 @@ extra_seat() {
     # settings make it a reader: Default mode, reads open outside the workspace, and deny rules for
     # commands, file writes, MCP tools and the no-read locations, which neon.py writes inside the unit
     # from the home agy runs with. Never skip its permissions.
-    FASTLANE_MEM=8G FASTLANE_CWD=$WT "$1" "$2" "$3" --stdout "$3/answer.md" -- \
-      "$(command -v python3)" -I "$H/neon.py" "$3" "$(cd "$WT" && pwd -P)" "$ND" -- "$TIMEOUT" "$4" "$X" -p "$5" \
-      --model gemini-4-neon-high --output-format json --print-timeout "$(($4 - 10))s" \
-      --add-dir "$ND" --settings "$3/neon-settings.json"
+    neon_unit_cwd=$WT neon_add_dir=$ND
+    neon_python=$(command -v python3) || return
+    if [ -n "$RULES" ]; then
+      neon_worktree=$(CDPATH= cd -P "$WT" && pwd -P) || return
+      mkdir -p "$3" || return
+      neon_workspace=$(mktemp -d /tmp/fastlane-neon-ws.XXXXXX) || return
+      (set -C; printf '%s\n' "$neon_workspace" > "$3/workspace") || return
+      if git -C "$neon_workspace" rev-parse --show-toplevel >/dev/null 2>&1; then
+        "$neon_python" -I "$H/neon.py" --remove-workspace "$3" "$neon_workspace" ||
+          echo "neon: could not run workspace removal" >&2
+        echo "neon missing: workspace is inside a Git repository: $neon_workspace" | tee "$OUT/neon-missing" || return
+        neon_workspace_refused=yes
+        return 0
+      fi
+      # agy also loads project rules from added folders. Compare physical paths by component.
+      case "$neon_worktree/" in "${ND%/}/"*) neon_add_dir= ;; esac
+      case "$ND/" in "${neon_worktree%/}/"*) neon_add_dir= ;; esac
+      # Keep the worktree disk floor and leave the unit directory in place for ExecStopPost.
+      neon_unit_cwd=$neon_worktree
+    else
+      neon_worktree=$(cd "$WT" && pwd -P) || return
+    fi
+    neon_seconds=$4 neon_prompt=$5
+    set -- "$1" "$2" "$3" --stdout "$3/answer.md" -- "$neon_python" -I "$H/neon.py" "$3"
+    if [ -n "$RULES" ]; then set -- "$@" --workspace "$neon_workspace"; fi
+    set -- "$@" "$neon_worktree" "$ND" -- "$TIMEOUT" "$neon_seconds" "$X" -p "$neon_prompt" \
+      --model gemini-4-neon-high --output-format json --print-timeout "$((neon_seconds - 10))s"
+    if [ -n "$neon_add_dir" ]; then set -- "$@" --add-dir "$neon_add_dir"; fi
+    FASTLANE_MEM=8G FASTLANE_CWD=$neon_unit_cwd "$@" --settings "$3/neon-settings.json"
   fi
 }
 # neon_dir: the folder agy may read besides the worktree: the lane folder (the nearest folder at or
@@ -110,12 +137,12 @@ neon_dir() {
   done
   printf '%s\n' "$d"
 }
+reader_launch_failed() {
+  [ "$DECISION" = yes ] || return "$1"
+  printf 'launch failed (exit %s)\n' "$1" > "$OUT/$s-launch-failed"
+}
 launch_reader() {
-  "$H/launch-unit.sh" "$@" || {
-    rc=$?
-    [ "$DECISION" = yes ] || return "$rc"
-    printf 'launch failed (exit %s)\n' "$rc" > "$OUT/$s-launch-failed"
-  }
+  "$H/launch-unit.sh" "$@" || reader_launch_failed "$?"
 }
 codex_reader() {
   FASTLANE_CWD=$CODEX_CWD launch_reader "$U" "$D" -- \
@@ -161,12 +188,14 @@ for s in "$@"; do
       fi
       PROBE=$OUT/$s-probe
       probe_rc=0
+      neon_workspace_refused=no
       extra_seat "$H/launch-unit.sh" "$U-probe" "$PROBE" 90 "Reply with exactly one word: $WORD" || probe_rc=$?
+      if [ "$neon_workspace_refused" = yes ]; then continue; fi
       if [ "$probe_rc" -ne 0 ] && [ "$DECISION" = no ]; then exit "$probe_rc"; fi
       # In decision mode, a failed status query can leave a probe still running.
       if { [ "$probe_rc" -eq 0 ] || [ -s "$PROBE/unit" ]; } &&
         wait_probe && grep -qx "$WORD" "$PROBE/answer.md"; then
-        extra_seat launch_reader "$U" "$D" 5400 "$P"
+        extra_seat "$H/launch-unit.sh" "$U" "$D" 5400 "$P" || reader_launch_failed "$?"
       else
         echo "$s missing: one-word probe did not answer; see $PROBE" | tee "$OUT/$s-missing"
       fi ;;

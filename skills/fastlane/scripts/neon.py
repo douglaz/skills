@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""neon.py SEAT_DIR [OPEN_FOLDER...] -- CMD [ARGS...]
+"""neon.py SEAT_DIR [--workspace PATH] [OPEN_FOLDER...] -- CMD [ARGS...]
 
 Run one headless `agy --output-format json` call for the neon seat and print its response.
 SEAT_DIR gets agy.json (the CLI's raw stdout) and, when the CLI refused something, denied-actions.
@@ -18,11 +18,18 @@ a read_file rule against the file's resolved path, by whole path components, let
 allow and matches no wildcards, so each rule names one resolved path, and a hidden entry that
 holds an open folder is denied entry by entry around it. When the rules cannot be built (a home
 or installed skills folder that cannot be listed) CMD never runs and the exit is 1.
+Reads by path outside the workspace with these settings were checked on agy 1.5.27.
+In external mode only CMD runs inside the workspace. The wrapper removes it when the seat ends,
+leaving the unit's working directory available to record its exit. --remove-workspace SEAT_DIR PATH
+does the same for a workspace refused before launch.
 """
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 
@@ -99,12 +106,48 @@ def closed_paths(open_folders):
     return closed
 
 
+def remove_workspace(seat, workspace):
+    result = "removed"
+    try:
+        if not re.fullmatch(r"/tmp/fastlane-neon-ws\.[A-Za-z0-9]{6}", workspace):
+            raise ValueError("workspace path does not match /tmp/fastlane-neon-ws.XXXXXX")
+        receipt = seat / "workspace"
+        if receipt.is_symlink() or not receipt.is_file() or receipt.read_text() != workspace + "\n":
+            raise ValueError("workspace path does not match the recorded path")
+        if not shutil.rmtree.avoids_symlink_attacks:
+            raise OSError("symlink-safe directory removal is unavailable")
+        shutil.rmtree(workspace)
+    except (OSError, ValueError) as exc:
+        result = f"failed: {exc}"
+    try:
+        with (seat / "workspace-removed").open("x") as log:
+            log.write(f"{datetime.now(timezone.utc).isoformat()} {result}\n")
+    except OSError as exc:
+        print(f"neon: workspace removal ({result}); cannot write its record: {exc}", file=sys.stderr)
+
+
 def main(argv):
+    if len(argv) == 4 and argv[1] == "--remove-workspace":
+        remove_workspace(Path(argv[2]), argv[3])
+        return 0
     if "--" not in argv[2:] or argv[-1] == "--":
         print(__doc__.strip().splitlines()[0], file=sys.stderr)
         return 2
     end = argv.index("--", 2)
     seat, open_folders, cmd = Path(argv[1]), argv[2:end], argv[end + 1:]
+    if open_folders[:1] == ["--workspace"]:
+        if len(open_folders) < 2:
+            print("neon: --workspace requires a path", file=sys.stderr)
+            return 2
+        workspace, *open_folders = open_folders[1:]
+        try:
+            return review(seat, open_folders, cmd, cwd=workspace)
+        finally:
+            remove_workspace(seat, workspace)
+    return review(seat, open_folders, cmd)
+
+
+def review(seat, open_folders, cmd, cwd=None):
     try:
         rules = DENY + [f"read_file({path})" for path in closed_paths(open_folders)]
     except (OSError, RuntimeError) as exc:  # RuntimeError: a link loop on Python before 3.13
@@ -112,7 +155,8 @@ def main(argv):
         return 1
     settings = {"agentMode": "", "allowNonWorkspaceAccess": True, "permissions": {"deny": rules}}
     (seat / "neon-settings.json").write_text(json.dumps(settings) + "\n")
-    run = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    env = dict(os.environ, PWD=cwd) if cwd is not None else None
+    run = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd=cwd, env=env)
     (seat / "agy.json").write_bytes(run.stdout)
     try:
         data = json.loads(run.stdout)
