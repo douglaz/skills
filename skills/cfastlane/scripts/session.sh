@@ -1,5 +1,5 @@
 #!/bin/sh
-# session.sh PKT [NOTE_FILE]
+# session.sh PKT [--restamp REASON] [NOTE_FILE]
 #
 # Start the packet's one combined session (it plans, implements, builds, reviews and judges), or
 # resume it. The prompt tells it to stop early only for a named obstacle and to review only a
@@ -12,7 +12,8 @@
 # PKT/config.json needs "name" and "worktree". Each turn gets PKT/turns/N/session (unit, engine, err,
 # exit, answer.md, and out for codex); the unit is named cfl-NAME-sN. The first turn stamps
 # PKT/meter-start, which the
-# meter counts from, and records the worktree's HEAD in PKT/base. Inherited uncommitted work is kept,
+# meter counts from, records the worktree's HEAD in PKT/base, and stamps config.json and base
+# outside the packet. --restamp replaces the input stamp and records why. Inherited uncommitted work is kept,
 # as in fastlane; save its resume copy before launching. A later turn always resumes the same session: its
 # history comes back from cache, so nothing is read in twice.
 # Engine: CFASTLANE_ENGINE, codex (the default) or claude, for quota balancing; anything else is
@@ -26,7 +27,7 @@
 # Caps, exit file and the disk floor come from fastlane's launch-unit.sh.
 set -eu
 usage() {
-  printf 'usage: %s PKT [NOTE_FILE]\n       %s --wait DEADLINE TURN_DIR\n' "$0" "$0" >&2
+  printf 'usage: %s PKT [--restamp REASON] [NOTE_FILE]\n       %s --wait DEADLINE TURN_DIR\n' "$0" "$0" >&2
   exit 2
 }
 H=$(cd "$(dirname "$0")" && pwd)
@@ -47,7 +48,15 @@ if [ "${1:-}" = --wait ]; then
   fi
   exit "$rc"
 fi
-[ $# -ge 1 ] && [ $# -le 2 ] || usage
+[ $# -ge 1 ] || usage
+PACKET=$1; shift
+RESTAMP=
+if [ "${1:-}" = --restamp ]; then
+  [ $# -ge 2 ] || usage
+  case $2 in *[![:space:]]*) RESTAMP=$2 ;; *) usage ;; esac
+  shift 2
+fi
+[ $# -le 1 ] || usage
 ENGINE=${CFASTLANE_ENGINE:-}
 case "$ENGINE" in ''|codex|claude) ;; *) echo "CFASTLANE_ENGINE must be codex or claude: $ENGINE" >&2; exit 2 ;; esac
 [ -x "$F/launch-unit.sh" ] || { echo "fastlane scripts not found at $F (install the fastlane skill beside this one)" >&2; exit 2; }
@@ -57,7 +66,7 @@ WAITS= EXTRA=grok PROBES=grok
 for s in $SEATS; do case $s in opus|astra|sol) WAITS=$WAITS${WAITS:+ }$s ;; esac; done
 # Neon is waited on like grok, only when launched, and never counts toward the two.
 case " $SEATS " in *' neon '*) EXTRA="grok and neon, each" PROBES="grok and neon" ;; esac
-PKT=$(cd "$1" && pwd)
+PKT=$(cd "$PACKET" && pwd)
 [ -s "$PKT/config.json" ] || { echo "no $PKT/config.json" >&2; exit 2; }
 PY=$(command -v python3)
 NAME=$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "$PKT/config.json")
@@ -90,10 +99,15 @@ else
   TESTS="Other tests are suspended: do not run, fix, edit or add them. For standalone builds, compile only what the task says gets deployed."
 fi
 TESTS="Run every check the task names as required, in full, including its tests. That is never a reason to stop. $TESTS"
-if [ $# -eq 1 ]; then
+if [ $# -eq 0 ]; then
   [ "$N" -eq 1 ] || { echo "turn $N needs a NOTE_FILE: the session is resumed, never restarted" >&2; exit 2; }
   [ -s "$PKT/task.md" ] || { echo "no $PKT/task.md" >&2; exit 2; }
   git -C "$WT" rev-parse HEAD > "$PKT/base"
+  if [ -n "$RESTAMP" ]; then
+    "$PY" -I "$H/close.py" --stamp-inputs "$PKT" "$RESTAMP"
+  else
+    "$PY" -I "$H/close.py" --stamp-inputs "$PKT"
+  fi
   date +%s > "$PKT/meter-start"
   P="Read the task file $PKT/task.md in full before doing anything, then do exactly what it says. Work only in $WT and under $PKT. Do not commit, push, deploy, change branches, stash, reset or write any issue tracker. $TESTS"
   set --
@@ -103,10 +117,11 @@ if [ $# -eq 1 ]; then
   fi
 else
   [ "$N" -gt 1 ] || { echo "no earlier turn to resume: run $0 PKT first" >&2; exit 2; }
-  NOTE=$2; case "$NOTE" in /*) ;; *) NOTE=$(pwd)/$NOTE ;; esac
+  NOTE=$1; case "$NOTE" in /*) ;; *) NOTE=$(pwd)/$NOTE ;; esac
   [ -s "$NOTE" ] || { echo "no note file $NOTE" >&2; exit 2; }
   ID=$(sed -n 's/^session id: *\([A-Za-z0-9-][A-Za-z0-9-]*\).*/\1/p' "$PKT"/turns/*/session/err | head -n 1)
   [ -n "$ID" ] || { echo "no session id in $PKT/turns/*/session/err" >&2; exit 3; }
+  if [ -n "$RESTAMP" ]; then "$PY" -I "$H/close.py" --stamp-inputs "$PKT" "$RESTAMP"; fi
   P="Read the note $NOTE and the current $PKT/task.md in full. Re-read any corrected packet files the note names, then continue under the same rules. $TESTS"
   if [ "$ENGINE" = claude ]; then set -- --resume "$ID"; else set -- resume "$ID"; fi
 fi

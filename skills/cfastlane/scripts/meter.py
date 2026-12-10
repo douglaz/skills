@@ -37,7 +37,7 @@ DEFAULT_PRICES = Path(__file__).resolve().parents[2] / 'token-ledger' / 'scripts
 COUNTS = ('uncached_input', 'cached_input', 'cache_write', 'output', 'new', 'total',
           'measured_new', 'measured_total', 'turns')
 REVIEW_PROMPT = re.compile(r'^You are a code reviewer in a fast lane\. Read the review brief '
-                           r'(.+)/review-brief\.md in full first and follow it\.')
+                           r'(.+)/(?:[0-9]+-[a-z0-9_]+-)?review-brief\.md in full first and follow it\.')
 
 
 class ReviewLaunch(NamedTuple):

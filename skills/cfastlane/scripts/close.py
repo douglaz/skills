@@ -23,12 +23,15 @@ PKT/commit-body.txt, which the session writes. After a repair turn, run it again
 at the commit it made last (PKT/candidate) and scans only the work added since.
 The review comparison always starts at PKT/base. The latest panel for the recorded diff in
 PKT/review-launches.jsonl must have finished answers from all its required readers in its output folder.
+Its launch record must identify the launchers and brief unless both the packet and launch record predate stamping.
+Both recorded launchers must be outside the worktree and packet.
 An explicit override is printed and recorded in PKT/review-overrides.jsonl.
 
 Blocks on: HEAD moved off the expected commit, a submodule (nested ones too, whatever its ignore setting)
 with uncommitted or untracked files, checked before anything is staged, banned text, a file outside the
 allowed paths, a missing or mismatched review, or a missing message. Lines that add `sorry`, an axiom
 or a kernel bypass are printed for the judge to inspect because their meaning depends on the project.
+When there is an input stamp from session.sh, config.json and base must still match it.
 """
 import fcntl
 import hashlib
@@ -52,6 +55,10 @@ REVIEW_ERROR = re.compile(
     r"(?:[\w.-]+ )*limit (?:reached|exceeded)\b|"
     r"You(?:['’]ve| have) (?:hit|reached|exceeded) (?:your |the )?(?:(?:usage|rate) )?limit\b|"
     r"HTTP(?:/[\d.]+)?\s+(?:Error\s+)?[45]\d{2}\b|Not logged in\b|PROBLEM:", re.I)
+LAUNCHER_PATHS = ('cfastlane_launcher', 'fastlane_launcher')
+REVIEW_HASHES = ('cfastlane_launcher_sha256', 'fastlane_launcher_sha256', 'brief_sha256')
+REVIEW_IDENTITY_FIELDS = {*LAUNCHER_PATHS, *REVIEW_HASHES, 'verified_brief',
+                          'cfastlane_launcher_entry', 'fastlane_launcher_entry'}
 
 
 def added_lines(diff):
@@ -116,6 +123,112 @@ def check_range(config, base):
     print('commit check passed')
 
 
+def stamp_reference(pkt):
+    key = hashlib.sha256(os.fsencode(pkt)).hexdigest()
+    return Path.home() / '.local/state/cfastlane' / f'{key}.location'
+
+
+def stamp_location(reference, required=False):
+    name = reference.with_suffix('.json').name
+    try:
+        path = reference.readlink()
+    except FileNotFoundError:
+        if required:
+            sys.exit(f'blocked: missing packet input stamp location {reference}')
+        state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+        return state / 'cfastlane' / name, False
+    except OSError as error:
+        sys.exit(f'blocked: cannot read packet input stamp location {reference}: {error}')
+    if not path.is_absolute() or path.name != name:
+        sys.exit(f'blocked: invalid packet input stamp location {reference}')
+    return path, True
+
+
+def check_stamp_location(path, reference, pkt, worktree):
+    for location in (path.parent, path, reference.parent):
+        resolved = location.resolve()
+        if resolved.is_relative_to(pkt) or resolved.is_relative_to(worktree):
+            sys.exit('blocked: packet input stamp and location must be outside the packet and worktree')
+
+
+def packet_input(pkt, name):
+    try:
+        return (pkt / name).read_bytes()
+    except OSError as error:
+        sys.exit(f'blocked: cannot read packet {name}: {error.strerror}')
+
+
+def input_values(config, base):
+    return dict(config_sha256=hashlib.sha256(config).hexdigest(), base=base.decode(errors='surrogateescape'))
+
+
+def check_input_stamp(path, values, required=False):
+    try:
+        stamp = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        if required:
+            sys.exit(f'blocked: missing packet input stamp {path}')
+        print('note: no packet input stamp for config.json and base')
+        return False
+    except (OSError, ValueError) as error:
+        sys.exit(f'blocked: cannot read packet input stamp {path}: {error}')
+    if not isinstance(stamp, dict):
+        sys.exit(f'blocked: invalid packet input stamp {path}')
+    changed = [name for name, key in [('config.json', 'config_sha256'), ('base', 'base')]
+               if values[key] != stamp.get(key)]
+    if changed:
+        sys.exit(f'blocked: packet {" and ".join(changed)} differs from the input stamp {path}')
+    return True
+
+
+def record_stamp_marker(marker):
+    try:
+        with marker.open('x') as record:
+            record.write('The first packet input stamp was recorded.\n')
+    except FileExistsError:
+        pass
+
+
+def write_input_stamp(pkt, reason):
+    config, base = packet_input(pkt, 'config.json'), packet_input(pkt, 'base')
+    values = input_values(config, base)
+    reference = stamp_reference(pkt)
+    marker = pkt / 'input-stamped'
+    path, recorded = stamp_location(reference, required=reason is None and os.path.lexists(marker))
+    worktree = Path(json.loads(config)['worktree']).resolve()
+    check_stamp_location(path, reference, pkt, worktree)
+    if recorded and reason is None:
+        check_input_stamp(path, values, required=True)
+        record_stamp_marker(marker)
+        return
+    state = path.parent.resolve()
+    path = state / path.name
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temp = tempfile.NamedTemporaryFile(mode='w', dir=state, delete=False)
+    pending = Path(temp.name)
+    try:
+        with temp:
+            json.dump(dict(values, utc=datetime.now(timezone.utc).isoformat(), reason=reason), temp)
+        if reason is not None:
+            pending.replace(path)
+            print(f'packet input stamp replaced: {reason}')
+        else:
+            try:
+                os.link(pending, path)  # publish only if the first attempt has not already stamped
+            except FileExistsError:
+                check_input_stamp(path, values)
+    finally:
+        pending.unlink(missing_ok=True)
+    if not recorded:
+        # Keep the location independent of both the packet and a later XDG_STATE_HOME.
+        reference.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            reference.symlink_to(path)
+        except FileExistsError:
+            check_input_stamp(stamp_location(reference)[0], values, required=True)
+    record_stamp_marker(marker)
+
+
 def review_launches(pkt):
     try:
         with (pkt / 'review-launches.jsonl').open(encoding='utf-8') as log:
@@ -142,7 +255,60 @@ def review_seat_failure(directory):
         return 'answer is a limit or error notice'
 
 
-def check_review_completion(reviews, digest):
+def check_review_launchers(launch, worktree, pkt):
+    for field in REVIEW_HASHES:
+        value = launch.get(field)
+        if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{64}', value):
+            sys.exit(f'blocked: review launch has missing or invalid {field}; launch a fresh full panel')
+    for field in LAUNCHER_PATHS:
+        value = launch.get(field)
+        if not isinstance(value, str) or not Path(value).is_absolute() or '\0' in value:
+            sys.exit(f'blocked: review launch has missing or invalid {field}; launch a fresh full panel')
+        path = Path(value)
+        try:
+            resolved = path if path.is_relative_to(worktree) or path.is_relative_to(pkt) else path.resolve()
+            if resolved.is_relative_to(worktree):
+                sys.exit(f'blocked: review launch {field} is inside the packet worktree: {value}')
+            if resolved.is_relative_to(pkt):
+                sys.exit(f'blocked: review launch {field} is inside the packet folder: {value}')
+            entry = Path(launch.get(field + '_entry', value))
+            installed = entry.resolve()
+            current = hashlib.sha256(installed.read_bytes()).hexdigest()
+        except (OSError, RuntimeError) as error:
+            print(f'note: cannot compare {field} {value} with the recorded launcher: {error}')
+        else:
+            recorded = launch[field + '_sha256']
+            if installed != path or current != recorded:
+                print(f'note: {field} changed since review: {value} -> {installed}; '
+                      f'recorded sha256 {recorded}; current sha256 {current}')
+
+
+def check_review_brief(launch, pkt):
+    value = launch.get('verified_brief')
+    if not isinstance(value, str) or not Path(value).is_absolute() or '\0' in value:
+        sys.exit('blocked: review launch has missing or invalid verified_brief; launch a fresh full panel')
+    try:
+        path = Path(value).resolve(strict=True)
+        if not path.is_file():
+            sys.exit(f'blocked: review brief snapshot must be a file: {value}')
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except (OSError, RuntimeError) as error:
+        sys.exit(f'blocked: cannot read review brief snapshot {value}: {error}; launch a fresh full panel')
+    if digest != launch['brief_sha256']:
+        sys.exit(f'blocked: review brief snapshot differs from the recorded SHA-256: {value}; launch a fresh full panel')
+    key = hashlib.sha256(os.fsencode(pkt)).hexdigest()
+    out = Path(launch['out']).resolve()
+    out_key = hashlib.sha256(os.fsencode(out)).hexdigest()
+    record = Path.home() / '.local/state/cfastlane/review-briefs' / key / f'{out_key}.json'
+    try:
+        receipt = json.loads(record.read_bytes())
+    except (OSError, ValueError) as error:
+        sys.exit(f'blocked: cannot read review launch receipt for {out}: {error}; launch a fresh full panel')
+    if receipt != launch:
+        sys.exit(f'blocked: review launch row does not match the external receipt for {out}; launch a fresh full panel')
+
+
+def check_review_completion(reviews, digest, wt, pkt, stamped):
     next_step = 'launch a fresh full panel with a fresh --out and --tag'
     for launch in reversed(reviews):
         if launch['sha256'] != digest:
@@ -150,6 +316,11 @@ def check_review_completion(reviews, digest):
         seats = {'opus', 'sol', 'astra'}.intersection(launch.get('seats', ()))
         if 'opus' not in seats or len(seats) < 2:
             continue  # a seat retry does not replace the panel's launch record
+        if stamped or REVIEW_IDENTITY_FIELDS.intersection(launch):
+            check_review_launchers(launch, Path(wt).resolve(), pkt)
+            check_review_brief(launch, pkt)
+        else:
+            print('note: legacy review launch has no launcher or brief metadata')
         for seat in sorted(seats):
             failure = review_seat_failure(Path(launch['out']) / seat)
             if failure:
@@ -167,7 +338,7 @@ def changed_diff_files(before, after):
     return [os.fsdecode(name) for name in sorted(old.keys() | new.keys()) if old.get(name) != new.get(name)]
 
 
-def check_review(pkt, wt, base, patch, mode, reason):
+def check_review(pkt, wt, base, patch, mode, reason, stamped):
     fastlane = Path(os.environ.get('CFASTLANE_FASTLANE_SCRIPTS',
                                   Path(__file__).resolve().parent / '../../fastlane/scripts'))
     result = subprocess.run([fastlane / 'make-diff.sh', wt, base, patch], stdout=subprocess.DEVNULL,
@@ -200,7 +371,7 @@ def check_review(pkt, wt, base, patch, mode, reason):
         names = '\nchanged diff files:\n  ' + '\n  '.join(files) if files else ''
         sys.exit(f'blocked: {hashes}{names}\n{next_step}')
     else:
-        check_review_completion(reviews, actual)
+        check_review_completion(reviews, actual, wt, pkt, stamped)
     return f'{hashes}\n{next_step}'
 
 
@@ -314,6 +485,11 @@ def scan_commit(pkt, cfg, status, diff, files, stat):
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == 'range':
         return check_range(sys.argv[2], sys.argv[3])
+    if len(sys.argv) in (3, 4) and sys.argv[1] == '--stamp-inputs':
+        reason = sys.argv[3].strip() if len(sys.argv) == 4 else None
+        if reason == '':
+            sys.exit('use --restamp with a nonempty reason')
+        return write_input_stamp(Path(sys.argv[2]).resolve(), reason)
     if len(sys.argv) not in (3, 5) or sys.argv[2] not in ('check', 'commit'):
         sys.exit(__doc__)
     reason = None
@@ -322,8 +498,15 @@ def main():
             sys.exit('use --allow-unreviewed with a nonempty reason')
         reason = sys.argv[4]
     pkt, mode = Path(sys.argv[1]).resolve(), sys.argv[2]
-    cfg = json.loads((pkt / 'config.json').read_text())
-    wt, packet_base = cfg['worktree'], (pkt / 'base').read_text().strip()
+    config, base_contents = packet_input(pkt, 'config.json'), packet_input(pkt, 'base')
+    values = input_values(config, base_contents)
+    reference = stamp_reference(pkt)
+    stamp, recorded = stamp_location(reference, required=os.path.lexists(pkt / 'input-stamped'))
+    stamped = check_input_stamp(stamp, values, required=recorded)
+    cfg = json.loads(config)
+    wt, packet_base = cfg['worktree'], values['base'].strip()
+    if stamped:
+        check_stamp_location(stamp, reference, pkt, Path(wt).resolve())
 
     def git(*args, index=None, check=True, encoding_errors='surrogateescape'):
         env = dict(os.environ, GIT_INDEX_FILE=str(index)) if index is not None else None
@@ -368,7 +551,7 @@ def main():
     with tempfile.TemporaryDirectory() as scratch:
         scratch = Path(scratch)
         patch = scratch / 'diff.patch'
-        review_diagnostic = check_review(pkt, wt, packet_base, patch, mode, reason)
+        review_diagnostic = check_review(pkt, wt, packet_base, patch, mode, reason, stamped)
 
         # Scan a staged snapshot without changing the real index. Git stages and commits
         # normally only after the checks, then close verifies the actual commit.
