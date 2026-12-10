@@ -17,7 +17,8 @@ Omit the gate directory from the wait when the packet has no gate command. Read 
 or a moved head using the project's usual review procedure. Call `land` after the project's
 merge decision. Quote the verdict, tip and observation window from the saved `gate-PR.json`.
 When the project requires a post-merge gate, pass it as the after-merge command or run it before
-filing. Check which follow-ups still hold at the confirmed base before running `file`.
+filing. Apply [fastlane's filing rule](../../fastlane/SKILL.md#file-follow-ups) at the confirmed base
+before running `file`.
 
 ## Configuration
 

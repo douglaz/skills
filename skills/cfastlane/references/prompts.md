@@ -90,8 +90,9 @@ what it reserves for the assistant, the assistant does first, and the note carri
 An owner decision the note relays is also added, in the owner's words and dated, to the task's
 `## Owner decisions` section before the resume; the note says it was added.
 
-A review repair names only verified P0/P1 within the cap rule, never P2/P3 or suspended test-only
-findings. The session judges first; the assistant reads each round's `judgement.md` and overrules a
+A review repair names only verified P0/P1 within the cap rule or a cheap, in-scope fix allowed by
+[fastlane's same-user tampering rule](../../fastlane/SKILL.md#the-loop). Suspended test-only findings stay deferred.
+The session judges first; the assistant reads each round's `judgement.md` and overrules a
 rating only through this note, with file:line evidence to lower a P0/P1. A P0/P1 lowering the
 session proposes with file:line evidence may be settled the same way, without the owner; the
 assistant then tells the owner in one line each time.

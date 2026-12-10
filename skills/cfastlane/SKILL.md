@@ -202,9 +202,11 @@ live-run output directories each round; keep earlier findings and judgments for 
    --tag <fresh-tag> <seat>` and wait on that output directory's seat. Keep active seats in
    place; do not move their directories or wait for optional fable to end.
 3. **Judge** (step 4), by the session: follow fastlane's judgment rules and round caps and write
-   `PKT/judgement.md` each round. Apply its deferred-tests and follow-up rules. Batch owner calls
-   under "Stopping early" and resume with their decisions. Repair accepted P0/P1 as fastlane requires
-   and write the handoff for the assistant to commit when the cap calls for it.
+   `PKT/judgement.md` each round. Apply fastlane's [same-user tampering rule](../fastlane/SKILL.md#the-loop)
+   when judging severity, repairs, follow-ups and the cap exception for checks. Apply its deferred-tests
+   and follow-up rules. Batch owner calls under "Stopping early" and resume with their decisions.
+   Repair accepted P0/P1 as fastlane requires and write the handoff for the assistant to commit when
+   the cap calls for it.
    When a fix needs re-review, keep the old review and judgment and make the new full diff.
    Use the launcher's `--prepare-delta` with fresh `--out` and `--tag` values and re-review
    using fastlane's earlier-findings and follow-ups rules.
@@ -266,9 +268,9 @@ live-run output directories each round; keep earlier findings and judgments for 
    Where the project has no standing merge approval, get the merge decision before calling `land`.
    It calls [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
    Quote the saved gate verdict and observation window in the merge report. After the
-   post-merge gate, check which follow-ups still hold and run `scripts/closeout.py PKT file`
-   for a tracker PR backed by a tracked Beads export. Follow the project procedure for other
-   trackers. See [closing commands and configuration](references/closeout.md).
+   post-merge gate, keep follow-ups under [fastlane's filing rule](../fastlane/SKILL.md#file-follow-ups)
+   and run `scripts/closeout.py PKT file` for a tracker PR backed by a tracked Beads export.
+   Follow the project procedure for other trackers. See [closing commands and configuration](references/closeout.md).
    Packets already following the project's manual close-out can continue that procedure.
    Run `scripts/meter.py PKT --cost-line --assistant-transcript FILE` with the assistant's Claude
    transcript and put the line in `brief-log.md`. Report the result, findings and missing seats.
