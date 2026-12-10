@@ -16,7 +16,8 @@ ok() { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
-mkdir -p "$WORK/bin" "$WORK/fl"
+mkdir -p "$WORK/bin" "$WORK/fl" "$WORK/home"
+export HOME="$WORK/home"
 CFASTLANE_TEST_DATE=$(command -v date)
 export CFASTLANE_TEST_DATE
 cat > "$WORK/bin/date" <<'STUB'
@@ -42,6 +43,10 @@ STUB
 cat > "$WORK/fl/review.sh" <<STUB
 #!/usr/bin/env bash
 if [ "\$1" = --seats ]; then exec "$HERE/../../fastlane/scripts/review.sh" --seats; fi
+if [ "\${REVIEW_STUB_OUTCOME:-}" = brief-change ]; then
+  printf '\nChanged during reader startup.\n' >> "\$FIX/pkt/review-brief.md"
+  cp "\$2" "\$FIX/reader-brief"
+fi
 echo "\$*" >> "\$FIX/launches"
 printf '%s\n' "\$FASTLANE_REVIEW_MODE" "\$FASTLANE_REVIEW_BASE" > "\$FIX/review.env"
 case \$FASTLANE_REVIEW_MODE in
@@ -66,7 +71,7 @@ for seat; do
 done
 STUB
 # Model CLIs found on PATH are stubs that never reach a model; tests that run a command add their own.
-for tool in codex claude; do printf '#!/bin/sh\nexit 99\n' > "$WORK/bin/$tool"; chmod +x "$WORK/bin/$tool"; done
+for tool in codex claude grok gemini agy; do printf '#!/bin/sh\nexit 99\n' > "$WORK/bin/$tool"; chmod +x "$WORK/bin/$tool"; done
 cp "$HERE/../../fastlane/scripts/wait.sh" "$WORK/fl/wait.sh"
 cp "$HERE/../../fastlane/scripts/deadline.sh" "$WORK/fl/deadline.sh"
 cp "$HERE/../../fastlane/scripts/make-diff.sh" "$WORK/fl/make-diff.sh"
@@ -95,7 +100,9 @@ claude_session() { # NAME CWD  (two records of one message, then another message
 }
 new_fix() { # a packet, a clean worktree with one commit, empty transcript stores
   FIX="$WORK/fix"; rm -rf "$FIX"; mkdir -p "$FIX/pkt" "$FIX/wt/src" "$FIX/elsewhere"
+  rm -rf "$WORK/home/.local/state/cfastlane"
   export FIX CFASTLANE_CODEX_SESSIONS=$FIX/codex CFASTLANE_CLAUDE_PROJECTS=$FIX/claude
+  export XDG_STATE_HOME="$FIX/state"
   mkdir -p "$CFASTLANE_CODEX_SESSIONS" "$CFASTLANE_CLAUDE_PROJECTS"
   : > "$FIX/systemctl"; : > "$FIX/launches"
   git -C "$FIX/wt" init -q
@@ -297,6 +304,11 @@ assert all(row['new'] is None and row['total'] is None and row['cost_usd'] is No
 PY
 RC=$?
 check "exact usage, costs, window, and compatible JSON in both phases" '[ "$session_rc" = 0 ] && [ "$review_rc" = 0 ] && [ "$RC" = 0 ]'
+meter_brief="$FIX/pkt/1-pgo27v_s-review-brief.md"
+sed -i "s|$FIX/pkt/review-brief.md|$meter_brief|" "${assistant%/*}/opus-run.jsonl"
+(cd "$FIX" && "${METER[@]}" --phase review) > "$FIX/snapshot-review-reading"; RC=$?
+check "the meter finds the same panel from a per-launch brief path" \
+  '[ "$RC" = 0 ] && cmp -s "$FIX/review-reading" "$FIX/snapshot-review-reading"'
 
 # A final snapshot can also include every response. In that case both token readings agree.
 printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":301200,"cached_input_tokens":200790,"cache_write_input_tokens":80,"output_tokens":140,"total_tokens":301340}}}}\n' \
@@ -790,6 +802,17 @@ sed -i 's/Read-only review/Editable review/' "$FIX/pkt/review-brief.md"
 sh "$HERE/review.sh" "$FIX/pkt" > /dev/null 2> "$FIX/review.err"; RC=$?
 check "reworded reviewer instructions fail before launching any reader" '[ "$RC" != 0 ] && grep -q "review brief reworded" "$FIX/review.err" && [ "$(wc -l < "$FIX/launches")" = 3 ]'
 
+new_fix
+review_brief
+sh "$HERE/review.sh" "$FIX/pkt" --prepare-delta > /dev/null || exit 1
+inputs=$(find "$FIX/pkt/review-inputs" -mindepth 1 -maxdepth 1 -type d)
+snapshot="$FIX/pkt/${inputs##*/}-review-brief.md"
+cp "$FIX/pkt/review-brief.md" "$FIX/validated-brief"
+ln -s "$FIX/pkt/review-brief.md" "$snapshot"
+REVIEW_STUB_OUTCOME=brief-change sh "$HERE/review.sh" "$FIX/pkt" > /dev/null; RC=$?
+check "a preexisting link cannot substitute the brief readers receive" \
+  '[ "$RC" = 0 ] && [ -L "$snapshot" ] && cmp -s "$FIX/validated-brief" "$FIX/reader-brief"'
+
 echo "reviewed commit check"
 close_candidate() { # MODE [OVERRIDE...] — snapshot the repository and packet before closing
   git -C "$FIX/wt" rev-parse HEAD > "$FIX/head-before"
@@ -818,6 +841,231 @@ review_fixture() {
   echo untracked > "$FIX/wt/src/b.txt"
   echo 'Change a and add b' > "$FIX/pkt/commit-subject.txt"
 }
+
+legacy_review_row() {
+  python3 -I - "$FIX/pkt/review-launches.jsonl" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+log = Path(sys.argv[1])
+row = json.loads(log.read_bytes())
+for field in ('cfastlane_launcher', 'fastlane_launcher', 'cfastlane_launcher_sha256',
+              'fastlane_launcher_sha256', 'cfastlane_launcher_entry', 'fastlane_launcher_entry',
+              'verified_brief', 'brief_sha256'):
+    del row[field]
+log.write_text(json.dumps(row) + '\n')
+PY
+}
+
+echo "packet input stamp"
+review_fixture
+echo task > "$FIX/pkt/task.md"
+sh "$HERE/session.sh" "$FIX/pkt" > "$FIX/session.out" 2> "$FIX/session.err"; RC=$?
+stamp="$XDG_STATE_HOME/cfastlane/$(printf '%s' "$FIX/pkt" | sha256sum | cut -d' ' -f1).json"
+reference="$HOME/.local/state/cfastlane/$(basename "${stamp%.json}").location"
+check "the first session turn stamps the exact config and base outside the packet and worktree" \
+  '[ "$RC" = 0 ] && python3 -I - "$stamp" "$FIX/pkt" <<"PY"
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+stamp, packet = map(Path, sys.argv[1:])
+values = json.loads(stamp.read_text())
+assert values["config_sha256"] == hashlib.sha256((packet / "config.json").read_bytes()).hexdigest()
+assert values["base"].encode() == (packet / "base").read_bytes()
+PY'
+review_candidate || exit 1
+close_candidate check
+check "an outside launcher and unchanged stamped inputs pass check" \
+  '[ "$RC" = 0 ] && close_preserved && ! grep -Fq "note: no packet input stamp" "$FIX/close.out"'
+
+cp "$FIX/pkt/config.json" "$FIX/config-before"
+cp "$FIX/pkt/base" "$FIX/base-before"
+printf '\n' >> "$FIX/pkt/config.json"
+XDG_STATE_HOME="$FIX/other-state" close_candidate check
+check "close finds the recorded stamp from a different state directory and refuses the changed config" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "packet config.json differs from the input stamp" "$FIX/close.err"'
+forged="$FIX/pkt/$(basename "$stamp")"
+python3 -I - "$FIX/pkt/config.json" "$stamp" > "$forged" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+config, stamp = map(Path, sys.argv[1:])
+values = json.loads(stamp.read_bytes())
+values["config_sha256"] = hashlib.sha256(config.read_bytes()).hexdigest()
+print(json.dumps(values))
+PY
+printf '%s\n' "$forged" > "$FIX/pkt/input-stamp-path"
+close_candidate check
+check "close ignores a packet reference to a substitute stamp inside the packet" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "packet config.json differs from the input stamp" "$FIX/close.err"'
+mkdir -p "$FIX/other-state/cfastlane"
+cp "$forged" "$FIX/other-state/cfastlane/$(basename "$stamp")"
+XDG_STATE_HOME="$FIX/other-state" close_candidate check
+check "close uses the first turn stamp even if the later XDG state has a matching substitute" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "packet config.json differs from the input stamp" "$FIX/close.err"'
+mv "$reference" "$FIX/reference-before"
+ln -s "$forged" "$reference"
+close_candidate check
+check "close refuses a recorded stamp whose physical path is inside the packet" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "packet input stamp and location must be outside the packet and worktree" "$FIX/close.err"'
+mv -Tf "$FIX/reference-before" "$reference"
+rm "$FIX/pkt/input-stamp-path" "$forged"
+mv "$reference" "$FIX/reference-before"
+marker="$FIX/pkt/input-stamped"
+if [ -f "$marker" ]; then cp "$marker" "$FIX/marker-before"; fi
+rm -rf "$marker"
+if [ -f "$FIX/marker-before" ]; then cp "$FIX/marker-before" "$marker"; fi
+XDG_STATE_HOME="$FIX/other-state" close_candidate check
+check "a packet restored from files cannot become legacy when its stamp locator is missing" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "blocked: missing packet input stamp location" "$FIX/close.err"'
+mv "$FIX/reference-before" "$reference"
+cp "$FIX/config-before" "$FIX/pkt/config.json"
+mv "$stamp" "$FIX/hidden-stamp"
+close_candidate check
+check "close refuses a missing stamp when the session recorded its location" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "blocked: missing packet input stamp" "$FIX/close.err"'
+mv "$FIX/hidden-stamp" "$stamp"
+for input in config.json base; do
+  printf '\n' >> "$FIX/pkt/$input"
+  for mode in check commit; do
+    close_candidate "$mode"
+    check "$mode refuses a changed $input before staging" \
+      '[ "$RC" = 1 ] && close_preserved && grep -Fq "packet $input differs from the input stamp" "$FIX/close.err"'
+  done
+  cp "$FIX/config-before" "$FIX/pkt/config.json"
+  cp "$FIX/base-before" "$FIX/pkt/base"
+done
+
+cp "$stamp" "$FIX/stamp-before"
+printf '\n' >> "$FIX/pkt/config.json"
+printf '\n' >> "$FIX/pkt/base"
+printf 'success exited 0\n' > "$FIX/pkt/turns/1/session/exit"
+printf 'session id: input-stamp-fixture\n' > "$FIX/pkt/turns/1/session/err"
+echo note > "$FIX/note.md"
+sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > "$FIX/session.out" 2> "$FIX/session.err"; RC=$?
+check "an ordinary resume preserves the first input stamp even after inputs change" \
+  '[ "$RC" = 0 ] && cmp -s "$stamp" "$FIX/stamp-before"'
+printf 'success exited 0\n' > "$FIX/pkt/turns/2/session/exit"
+sh "$HERE/session.sh" "$FIX/pkt" --restamp 'Deliberate rebase' "$FIX/note.md" > "$FIX/session.out" 2> "$FIX/session.err"; RC=$?
+check "explicit restamp records the reason and replaces the original stamp" \
+  '[ "$RC" = 0 ] && grep -Fq "packet input stamp replaced: Deliberate rebase" "$FIX/session.out" &&
+   grep -Fq "\"reason\": \"Deliberate rebase\"" "$stamp" && ! cmp -s "$stamp" "$FIX/stamp-before"'
+close_candidate check
+check "close admits the reviewed candidate with explicitly re-stamped inputs" \
+  '[ "$RC" = 0 ] && close_preserved && ! grep -Fq "note: no packet input stamp" "$FIX/close.out"'
+
+echo "legacy launch metadata"
+review_fixture
+review_candidate && legacy_review_row || exit 1
+close_candidate check
+check "an unstamped packet accepts a legacy launch row with a note" \
+  '[ "$RC" = 0 ] && close_preserved && grep -Fq "note: legacy review launch has no launcher or brief metadata" "$FIX/close.out"'
+printf 'exit-code exited 1\n' > "$FIX/pkt/review/sol/exit"
+close_candidate check
+check "a legacy launch row still requires successful seats" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "required review seat sol:" "$FIX/close.err"'
+printf 'success exited 0\n' > "$FIX/pkt/review/sol/exit"
+close_candidate commit
+check "an unstamped packet can commit with a legacy launch row and its note" \
+  'committed && grep -Fq "note: legacy review launch has no launcher or brief metadata" "$FIX/close.out"'
+
+review_fixture
+echo task > "$FIX/pkt/task.md"
+sh "$HERE/session.sh" "$FIX/pkt" > "$FIX/session.out" 2> "$FIX/session.err" &&
+  review_candidate && legacy_review_row || exit 1
+for mode in check commit; do
+  close_candidate "$mode"
+  check "$mode requires launcher and brief metadata on a stamped packet" \
+    '[ "$RC" = 1 ] && close_preserved && grep -Fq "missing or invalid cfastlane_launcher_sha256" "$FIX/close.err"'
+done
+
+echo "review launcher admission"
+review_fixture
+review_candidate || exit 1
+launch_log="$FIX/pkt/review-launches.jsonl"
+cp "$launch_log" "$FIX/launch-before"
+for field in cfastlane_launcher cfastlane_launcher_sha256 fastlane_launcher fastlane_launcher_sha256 brief_sha256 verified_brief; do
+  python3 -I - "$FIX/launch-before" "$field" > "$launch_log" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as source:
+    launch = json.load(source)
+del launch[sys.argv[2]]
+print(json.dumps(launch))
+PY
+  close_candidate check
+  check "close refuses a matched launch missing $field" \
+    '[ "$RC" = 1 ] && close_preserved && grep -Fq "missing or invalid $field;" "$FIX/close.err"'
+done
+
+ln -s "$FIX/wt/src/a.txt" "$FIX/launcher-link"
+for field in cfastlane_launcher fastlane_launcher; do
+  python3 -I - "$FIX/launch-before" "$field" "$FIX/launcher-link" > "$launch_log" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as source:
+    launch = json.load(source)
+launch[sys.argv[2]] = sys.argv[3]
+print(json.dumps(launch))
+PY
+  close_candidate check
+  check "close refuses $field resolving inside the worktree" \
+    '[ "$RC" = 1 ] && close_preserved && grep -Fq "$field is inside the packet worktree" "$FIX/close.err"'
+done
+
+review_fixture
+cp "$HERE/review.sh" "$FIX/elsewhere/review.sh"
+ln -s "$FIX/elsewhere/review.sh" "$FIX/launcher-link"
+ln -s "$WORK/fl" "$FIX/fl-link"
+review_brief && env CFASTLANE_FASTLANE_SCRIPTS="$FIX/fl-link" sh "$FIX/launcher-link" "$FIX/pkt" > /dev/null || exit 1
+check "the launch records the physical paths of both symlinked launchers" \
+  'grep -Fq "\"cfastlane_launcher\": \"$FIX/elsewhere/review.sh\"" "$FIX/pkt/review-launches.jsonl" &&
+   grep -Fq "\"fastlane_launcher\": \"$WORK/fl/review.sh\"" "$FIX/pkt/review-launches.jsonl"'
+cp "$WORK/fl/review.sh" "$FIX/fastlane-launcher-before"
+printf '\n# updated launcher\n' >> "$FIX/elsewhere/review.sh"
+printf '\n# updated launcher\n' >> "$WORK/fl/review.sh"
+close_candidate check
+cp "$FIX/fastlane-launcher-before" "$WORK/fl/review.sh"
+check "close admits the review and reports both launcher hashes changed after install" \
+  '[ "$RC" = 0 ] && close_preserved && grep -Fq "cfastlane_launcher changed since review" "$FIX/close.out" &&
+   grep -Fq "fastlane_launcher changed since review" "$FIX/close.out"'
+
+review_fixture
+cp "$HERE/review.sh" "$FIX/pkt/copied-review.sh"
+review_brief && sh "$FIX/pkt/copied-review.sh" "$FIX/pkt" > /dev/null || exit 1
+close_candidate check
+check "close refuses the candidate launcher copied into the packet folder" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "cfastlane_launcher is inside the packet folder" "$FIX/close.err"'
+
+review_fixture
+mkdir -p "$FIX/replacement" "$FIX/replacement-fastlane"
+cp "$HERE/review.sh" "$FIX/elsewhere/review.sh"
+cp "$HERE/review.sh" "$FIX/replacement/review.sh"
+cp "$WORK/fl/review.sh" "$FIX/replacement-fastlane/review.sh"
+ln -s "$FIX/elsewhere/review.sh" "$FIX/launcher-link"
+ln -s "$WORK/fl" "$FIX/fl-link"
+review_brief && env CFASTLANE_FASTLANE_SCRIPTS="$FIX/fl-link" sh "$FIX/launcher-link" "$FIX/pkt" > /dev/null || exit 1
+ln -sfn "$FIX/replacement/review.sh" "$FIX/launcher-link"
+ln -sfn "$FIX/replacement-fastlane" "$FIX/fl-link"
+close_candidate check
+check "close notes both retargeted installation links with the original launchers still present" \
+  '[ "$RC" = 0 ] && close_preserved &&
+   grep -Fq "changed since review: $FIX/elsewhere/review.sh -> $FIX/replacement/review.sh" "$FIX/close.out" &&
+   grep -Fq "changed since review: $WORK/fl/review.sh -> $FIX/replacement-fastlane/review.sh" "$FIX/close.out"'
+
+review_fixture
+review_brief || exit 1
+cp "$FIX/pkt/review-brief.md" "$FIX/validated-brief"
+REVIEW_STUB_OUTCOME=brief-change sh "$HERE/review.sh" "$FIX/pkt" > /dev/null; RC=$?
+check "a reader receives the recorded brief bytes even if the source brief changes" \
+  '[ "$RC" = 0 ] && cmp -s "$FIX/validated-brief" "$FIX/reader-brief" &&
+   ! cmp -s "$FIX/validated-brief" "$FIX/pkt/review-brief.md" &&
+   grep -Fq "\"brief_sha256\": \"$(patch_sha "$FIX/reader-brief")\"" "$FIX/pkt/review-launches.jsonl"'
 
 echo "readable review patches"
 for setting in candidate-attributes textconv named-binary-driver global-attributes noprefix external-diff color zero-context; do
@@ -968,8 +1216,8 @@ check "commit path scan sees an ignored gitlink outside the allowed paths" \
 echo "per-launch review admission"
 review_fixture
 review_candidate; RC=$?
-check "a launch records its default patch, sha, output, seats, tag, UTC time and number" \
-  '[ "$RC" = 0 ] && python3 -I - "$FIX/pkt" <<"PY"
+check "a launch records its patch, seats, timing, launcher paths and hashes, and brief hash" \
+  '[ "$RC" = 0 ] && python3 -I - "$FIX/pkt" "$HERE/review.sh" "$WORK/fl/review.sh" <<"PY"
 import hashlib
 import json
 import sys
@@ -977,17 +1225,59 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 packet = Path(sys.argv[1])
+cfastlane, fastlane = [Path(path).resolve() for path in sys.argv[2:]]
 entry = json.loads((packet / "review-launches.jsonl").read_text())
 patch = packet / "diff.patch"
 kept = Path(entry.pop("verified_diff"))
 assert kept.parent.parent == packet / "review-inputs" and kept.read_bytes() == patch.read_bytes()
+brief = Path(entry["verified_brief"])
+assert brief.parent == packet
+assert brief.name.startswith("1-") and brief.name.endswith("-review-brief.md")
+assert brief.read_bytes() == (packet / "review-brief.md").read_bytes()
 assert datetime.fromisoformat(entry.pop("utc")).utcoffset() == timedelta(0)
 assert entry == dict(number=1, out=str(packet / "review"), tag="p1", seats=["opus", "sol", "grok", "neon"],
                      diff=str(patch), sha256=hashlib.sha256(patch.read_bytes()).hexdigest(),
-                     delta=None, delta_sha256=None, mode="internal", mode_reason="own-history"), entry
+                     delta=None, delta_sha256=None, mode="internal", mode_reason="own-history",
+                     cfastlane_launcher=str(cfastlane), cfastlane_launcher_sha256=hashlib.sha256(cfastlane.read_bytes()).hexdigest(),
+                     cfastlane_launcher_entry=sys.argv[2],
+                     fastlane_launcher=str(fastlane), fastlane_launcher_sha256=hashlib.sha256(fastlane.read_bytes()).hexdigest(),
+                     fastlane_launcher_entry=sys.argv[3],
+                     verified_brief=str(brief), brief_sha256=hashlib.sha256(brief.read_bytes()).hexdigest()), entry
 PY'
 close_candidate check
 check "matching tracked and untracked changes pass check without staging" '[ "$RC" = 0 ] && close_preserved'
+check "a packet without an input stamp passes check with a note" \
+  '[ "$RC" = 0 ] && close_preserved && grep -Fq "note: no packet input stamp" "$FIX/close.out"'
+brief=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["verified_brief"])' "$FIX/pkt/review-launches.jsonl")
+cp "$brief" "$FIX/brief-before"
+printf '\nChanged after launch.\n' >> "$brief"
+close_candidate check
+check "close refuses a brief snapshot whose bytes no longer match the launch" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "review brief snapshot differs from the recorded SHA-256" "$FIX/close.err"'
+cp "$FIX/brief-before" "$brief"
+cp "$FIX/pkt/review-launches.jsonl" "$FIX/launch-before"
+cp "$FIX/launches" "$FIX/launch-output-before"
+cross=(--out "$FIX/pkt/review-cross" --tag p1-cross)
+review_brief "$FIX/pkt/diff.patch" "${cross[@]}" || exit 1
+sed -i '/^## Report/i Additional instructions for second panel.\n' "$FIX/pkt/review-brief.md"
+sh "$HERE/review.sh" "$FIX/pkt" "${cross[@]}" opus sol > /dev/null || exit 1
+python3 -I - "$FIX/pkt/review-launches.jsonl" > "$FIX/spliced-review" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+first, second = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
+assert first['brief_sha256'] != second['brief_sha256']
+for field in ('verified_brief', 'brief_sha256'):
+    first[field] = second[field]
+print(json.dumps(first))
+PY
+cp "$FIX/spliced-review" "$FIX/pkt/review-launches.jsonl"
+close_candidate check
+check "close refuses another launch's brief and matching hash paired with the first panel's answers" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "review launch row does not match the external receipt" "$FIX/close.err"'
+cp "$FIX/launch-before" "$FIX/pkt/review-launches.jsonl"
+cp "$FIX/launch-output-before" "$FIX/launches"
 close_candidate commit
 check "matching tracked and untracked changes commit the reviewed contents" \
   'committed && [ "$(git -C "$FIX/wt" show HEAD:src/a.txt)" = reviewed ] &&

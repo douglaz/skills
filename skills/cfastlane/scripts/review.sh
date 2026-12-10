@@ -35,7 +35,7 @@ NAME=$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])
 WT=$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["worktree"])' "$PKT/config.json")
 # Compare the fixed instruction and Report blocks with the shared template, not a second copy.
 # Other fields hold the packet's goal, paths and re-review context; the session may fill those only.
-"$PY" -I - "$F" "$PKT" "$WT" "$DIFF" "$OUT" "${TAG:-$NAME}" "$PREPARE" "$@" <<'PY'
+"$PY" -I - "$0" "$F" "$PKT" "$WT" "$DIFF" "$OUT" "${TAG:-$NAME}" "$PREPARE" "$@" <<'PY'
 import fcntl
 import hashlib
 import json
@@ -47,22 +47,30 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-fastlane, packet, worktree, diff, out = map(Path, sys.argv[1:6])
-tag, prepare, *seats = sys.argv[6:]
+cfastlane_entry, fastlane, packet, worktree, diff, out = map(Path, sys.argv[1:7])
+tag, prepare, *seats = sys.argv[7:]
 diff = diff.resolve()
 out = out.resolve()
+brief_path = packet / 'review-brief.md'
+cfastlane_entry = cfastlane_entry.absolute()
+fastlane_entry = (fastlane / 'review.sh').absolute()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
 if prepare == 'no':
+    cfastlane_path = cfastlane_entry.resolve(strict=True)
+    cfastlane_sha = sha(cfastlane_path.read_bytes())
     source = (fastlane / '../references/prompts.md').read_text()
-    brief = (packet / 'review-brief.md').read_text()
+    brief_bytes = brief_path.read_bytes()
+    brief = brief_bytes.decode().replace('\r\n', '\n').replace('\r', '\n')
     template = source.split('## Review brief (', 1)[1].split('```markdown\n', 1)[1].split('\n```', 1)[0]
     instructions = template.split('\n\n', 2)[1]
     report = '\n## Report\n' + template.split('\n## Report\n', 1)[1]
     if instructions not in brief or not brief.rstrip().endswith(report.rstrip()):
         sys.exit('review brief reworded: keep fixed reviewer instructions and Report section unchanged')
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def kept_bytes(path, digest, label):
@@ -139,12 +147,17 @@ def verified_patch(base):
     return full, digest
 
 
-def launch_readers(launch, log_path, requested_mode, base):
+def launch_readers(launch, log_path, requested_mode, base, kept_brief, launch_receipt):
     reader_dirs = {str(out / seat) for seat in seats}
     launched = False
     mode_prefix = 'review mode: '
     env = dict(os.environ, FASTLANE_REVIEW_MODE=requested_mode, FASTLANE_REVIEW_BASE=base)
-    with subprocess.Popen([fastlane / 'review.sh', worktree, packet / 'review-brief.md', out, tag, *seats],
+    fastlane_path = fastlane_entry.resolve(strict=True)
+    launch.update(cfastlane_launcher=str(cfastlane_path), cfastlane_launcher_sha256=cfastlane_sha,
+                  cfastlane_launcher_entry=str(cfastlane_entry), fastlane_launcher=str(fastlane_path),
+                  fastlane_launcher_sha256=sha(fastlane_path.read_bytes()), fastlane_launcher_entry=str(fastlane_entry),
+                  verified_brief=str(kept_brief), brief_sha256=sha(brief_bytes))
+    with subprocess.Popen([fastlane_entry, worktree, kept_brief, out, tag, *seats],
                           stdout=subprocess.PIPE, text=True, env=env) as process:
         for line in process.stdout:
             if not launched and line.startswith(mode_prefix):
@@ -157,6 +170,9 @@ def launch_readers(launch, log_path, requested_mode, base):
             if not launched and line.startswith('started ') and line.rstrip('\n').partition(' -> ')[2] in reader_dirs:
                 if 'mode' not in launch:
                     sys.exit('fastlane launcher did not print the review mode')
+                with tempfile.NamedTemporaryFile(mode='w', dir=launch_receipt.parent, delete=False) as receipt:
+                    json.dump(launch, receipt)
+                Path(receipt.name).replace(launch_receipt)
                 with log_path.open('a', encoding='utf-8') as log:
                     fcntl.flock(log, fcntl.LOCK_EX)
                     log.write(json.dumps(launch) + '\n')
@@ -201,11 +217,22 @@ with (packet / 'review-launches.lock').open('a') as lock:
     elif deltas:
         sys.exit('review brief must omit the delta for a first launch or its seat retry')
 
+    packet_key = sha(os.fsencode(packet.resolve()))
+    receipt_dir = (Path.home() / '.local/state/cfastlane/review-briefs' / packet_key).resolve()
+    if receipt_dir.is_relative_to(packet.resolve()) or receipt_dir.is_relative_to(worktree.resolve()):
+        sys.exit('review launch receipt must be outside the packet and worktree')
+    out_key = sha(os.fsencode(out))
+    launch_receipt = receipt_dir / f'{out_key}.json'
+    receipt_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(dir=packet, prefix=f"{launch['number']}-",
+                                     suffix=f'-{brief_path.name}', delete=False) as snapshot:
+        snapshot.write(brief_bytes)
+        kept_brief = Path(snapshot.name)
     started = datetime.now(timezone.utc)
     stamp = packet / 'review-start'
     if not stamp.exists() or not stamp.stat().st_size:
         stamp.write_text(f'{int(started.timestamp())}\n')
     launch['utc'] = started.isoformat()
-    rc = launch_readers(launch, log_path, requested_mode, base)
+    rc = launch_readers(launch, log_path, requested_mode, base, kept_brief, launch_receipt)
     sys.exit(rc if rc >= 0 else 128 - rc)
 PY

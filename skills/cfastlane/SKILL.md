@@ -125,7 +125,11 @@ Scripts here are in `scripts/`; `F` below is fastlane's `scripts/` folder. Use f
 live-run output directories each round; keep earlier findings and judgments for re-review.
 
 1. **Task and session** (fastlane steps 1–2): the assistant runs `scripts/session.sh PKT`, which records the base, stamps
-   the meter and starts the one combined session. Wait for each session turn with
+   the meter and starts the one combined session. The first turn also saves the config SHA-256 and base contents under
+   `${XDG_STATE_HOME:-$HOME/.local/state}/cfastlane/`, keyed by the packet's absolute path. A link in
+   `$HOME/.local/state/cfastlane/` keeps the location available if `XDG_STATE_HOME` changes. Use
+   `scripts/session.sh PKT --restamp REASON NOTE_FILE` on a resume to replace the stamp and record why.
+   Wait for each session turn with
    `scripts/session.sh --wait <deadline_seconds> PKT/turns/N/session`, starting at turn 1.
    Handle a content-filter exit before reading `PKT/handoff.md` and build exits.
    On a partial handoff, follow the table in "Stopping early" before anything else, whether or not the build also failed: some
@@ -167,7 +171,10 @@ live-run output directories each round; keep earlier findings and judgments for 
    the fixed instructions and Report section against fastlane's source, and compares the brief's
    diff and SHA-256 with a fresh `make-diff.sh` from `PKT/base` before any reader starts. It records
    the launch in `PKT/review-launches.jsonl` once fastlane confirms a reader started, including
-   when the launcher is interrupted during a later seat. For a full patch named differently from `PKT/diff.patch`,
+   when the launcher is interrupted during a later seat. Each row includes both launchers' entry paths,
+   resolved paths and SHA-256 digests and the hash of the per-launch brief snapshot in the packet.
+   The matching launch receipt is saved under `$HOME/.local/state/cfastlane/review-briefs/`.
+   For a full patch named differently from `PKT/diff.patch`,
    name it in the brief and pass `--diff DIFF_FILE` before the seats. Keep the brief and diff in
    place while readers are active.
    For a re-review, first run `scripts/review.sh PKT --out OUT --tag TAG --prepare-delta` with
@@ -210,7 +217,11 @@ live-run output directories each round; keep earlier findings and judgments for 
    Run `scripts/close.py PKT check`, inspect the scans, then `scripts/close.py PKT commit`.
    Both rerun `make-diff.sh` from `PKT/base` before staging and require the recorded review SHA-256 and
    a successful exit with a nonempty review answer from every required seat in the matching panel's output
-   folder. Launch a fresh full panel for admission when a required seat's answer came only from a seat retry.
+   folder. Close checks the launcher paths and hashes, launch receipt and brief snapshot, and notes launcher changes since
+   review. It refuses launchers inside the worktree or packet and prints a note when an unstamped packet has a legacy launch row.
+   Close refuses changes to the stamped config or base and a missing stamp or locator for a stamped packet.
+   Legacy packets without a stamp get a note.
+   Launch a fresh full panel for admission when a required seat's answer came only from a seat retry.
    They use a scratch index to ensure the patch would produce the same tree Git stages.
    Close remembers the packet ref before Git stages and commits in the worktree as usual. It
    records a candidate only when that ref advances to a commit whose first parent and tree match
