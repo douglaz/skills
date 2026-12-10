@@ -5,7 +5,8 @@
 # Start CMD as a capped `systemd-run --user` unit and return at once.
 # DIR gets: unit (the unit name), kind, manager, out (stdout, unless --stdout FILE), err, and exit, written
 # by ExecStopPost as "SERVICE_RESULT EXIT_CODE EXIT_STATUS" (e.g. "success exited 0").
-# Caps: MemoryMax 16G (FASTLANE_MEM overrides), no swap, OOMPolicy=continue. stdin is /dev/null.
+# Caps: MemoryMax 16G (FASTLANE_MEM overrides), MemorySwapMax=0, OOMPolicy=continue,
+# CPUQuota=800%, CPUWeight=20, IOWeight=20. stdin is /dev/null.
 # Working directory: FASTLANE_CWD, or the current directory.
 # The stop command holds no `$`: a user-manager re-exec re-reads the saved unit, and an escaped
 # variable would then expand to something else.
@@ -129,6 +130,7 @@ systemd-run --user --unit="$UNIT" --collect --expand-environment=no \
   --working-directory="$CWD" \
   -E PATH="$NPM_BIN:$PATH" -E GIT_OPTIONAL_LOCKS=0 \
   -p KillMode=mixed -p TimeoutStopSec=120 \
+  -p CPUQuota=800% -p CPUWeight=20 -p IOWeight=20 \
   -p MemoryMax="${FASTLANE_MEM:-16G}" -p MemorySwapMax=0 -p OOMPolicy=continue \
   -p StandardInput=null \
   -p "StandardOutput=file:$OUT" -p "StandardError=file:$DIR/err" \

@@ -110,9 +110,12 @@ check "wait usage gives the deadline unit and a 55-minute example" \
 
 # --- the wait record ---------------------------------------------------------------------------
 new_fix
-rc=$(launch --manager devices --kind other fl-i1-impl i1/impl -- /bin/true)
+rc=$(unset FASTLANE_MEM; launch --manager devices --kind other fl-i1-impl i1/impl -- /bin/true)
 line=$(cat "$FIX/lane/waits")
 check "launch in a lane exits 0" '[ "$rc" = 0 ]' "rc $rc: $(cat "$FIX/launch.out")"
+for cap in MemoryMax=16G MemorySwapMax=0 OOMPolicy=continue CPUQuota=800% CPUWeight=20 IOWeight=20; do
+  check "launch passes -p $cap" 'grep -Fq -- " -p $cap " "$FIX/runs"' "$(cat "$FIX/runs")"
+done
 check "launch appends one record line: manager | unit | exit path | ISO deadline" \
   '[ "$(wc -l < "$FIX/lane/waits")" = 1 ] && [[ "$line" =~ ^devices\ \|\ fl-i1-impl\ \|\ $FIX/lane/i1/impl/exit\ \|\ $ISO$ ]]' "line: $line"
 check "launch writes unit, kind, manager and the record path into DIR" \
@@ -126,6 +129,13 @@ check "wait.sh exits 0 on a finished unit" '[ "$rc" = 0 ]' "rc $rc: $(cat "$FIX/
 check "wait.sh removes its line when the job has finished" '! grep -q "fl-i1-impl" "$FIX/lane/waits"' "$(cat "$FIX/lane/waits")"
 check "wait.sh leaves a hand-written line (unit -) alone" \
   'grep -qx "lead | - | /abs/peer-handoff/exit | 2026-11-19T18:30Z" "$FIX/lane/waits"' "$(cat "$FIX/lane/waits")"
+
+for memory in 8G 20G; do
+  new_fix
+  rc=$(FASTLANE_MEM=$memory launch fl-memory i1/memory -- /bin/true)
+  check "launch uses FASTLANE_MEM=$memory" \
+    '[ "$rc" = 0 ] && grep -Fq -- " -p MemoryMax=$memory " "$FIX/runs"' "$(cat "$FIX/runs")"
+done
 
 new_fix
 launch --manager tests fl-i2-live i1/live -- /bin/true > /dev/null

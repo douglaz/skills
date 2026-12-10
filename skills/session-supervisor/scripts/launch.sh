@@ -21,7 +21,8 @@ if [[ ! -v XDG_RUNTIME_DIR ]]; then
 fi
 export DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS-unix:path=$XDG_RUNTIME_DIR/bus}
 cmd=(systemd-run --user "--unit=supervisor-$role" --collect
-  -p Type=exec -p "MemoryMax=$memory" -p MemorySwapMax=0 -p OOMPolicy=continue -p "CPUQuota=$cpu")
+  -p Type=exec -p "MemoryMax=$memory" -p MemorySwapMax=0 -p OOMPolicy=continue -p "CPUQuota=$cpu"
+  -p CPUWeight=20 -p IOWeight=20)
 for setting in PATH HOME XDG_STATE_HOME XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS TMUX_TMPDIR \
                SUPERVISOR_CONFIG_DIR "${supervisor_settings[@]}"; do
   if [[ -v $setting ]]; then
