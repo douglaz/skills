@@ -111,6 +111,12 @@ def ballot(directory, options):
     except (FileNotFoundError, UnicodeDecodeError):
         return None, False
 
+    # Remove the report footer without joining ballot fields separated inside the answer.
+    answer_lines = text.rstrip().splitlines(keepends=True)
+    if answer_lines and answer_lines[-1].startswith("PROBLEM:"):
+        while answer_lines and answer_lines[-1].startswith("PROBLEM:"):
+            answer_lines.pop()
+        text = "".join(answer_lines)
     lines = text.splitlines()
     parts = [line.split(":", 1) for line in lines]
     labels = tuple(part[0] if len(part) == 2 else "" for part in parts)

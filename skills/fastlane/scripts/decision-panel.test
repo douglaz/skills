@@ -94,6 +94,11 @@ check_tally() {
       limit) write_ballot "$seat" B; printf "You've hit your limit · resets at 9am\n" > "$WORK/panel/$seat/answer.md" ;;
       empty) write_ballot "$seat" B; : > "$WORK/panel/$seat/answer.md" ;;
       notice-edge) write_ballot "$seat" B; printf 'No ballot.\n\nI considered PICK: B.\n%0366d' 0 > "$WORK/panel/$seat/answer.md" ;;
+      problem-notice) write_ballot "$seat" B; printf '%s\n' 'Could not read the decision inputs.' \
+        'PROBLEM: The question file is missing.' 'PROBLEM: The read tool failed.' \
+        'PROBLEM: The option list is unreadable.' > "$WORK/panel/$seat/answer.md" ;;
+      problem-gap) write_ballot "$seat" B
+        sed -i '2i PROBLEM: The read tool failed.' "$WORK/panel/$seat/answer.md" ;;
       long-lines) write_ballot "$seat" B; printf 'I pick B.\nHere are my reasons.\nFirst reason.\nSecond reason.\n' > "$WORK/panel/$seat/answer.md" ;;
       long-chars) write_ballot "$seat" B; printf '%0401d' 0 > "$WORK/panel/$seat/answer.md" ;;
       unseated) write_ballot astra B; sed -i 's/RANKING:.*/RANKING: B/' "$WORK/panel/astra/answer.md" ;;
@@ -126,6 +131,9 @@ if grep -qx -- '- sol picked A. A gives the best result.' "$WORK/panel/synthesis
 else
   FAIL=$((FAIL+1)); printf '  FAIL synthesis uses only the argument line\n'
 fi
+PANEL_SEATS='opus sol grok neon' PANEL_SHOW_TALLY=1 \
+  check_tally 'environment problems do not turn a short notice into an invalid ballot' \
+    '2 A=2 B=0 C=0' A A problem-notice A -
 check_tally 'a code fence around the ballot is tolerated' '2 A=2 B=0 C=0' A A fence
 check_tally 'trailing spaces are tolerated' '2 A=2 B=0 C=0' A A spaces
 check_tally 'a ballot can start on the tenth non-empty line' '2 A=2 B=0 C=0' A A window-edge
@@ -144,7 +152,7 @@ for state in quoted-dash quoted-bold quoted-italic-dash quoted-italic-option quo
 done
 for state in revised-pick punctuated-pick late-pick code-pick italic-pick bracketed-pick quoted-pick prefixed-pick \
   annotation-mentions-another lowercase-pick empty-pick order gap invalid-pick wrong-lead short-rank malformed \
-  unknown duplicate-acceptable invalid-utf8 below-window long-lines long-chars; do
+  unknown duplicate-acceptable invalid-utf8 below-window long-lines long-chars problem-gap; do
   PANEL_SEATS='opus sol grok neon' PANEL_UNPARSED='1 unparsed: sol' \
     check_tally "$state: unparsed sol blocks a 2 of 3 accept" '3 A=2 B=1 C=0' OWNER_DECISION A "$state" A B
 done

@@ -80,6 +80,7 @@ esac
 CODEX=$HOME/.npm-global/bin/codex; [ -x "$CODEX" ] || CODEX=$(command -v codex)
 CLAUDE=$HOME/.npm-global/bin/claude; [ -x "$CLAUDE" ] || CLAUDE=$(command -v claude)
 TIMEOUT=$(command -v timeout) ENV=$(command -v env)
+READER_SECONDS=5400
 # extra_seat LAUNCHER UNIT DIR SECONDS PROMPT: start seat $s (grok or neon, binary $X) in an 8G unit.
 extra_seat() {
   if [ "$s" = grok ]; then
@@ -142,11 +143,12 @@ reader_launch_failed() {
   printf 'launch failed (exit %s)\n' "$1" > "$OUT/$s-launch-failed"
 }
 launch_reader() {
-  "$H/launch-unit.sh" "$@" || reader_launch_failed "$?"
+  FASTLANE_PROMPT_DEADLINE=reader:$READER_SECONDS FASTLANE_TIMED_PROMPT=$P \
+    "$H/launch-unit.sh" "$@" || reader_launch_failed "$?"
 }
 codex_reader() {
   FASTLANE_CWD=$CODEX_CWD launch_reader "$U" "$D" -- \
-    "$TIMEOUT" 5400 "$CODEX" exec --skip-git-repo-check --sandbox read-only \
+    "$TIMEOUT" "$READER_SECONDS" "$CODEX" exec --skip-git-repo-check --sandbox read-only \
     -m "$M" -c model_reasoning_effort=high "$@" -o "$D/answer.md" "$P"
 }
 wait_probe() {
@@ -164,12 +166,13 @@ for s in "$@"; do
     P="You are a code reviewer in a fast lane. Read the review brief $BRIEF in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
   fi
   if [ -n "$RULES" ]; then P="$P $RULES"; fi
+  P="$P As the only exception to the answer format, append one PROBLEM: line per problem at the end of your answer if the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."
   case $s in
     opus|fable)
       if [ "$s" = opus ]; then M=${FASTLANE_OPUS_MODEL:-claude-opus-5-5}; else M=${FASTLANE_FABLE_MODEL:-claude-fable-5-2}; fi
       FASTLANE_CWD=$WT launch_reader "$U" "$D" --stdout "$D/answer.md" -- \
         "$ENV" -u CLAUDE_CODE_AUTO_COMPACT_WINDOW CLAUDE_CODE_PROMPT_CACHE_TTL=5m \
-        "$TIMEOUT" 5400 "$CLAUDE" -p "$P" --model "$M" --effort high \
+        "$TIMEOUT" "$READER_SECONDS" "$CLAUDE" -p "$P" --model "$M" --effort high \
         --dangerously-skip-permissions --tools Read,Grep,Glob \
         --safe-mode --strict-mcp-config --mcp-config '{"mcpServers":{}}' ;;
     astra|sol)
@@ -195,7 +198,8 @@ for s in "$@"; do
       # In decision mode, a failed status query can leave a probe still running.
       if { [ "$probe_rc" -eq 0 ] || [ -s "$PROBE/unit" ]; } &&
         wait_probe && grep -qx "$WORD" "$PROBE/answer.md"; then
-        extra_seat "$H/launch-unit.sh" "$U" "$D" 5400 "$P" || reader_launch_failed "$?"
+        FASTLANE_PROMPT_DEADLINE=reader:$READER_SECONDS FASTLANE_TIMED_PROMPT=$P \
+          extra_seat "$H/launch-unit.sh" "$U" "$D" "$READER_SECONDS" "$P" || reader_launch_failed "$?"
       else
         echo "$s missing: one-word probe did not answer; see $PROBE" | tee "$OUT/$s-missing"
       fi ;;

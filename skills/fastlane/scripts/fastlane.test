@@ -29,6 +29,9 @@ STUB
 cat > "$WORK/bin/systemd-run" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$FIX/runs"
+if [ -e "$FIX/clock" ]; then
+  printf '%s\n' "$(($(cat "$FIX/clock") + 60))" > "$FIX/clock"
+fi
 if [ -n "${FASTLANE_ARGV_LOG:-}" ]; then
   printf '%s\0' "$@" >> "$FASTLANE_ARGV_LOG"
   printf '\0' >> "$FASTLANE_ARGV_LOG"
@@ -53,6 +56,26 @@ case $unit in *-grok-probe|*-neon-probe)
   ;;
 esac
 STUB
+FASTLANE_TEST_DATE=$(command -v date)
+export FASTLANE_TEST_DATE
+cat > "$WORK/bin/date" <<'STUB'
+#!/bin/sh
+if [ "$*" = '-u +%s.%N' ] && [ -e "$FIX/clock" ]; then
+  printf '%s.000000000\n' "$(cat "$FIX/clock")"
+else
+  exec "$FASTLANE_TEST_DATE" "$@"
+fi
+STUB
+FASTLANE_TEST_FLOCK=$(command -v flock)
+export FASTLANE_TEST_FLOCK
+cat > "$WORK/bin/flock" <<'STUB'
+#!/bin/sh
+"$FASTLANE_TEST_FLOCK" "$@" || exit
+if [ -e "$FIX/launch-delay" ]; then
+  printf '%s\n' "$(($(cat "$FIX/clock") + $(cat "$FIX/launch-delay")))" > "$FIX/clock"
+  rm "$FIX/launch-delay"
+fi
+STUB
 FASTLANE_TEST_SLEEP=$(command -v sleep)
 export FASTLANE_TEST_SLEEP
 cat > "$WORK/bin/sleep" <<'STUB'
@@ -76,7 +99,7 @@ for tool in codex claude grok agy; do
   printf '#!/bin/sh\nexit 99\n' > "$WORK/bin/$tool"
   chmod +x "$WORK/bin/$tool"
 done
-chmod +x "$WORK/bin/systemctl" "$WORK/bin/systemd-run" "$WORK/bin/sleep" "$WORK/bin/df"
+chmod +x "$WORK/bin/systemctl" "$WORK/bin/systemd-run" "$WORK/bin/date" "$WORK/bin/flock" "$WORK/bin/sleep" "$WORK/bin/df"
 PATH="$WORK/bin:$PATH"
 LU=$HERE/launch-unit.sh WS=$HERE/wait.sh
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
@@ -346,7 +369,7 @@ check "the neon probe runs agy headless with JSON output, the high model id and 
      "$NEON_PROBE" == *" -I $HERE/neon.py $FIX/lane/review/neon-probe $LR $LR -- "*"timeout 90 $WORK/bin/agy -p Reply with exactly one word: NEON_OK --model gemini-4-neon-high --output-format json --print-timeout 80s --add-dir $FIX/lane --settings $FIX/lane/review/neon-probe/neon-settings.json" ]]' "$NEON_PROBE"
 check "the neon reader gets the review prompt, the lane folder (a whole work dir or packet) and the 5400 s seat bound" \
   '[[ "$NEON_RUN" == *"StandardOutput=file:$FIX/lane/review/neon/answer.md "* &&
-     "$NEON_RUN" == *" -I $HERE/neon.py $FIX/lane/review/neon $LR $LR -- "*"timeout 5400 $WORK/bin/agy -p You are a code reviewer in a fast lane. Read the review brief $FIX/lane/brief.md"*"~/.gemini. --model gemini-4-neon-high --output-format json --print-timeout 5390s --add-dir $FIX/lane --settings $FIX/lane/review/neon/neon-settings.json" ]]' "$NEON_RUN"
+     "$NEON_RUN" == *" -I $HERE/neon.py $FIX/lane/review/neon $LR $LR -- "*"timeout 5400 $WORK/bin/agy -p You are a code reviewer in a fast lane. Read the review brief $FIX/lane/brief.md"*"~/.gemini."*" --model gemini-4-neon-high --output-format json --print-timeout 5390s --add-dir $FIX/lane --settings $FIX/lane/review/neon/neon-settings.json" ]]' "$NEON_RUN"
 check "both neon calls end with the reader settings neon.py writes in their own unit, given the worktree and lane as open folders" \
   '[[ "$NEON_PROBE" == *" $LR $LR -- "*" --settings $FIX/lane/review/neon-probe/neon-settings.json" &&
      "$NEON_RUN" == *" $LR $LR -- "*" --settings $FIX/lane/review/neon/neon-settings.json" ]]' "$NEON_RUN"
@@ -551,7 +574,7 @@ OUT="$FIX/lane/decision"
 env FASTLANE_SEATS="opus astra sol grok" "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" "$OUT" neon --neon > "$FIX/decision.out" 2>&1; rc=$?
 check "--neon adds neon after the core seats when FASTLANE_SEATS leaves it out" \
   '[ "$rc" = 0 ] && [ "$(cat "$OUT/seats")" = "opus astra sol grok neon" ] && [ -f "$OUT/neon/unit" ] && [ -f "$OUT/launch-complete" ] &&
-   grep -q -- "--unit=fastlane-neon-neon .*neon.py $OUT/neon $LR $LR -- .*agy -p Read the decision brief $OUT/brief.md.*model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini. --model gemini-4-neon-high --output-format json --print-timeout 5390s --add-dir $FIX/lane --settings $OUT/neon/neon-settings.json" "$FIX/runs"' "rc $rc: $(cat "$FIX/decision.out")"
+   grep -q -- "--unit=fastlane-neon-neon .*neon.py $OUT/neon $LR $LR -- .*agy -p Read the decision brief $OUT/brief.md.*model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini.* --model gemini-4-neon-high --output-format json --print-timeout 5390s --add-dir $FIX/lane --settings $OUT/neon/neon-settings.json" "$FIX/runs"' "rc $rc: $(cat "$FIX/decision.out")"
 for seat in opus astra sol grok; do
   printf 'PICK: A\nRANKING: A B\nCAN LIVE WITH: A\nARGUMENT: A is ready.\n' > "$OUT/$seat/answer.md"
   echo 'success exited 0' > "$OUT/$seat/exit"
@@ -584,9 +607,12 @@ mkdir -p "$FIX/packet" "$FIX/wt"
 git -C "$FIX/wt" init -q
 git -C "$FIX/wt" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
 printf '{"name":"packet","worktree":"%s"}\n' "$FIX/wt" > "$FIX/packet/config.json"
+echo 1767225600 > "$FIX/clock"
 env FASTLANE_MANAGER=coordinator "$HERE/../../cfastlane/scripts/session.sh" "$FIX/packet" > "$FIX/session.out" 2>&1; rc=$?
 check "a combined session finds its packet wait record and is kind other" \
   '[ "$rc" = 0 ] && grep -q "^coordinator | cfl-packet-s1 | $FIX/packet/turns/1/session/exit |" "$FIX/packet/waits" && [ "$(cat "$FIX/packet/turns/1/session/kind")" = other ]' "rc $rc: $(cat "$FIX/session.out")"
+check "the submitted combined session command carries its deadline" \
+  'grep -q "timeout 21600 .*This turn is stopped at 2026-01-01T06:00:00Z" "$FIX/runs"' "$(cat "$FIX/session.out")"
 echo 'success exited 0' > "$FIX/packet/turns/1/session/exit"
 "$WS" 0 "$FIX/packet/turns/1/session" > "$FIX/wait.out" 2>&1; rc=$?
 check "wait.sh consumes a combined session exit and clears its packet record" \
@@ -599,6 +625,8 @@ check "packet-root live unit blocks deployment through the same busy check" \
 # --- the implementer prompt ---------------------------------------------------------------------
 new_fix
 echo task > "$FIX/lane/i1/task.md"
+echo 1767225600 > "$FIX/clock"  # 2026-01-01T00:00:00Z
+echo 30 > "$FIX/launch-delay"
 (cd "$FIX/lane" && "$HERE/implement.sh" "$FIX/lane" i1/task.md i1/impl fl-i1-impl) > "$FIX/launch.out" 2>&1; rc=$?
 check "the implementer leaves work undone only for a named obstacle, never for remaining work" \
   '[ "$rc" = 0 ] && grep -q "Leave something undone only for a named obstacle.*Work that merely remains is not an obstacle.*if anything is undone, it names the obstacle" "$FIX/runs"' "rc $rc: $(cat "$FIX/launch.out")"
@@ -625,6 +653,17 @@ check "the Claude implementer gets the same prompt, tests-back line included" \
   '[[ "$CLAUDE_RUN" == *"Tests are back: run, fix, edit or add tests only as the task file says."*"Leave something undone only for a named obstacle"* ]]' "$CLAUDE_RUN"
 check "the Claude implementer is told to follow the project's AGENTS.md, which codex reads itself" \
   '[[ "$CLAUDE_RUN" == *"Read and follow every AGENTS.md from the repository root down to $FIX/lane."* && "$CODEX_RUN" != *"AGENTS.md"* ]]' "$CLAUDE_RUN"
+check "the codex implementer sees a deadline two hours after launch, including time waiting on the lane lock" \
+  '[[ "$CODEX_RUN" == *"timeout 7200 "*"This turn is stopped at 2026-01-01T02:00:30Z, 7200 seconds after it started"* ]]' "$CODEX_RUN"
+check "the Claude implementer sees a deadline from its override after the next launch" \
+  '[[ "$CLAUDE_RUN" == *"timeout 900 "*"This turn is stopped at 2026-01-01T00:16:30Z, 900 seconds after it started"* ]]' "$CLAUDE_RUN"
+problem="As an exception to the worktree boundary, if the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), append one line per problem to $FIX/lane/problems.md and keep going, naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."
+for run in "$CODEX_RUN" "$CLAUDE_RUN"; do
+  check "the implementer reports environment problems at the lane root without secrets" \
+    '[[ "$run" == *"$problem"* ]]' "$run"
+  check "the implementer sees the backstop and time-limit handoff rules" \
+    '[[ "$run" == *"(\`date -u\` gives the time). The limit is a backstop sized for the whole task: use the time you need. If you will not finish, write the partial handoff before then; a time-limit stop is resumed."* ]]' "$run"
+done
 check "the manager brief uses the lane caps and the Opus fallback uses its wait procedure" \
   'grep -Fq "For fastlane and cfastlane, use" "$HERE/../../delegate-to-manager/references/manager-brief-template.md" &&
    grep -Fq "section 7 for Sol resumes and section 2 for Opus relays" "$HERE/../SKILL.md" &&
@@ -632,6 +671,33 @@ check "the manager brief uses the lane caps and the Opus fallback uses its wait 
 check "the manager brief and relay preserve fastlane batching" \
   'grep -Fq "In fastlane, batch the calls" "$HERE/../../delegate-to-manager/references/manager-brief-template.md" &&
    grep -Fq "In fastlane, relay the manager" "$HERE/../../delegate-to-manager/SKILL.md"' ""
+check "the fastlane manager records problems and continues without exposing secrets" \
+  'brief=$HERE/../../delegate-to-manager/references/manager-brief-template.md; grep -Fq "In fastlane, if the environment breaks" "$brief" &&
+   grep -Fq "append one line per problem to the lane" "$brief" &&
+   grep -Fq "only the failure and omitting raw commands, output, credential contents, tokens, and other secrets." "$brief"' ""
+check "the manager still reports and respects denied tool calls" \
+  'grep -Fxq -- "- If a tool call is denied, report the whole command. Don'"'"'t work around it." "$HERE/../../delegate-to-manager/references/manager-brief-template.md"' ""
+check "the fastlane assistant reads both problem channels at turn end" \
+  'grep -Fq "The assistant reads \`problems.md\` and the readers" "$HERE/../SKILL.md" &&
+   grep -Fq "\`PROBLEM:\` lines at each turn end." "$HERE/../SKILL.md"' ""
+
+# Each submitted unit advances the stub clock by one minute, including a successful extra-seat probe.
+for mode in review decision; do
+  new_fix
+  echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
+  echo 1767225600 > "$FIX/clock"
+  set --
+  if [ "$mode" = decision ]; then set -- --decision; fi
+  env FASTLANE_ARGV_LOG="$FIX/argv" "$HERE/review.sh" "$@" "$FIX/lane" "$FIX/lane/brief.md" \
+    "$FIX/lane/$mode" panel opus astra sol grok neon fable > "$FIX/review.out" 2>&1; rc=$?
+  for seat in opus:30 astra:31 sol:32 grok:34 neon:36 fable:37; do
+    run=$(grep -F -- "--unit=fastlane-panel-${seat%:*} " "$FIX/runs")
+    check "$mode ${seat%:*} sees a deadline 5400 seconds after its own start" \
+      '[[ "$rc" = 0 && "$run" == *"timeout 5400 "*"You have until 2026-01-01T01:${seat#*:}:00Z."* ]]' "$run"
+    check "$mode ${seat%:*} reports problems after the answer without secrets" \
+      '[[ "$run" == *"As the only exception to the answer format, append one PROBLEM: line per problem at the end of your answer"*"naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."* ]]' "$run"
+  done
+done
 
 echo "passed $PASS, failed $FAIL"
 [[ "$FAIL" == 0 ]]

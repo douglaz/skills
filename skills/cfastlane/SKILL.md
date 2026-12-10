@@ -44,6 +44,9 @@ seated only when named, and fable is never waited on. Use fastlane's failed-seat
 at least two of the seated opus, astra and sol must answer: by default both opus and sol), and name
 missing seats, including unavailable grok or neon, in the report.
 
+The assistant reads the packet's `problems.md` and the readers' `PROBLEM:` lines at each turn end,
+along with the session's handoff.
+
 ## Stopping early
 
 The session does all the work the task asks before it stops. A partial handoff is for a **named

@@ -124,20 +124,23 @@ T=$PKT/turns/$N
 mkdir -p "$T/session"  # the turn exists from here on, whatever the launch does
 printf '%s\n' "$ENGINE" > "$T/session/engine"
 TO=${CFASTLANE_TIMEOUT:-21600}
+P="$P If the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), append one line per problem to $PKT/problems.md and keep going, naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."
 if [ "$ENGINE" = claude ]; then
   # A long working session: it keeps its transcript and the default prompt cache, and its shell calls
   # may run up to an hour, so a 55-minute wait.sh fits in one call. The wrapper writes the session id
   # to err, where codex prints its own, so the resume above and the meter read either engine.
   # Codex reads AGENTS.md itself; Claude may load only CLAUDE.md, so name it.
   P="$P Read and follow every AGENTS.md from the repository root down to $WT."
-  FASTLANE_CWD=$WT "$F/launch-unit.sh" "cfl-$NAME-s$N" "$T/session" --stdout "$T/session/answer.md" -- \
+  FASTLANE_CWD=$WT FASTLANE_PROMPT_DEADLINE=turn:$TO FASTLANE_TIMED_PROMPT=$P \
+    "$F/launch-unit.sh" "cfl-$NAME-s$N" "$T/session" --stdout "$T/session/answer.md" -- \
     /bin/sh -c 'printf "session id: %s\n" "$0" >&2; exec "$@"' "$ID" \
     "$(command -v env)" -u CLAUDE_CODE_AUTO_COMPACT_WINDOW BASH_MAX_TIMEOUT_MS=3600000 \
     "$TIMEOUT" "$TO" "$CLAUDE" -p "$P" "$@" --model "${CFASTLANE_MODEL:-claude-opus-5-5}" --effort high \
     --dangerously-skip-permissions --strict-mcp-config --mcp-config '{"mcpServers":{}}'
 else
   P="$P While waiting on reviewers, a required check or any other running job, ask your command tool for its longest supported single wait on each call instead of checking every minute."
-  FASTLANE_CWD=$WT "$F/launch-unit.sh" "cfl-$NAME-s$N" "$T/session" -- \
+  FASTLANE_CWD=$WT FASTLANE_PROMPT_DEADLINE=turn:$TO FASTLANE_TIMED_PROMPT=$P \
+    "$F/launch-unit.sh" "cfl-$NAME-s$N" "$T/session" -- \
     "$TIMEOUT" "$TO" "$CODEX" exec --color never "$@" --dangerously-bypass-approvals-and-sandbox \
     -m "${CFASTLANE_MODEL:-gpt-6.2-sol}" -c model_reasoning_effort=high \
     -c model_auto_compact_token_limit=250000 -o "$T/session/answer.md" "$P"

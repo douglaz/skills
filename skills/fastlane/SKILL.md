@@ -60,6 +60,10 @@ The fast lane removes test gates, never safety gates.
   The lane's wait record shows the assistant the units and hand-offs being watched (see Waits).
 - Without a manager (the owner asked the main session to do it directly), the session plays both roles.
 
+When the environment breaks, append one line per problem to the lane's `problems.md` and keep
+going, naming only the failure and omitting raw commands, output, credential contents, tokens, and
+other secrets. The assistant reads `problems.md` and the readers' `PROBLEM:` lines at each turn end.
+
 ## Set up once per project
 
 1. **Define the live test** in the project's metadata directory, for example

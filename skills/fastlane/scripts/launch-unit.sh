@@ -126,7 +126,7 @@ printf '%s\n' "$UNIT" > "$DIR/unit"
 printf '%s\n' "$KIND" > "$DIR/kind"
 printf '%s\n' "$MANAGER" > "$DIR/manager"
 NPM_BIN=$HOME/.npm-global/bin
-systemd-run --user --unit="$UNIT" --collect --expand-environment=no \
+set -- systemd-run --user --unit="$UNIT" --collect --expand-environment=no \
   --working-directory="$CWD" \
   -E PATH="$NPM_BIN:$PATH" -E GIT_OPTIONAL_LOCKS=0 \
   -p KillMode=mixed -p TimeoutStopSec=120 \
@@ -136,6 +136,12 @@ systemd-run --user --unit="$UNIT" --collect --expand-environment=no \
   -p "StandardOutput=file:$OUT" -p "StandardError=file:$DIR/err" \
   -p "ExecStopPost=/bin/sh -c 'printenv SERVICE_RESULT EXIT_CODE EXIT_STATUS | xargs > $DIR/exit'" \
   "$@"
+if [ -n "${FASTLANE_PROMPT_DEADLINE:-}" ]; then
+  . "$(dirname "$0")/deadline.sh"
+  run_with_prompt_deadline "$@"
+else
+  "$@"
+fi
 if [ -n "$LANE" ]; then
   printf '%s\n' "$LANE/waits" > "$DIR/record"
   DL=$(date -u -d "@$(( $(date +%s) + 3300 + 59 ))" +%Y-%m-%dT%H:%MZ)
