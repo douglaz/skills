@@ -843,18 +843,31 @@ review_fixture() {
 }
 
 legacy_review_row() {
-  python3 -I - "$FIX/pkt/review-launches.jsonl" <<'PY'
+  python3 -I - "$FIX/pkt" "${1:-oldest}" <<'PY'
+import hashlib
 import json
 import sys
 from pathlib import Path
 
-log = Path(sys.argv[1])
+packet = Path(sys.argv[1])
+mode = sys.argv[2]
+log = packet / 'review-launches.jsonl'
 row = json.loads(log.read_bytes())
-for field in ('cfastlane_launcher', 'fastlane_launcher', 'cfastlane_launcher_sha256',
-              'fastlane_launcher_sha256', 'cfastlane_launcher_entry', 'fastlane_launcher_entry',
-              'verified_brief', 'brief_sha256'):
-    del row[field]
+receipt = (Path.home() / '.local/state/cfastlane/review-briefs' /
+           hashlib.sha256(bytes(packet)).hexdigest() /
+           (hashlib.sha256(row['out'].encode()).hexdigest() + '.json'))
+if mode in ('oldest', 'strip-metadata'):
+    for field in ('cfastlane_launcher', 'fastlane_launcher', 'cfastlane_launcher_sha256',
+                  'fastlane_launcher_sha256', 'cfastlane_launcher_entry', 'fastlane_launcher_entry',
+                  'verified_brief', 'brief_sha256'):
+        del row[field]
+for field in ('make_diff', 'make_diff_sha256'):
+    row.pop(field, None)
 log.write_text(json.dumps(row) + '\n')
+if mode == 'oldest':
+    receipt.unlink()
+elif mode == 'before-pin':
+    receipt.write_text(json.dumps(row))
 PY
 }
 
@@ -1067,6 +1080,133 @@ check "a reader receives the recorded brief bytes even if the source brief chang
    ! cmp -s "$FIX/validated-brief" "$FIX/pkt/review-brief.md" &&
    grep -Fq "\"brief_sha256\": \"$(patch_sha "$FIX/reader-brief")\"" "$FIX/pkt/review-launches.jsonl"'
 
+echo "review make-diff admission"
+review_fixture
+mkdir -p "$FIX/pinned" "$FIX/installed"
+pin=$FIX/elsewhere/make-diff.sh
+cp "$WORK/fl/make-diff.sh" "$pin"
+ln -s "$pin" "$FIX/pinned/make-diff.sh"
+cp "$WORK/fl/review.sh" "$FIX/pinned/review.sh"
+ln -s "$WORK/references" "$FIX/references"
+review_brief && env CFASTLANE_FASTLANE_SCRIPTS="$FIX/pinned" sh "$HERE/review.sh" "$FIX/pkt" > /dev/null || exit 1
+recorded=$(patch_sha "$pin")
+check "the launch records the resolved make-diff path and its hash" \
+  'grep -Fq "\"make_diff\": \"$pin\"" "$FIX/pkt/review-launches.jsonl" &&
+   grep -Fq "\"make_diff_sha256\": \"$recorded\"" "$FIX/pkt/review-launches.jsonl"'
+
+cp "$FIX/pkt/review-launches.jsonl" "$FIX/row-before"
+printf '#!/bin/sh\nexit 99\n' > "$FIX/installed/make-diff.sh"
+chmod +x "$FIX/installed/make-diff.sh"
+for fields in strip-pin strip-metadata; do
+  legacy_review_row "$fields" || exit 1
+  CFASTLANE_FASTLANE_SCRIPTS="$FIX/installed" close_candidate check
+  check "close refuses $fields against a pinned receipt before running the installed script" \
+    '[ "$RC" = 1 ] && close_preserved && grep -Fq "review launch row does not match the external receipt" "$FIX/close.err"'
+  cp "$FIX/row-before" "$FIX/pkt/review-launches.jsonl"
+done
+legacy_review_row strip-metadata || exit 1
+mv "$FIX/pkt/review" "$FIX/pkt/relocated-review"
+ln -s "$FIX/pkt/relocated-review" "$FIX/pkt/review"
+close_candidate check
+check "close still finds the pinned receipt after a stripped row's output path is retargeted" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "review launch row does not match the external receipt" "$FIX/close.err"'
+rm "$FIX/pkt/review"
+mv "$FIX/pkt/relocated-review" "$FIX/pkt/review"
+cp "$FIX/row-before" "$FIX/pkt/review-launches.jsonl"
+
+# A retry verifies the same patch using a separate copy; close still admits against the full panel.
+sh "$HERE/review.sh" "$FIX/pkt" --out "$FIX/pkt/review-pin-retry" --tag p1-pin-retry sol > /dev/null || exit 1
+mv "$pin" "$FIX/pin-before"
+close_candidate check
+check "close refuses a missing recorded make-diff even when the installed copy matches the patch" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "recorded $pin sha256 $recorded" "$FIX/close.err" &&
+   grep -Fq "current $pin: missing" "$FIX/close.err"'
+cp "$FIX/pin-before" "$pin"
+printf '\n# changed after review\n' >> "$pin"
+changed=$(patch_sha "$pin")
+close_candidate check
+check "close refuses changed recorded make-diff bytes and names both hashes" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "recorded $pin sha256 $recorded" "$FIX/close.err" &&
+   grep -Fq "current $pin: sha256 $changed" "$FIX/close.err"'
+mv "$FIX/pin-before" "$pin"
+
+python3 -I - "$HERE/close.py" "$FIX/pkt" "$pin" > "$FIX/close.out" 2> "$FIX/close.err" <<'PY'
+import os
+import runpy
+import subprocess
+import sys
+from pathlib import Path
+
+close, packet, path = sys.argv[1:]
+pin = Path(path)
+run = subprocess.run
+
+def replace_during_run(command, *args, **kwargs):
+    if not any(Path(os.fsdecode(part)).name == 'make-diff.sh' for part in command[:3]):
+        return run(command, *args, **kwargs)
+    original = pin.read_bytes()
+    try:
+        pin.write_bytes(b'#!/bin/sh\nexit 99\n')
+        return run(command, *args, **kwargs)
+    finally:
+        pin.write_bytes(original)
+
+subprocess.run = replace_during_run
+sys.argv = [close, packet, 'check']
+runpy.run_path(close, run_name='__main__')
+PY
+RC=$?
+check "close executes the verified bytes during a temporary replacement of the pin" \
+  '[ "$RC" = 0 ] && close_preserved'
+
+mv "$pin" "$FIX/pkt/make-diff.sh"
+ln -s "$FIX/pkt/make-diff.sh" "$pin"
+close_candidate check
+check "close refuses a recorded make-diff path retargeted into the packet" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "make-diff.sh is inside the packet folder" "$FIX/close.err"'
+rm "$pin"
+mv "$FIX/pkt/make-diff.sh" "$pin"
+
+# Give the installed copy different patch bytes for the same tree.
+sed 's/--default-prefix/--src-prefix=old\/ --dst-prefix=new\//' "$WORK/fl/make-diff.sh" > "$FIX/installed/make-diff.sh"
+chmod +x "$FIX/installed/make-diff.sh"
+"$FIX/installed/make-diff.sh" "$FIX/wt" "$(cat "$FIX/pkt/base")" "$FIX/installed.patch" > /dev/null || exit 1
+CFASTLANE_FASTLANE_SCRIPTS="$FIX/installed" close_candidate check
+check "close uses the full panel's make-diff when the installed copy produces a different patch" \
+  '[ "$RC" = 0 ] && close_preserved && ! cmp -s "$FIX/installed.patch" "$FIX/pkt/diff.patch"'
+CFASTLANE_FASTLANE_SCRIPTS="$FIX/installed" close_candidate commit
+check "commit uses the full panel's make-diff and commits the reviewed contents" \
+  'committed && [ "$(git -C "$FIX/wt" show HEAD:src/a.txt)" = reviewed ] &&
+   [ "$(git -C "$FIX/wt" show HEAD:src/b.txt)" = untracked ]'
+
+review_fixture
+echo task > "$FIX/pkt/task.md"
+sh "$HERE/session.sh" "$FIX/pkt" > "$FIX/session.out" 2> "$FIX/session.err" &&
+  review_candidate && legacy_review_row before-pin || exit 1
+close_candidate check
+check "an old launch with launcher metadata uses the installed make-diff with a note" \
+  '[ "$RC" = 0 ] && close_preserved && grep -Fq "note: legacy review launch has no make-diff metadata" "$FIX/close.out"'
+echo later >> "$FIX/wt/src/a.txt"
+close_candidate check
+check "an old launch prints its fallback note even when the regenerated patch differs" \
+  'review_refused "$(patch_sha "$FIX/pkt/diff.patch")" src/a.txt &&
+   grep -Fq "note: legacy review launch has no make-diff metadata" "$FIX/close.out"'
+
+for scope in worktree folder; do
+  review_fixture
+  case $scope in worktree) protected=$FIX/wt/src ;; folder) protected=$FIX/pkt ;; esac
+  mkdir -p "$FIX/pinned"
+  cp "$WORK/fl/make-diff.sh" "$protected/make-diff.sh"
+  ln -s "$protected/make-diff.sh" "$FIX/pinned/make-diff.sh"
+  cp "$WORK/fl/review.sh" "$FIX/pinned/review.sh"
+  ln -s "$WORK/references" "$FIX/references"
+  review_brief || exit 1
+  env CFASTLANE_FASTLANE_SCRIPTS="$FIX/pinned" sh "$HERE/review.sh" "$FIX/pkt" > "$FIX/review.out" 2> "$FIX/review.err"; RC=$?
+  check "review refuses a resolved make-diff inside the packet $scope before starting readers" \
+    '[ "$RC" = 1 ] && grep -Fq "make-diff.sh is inside the packet $scope" "$FIX/review.err" &&
+     [ ! -s "$FIX/launches" ] && [ ! -e "$FIX/pkt/review-launches.jsonl" ]'
+done
+
 echo "readable review patches"
 for setting in candidate-attributes textconv named-binary-driver global-attributes noprefix external-diff color zero-context; do
   new_fix
@@ -1242,6 +1382,8 @@ assert entry == dict(number=1, out=str(packet / "review"), tag="p1", seats=["opu
                      cfastlane_launcher_entry=sys.argv[2],
                      fastlane_launcher=str(fastlane), fastlane_launcher_sha256=hashlib.sha256(fastlane.read_bytes()).hexdigest(),
                      fastlane_launcher_entry=sys.argv[3],
+                     make_diff=str(fastlane.with_name("make-diff.sh")),
+                     make_diff_sha256=hashlib.sha256(fastlane.with_name("make-diff.sh").read_bytes()).hexdigest(),
                      verified_brief=str(brief), brief_sha256=hashlib.sha256(brief.read_bytes()).hexdigest()), entry
 PY'
 close_candidate check
