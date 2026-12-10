@@ -852,11 +852,61 @@ for setting in candidate-attributes textconv named-binary-driver global-attribut
 done
 
 review_fixture
+mkdir -p "$FIX/config/git"
+printf '*.txt -diff\n' > "$FIX/config/git/attributes"
+if XDG_CONFIG_HOME="$FIX/config" review_candidate; then
+  XDG_CONFIG_HOME="$FIX/config" close_candidate check
+else
+  RC=99
+fi
+check "default global attributes cannot hide changed text" \
+  '[ "$RC" = 0 ] && close_preserved && grep -Fxq "+reviewed" "$FIX/pkt/diff.patch" &&
+   grep -Fxq "+untracked" "$FIX/pkt/diff.patch"'
+
+review_fixture
+printf '*.txt working-tree-encoding=UTF-16LE\n' > "$FIX/wt/src/.gitattributes"
+printf 'r\0e\0v\0i\0e\0w\0e\0d\0\n\0' > "$FIX/wt/src/a.txt"
+printf 'u\0n\0t\0r\0a\0c\0k\0e\0d\0\n\0' > "$FIX/wt/src/b.txt"
+cp "$FIX/wt/.git/index" "$FIX/index-before-review"
+if review_candidate; then close_candidate check; else RC=99; fi
+check "review patch shows the normalized text Git stages for changed encoding attributes" \
+  '[ "$RC" = 0 ] && close_preserved && cmp -s "$FIX/index-before-review" "$FIX/wt/.git/index" &&
+   grep -Fxq "+reviewed" "$FIX/pkt/diff.patch" && grep -Fxq "+untracked" "$FIX/pkt/diff.patch"'
+
+new_fix
+printf 'before\n\none\nafter\n' > "$FIX/wt/src/a.txt"
+G -C "$FIX/wt" add -A && G -C "$FIX/wt" commit -qm 'Prepare blank context fixture' || exit 1
+git -C "$FIX/wt" rev-parse HEAD > "$FIX/pkt/base"
+printf 'before\n\nreviewed\nafter\n' > "$FIX/wt/src/a.txt"
+make_review_diff "$FIX/no-config.patch" || exit 1
+git -C "$FIX/wt" config diff.suppressBlankEmpty true
+make_review_diff "$FIX/configured.patch"; RC=$?
+check "configured blank-context formatting leaves the review patch unchanged" \
+  '[ "$RC" = 0 ] && cmp -s "$FIX/no-config.patch" "$FIX/configured.patch"'
+
+new_fix
+printf 'a.txt diff=fixture\n' > "$FIX/wt/src/.gitattributes"
+printf 'Section Alpha\nline %s\none\nafter\n' $'1\n2\n3\n4\n5\n6\n7\n8' > "$FIX/wt/src/a.txt"
+G -C "$FIX/wt" add -A && G -C "$FIX/wt" commit -qm 'Prepare diff driver fixture' || exit 1
+git -C "$FIX/wt" rev-parse HEAD > "$FIX/pkt/base"
+sed -i 's/^one$/reviewed/' "$FIX/wt/src/a.txt"
+make_review_diff "$FIX/no-config.patch" || exit 1
+git -C "$FIX/wt" config diff.fixture.xfuncname '^Section Alpha'
+make_review_diff "$FIX/configured.patch"; RC=$?
+check "configured diff driver headers leave the review patch unchanged" \
+  '[ "$RC" = 0 ] && cmp -s "$FIX/no-config.patch" "$FIX/configured.patch"'
+
+review_fixture
+printf '  # local notes\n\t\n' > "$FIX/wt/.git/info/attributes"
+if review_candidate; then close_candidate check; else RC=99; fi
+check "comment-only local attributes allow review and close" '[ "$RC" = 0 ] && close_preserved'
+
+review_fixture
 printf '*.txt -diff\n' > "$FIX/wt/.git/info/attributes"
-make_review_diff "$FIX/pkt/diff.patch" 2> "$FIX/diff.err"; RC=$?
-check "the patch refuses a local info/attributes override before writing" \
-  '[ "$RC" = 2 ] && [ ! -e "$FIX/pkt/diff.patch" ] &&
-   grep -Fq "info/attributes overrides the base" "$FIX/diff.err"'
+if review_candidate; then close_candidate check; else RC=99; fi
+check "local info/attributes directives cannot hide changed text" \
+  '[ "$RC" = 0 ] && close_preserved && grep -Fxq "+reviewed" "$FIX/pkt/diff.patch" &&
+   grep -Fxq "+untracked" "$FIX/pkt/diff.patch"'
 
 review_fixture
 printf '\0binary\n' > "$FIX/wt/src/b.txt"
@@ -997,7 +1047,8 @@ check "a reviewed repair commits on top of the last candidate" \
   '[ "$RC" = 0 ] && cmp -s "$FIX/candidate-before" <(git -C "$FIX/wt" rev-parse HEAD^) &&
    cmp -s "$FIX/pkt/candidate" <(git -C "$FIX/wt" rev-parse HEAD)'
 
-for fault in failed-exit missing-answer empty-answer limit-notice weekly-limit error-notice error-with-status; do
+for fault in failed-exit missing-answer empty-answer limit-notice weekly-limit error-notice error-with-status \
+    status-only-error status-error-message status-error-unparenthesized http-error; do
   review_fixture
   review_candidate || exit 1
   sol=$FIX/pkt/review/sol
@@ -1009,6 +1060,10 @@ for fault in failed-exit missing-answer empty-answer limit-notice weekly-limit e
     weekly-limit) printf 'Weekly limit reached · resets at 9am\n' > "$sol/answer.md" ;;
     error-notice) printf 'API Error: service unavailable\n' > "$sol/answer.md" ;;
     error-with-status) printf 'API Error (429): Too Many Requests\n' > "$sol/answer.md" ;;
+    status-only-error) printf 'API Error (500)\n' > "$sol/answer.md" ;;
+    status-error-message) printf 'API Error (500) Internal Server Error\n' > "$sol/answer.md" ;;
+    status-error-unparenthesized) printf 'API Error 500 Internal Server Error\n' > "$sol/answer.md" ;;
+    http-error) printf 'HTTP 429 Too Many Requests\n' > "$sol/answer.md" ;;
   esac
   for mode in check commit; do
     close_candidate "$mode"

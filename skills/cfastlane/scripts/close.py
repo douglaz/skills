@@ -47,10 +47,11 @@ EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 DIFF_FLAGS = ('--no-color', '--no-ext-diff', '--no-textconv', '--no-renames',
               '--ignore-submodules=none')
 REVIEW_ERROR = re.compile(
-    r"(?:API\s+)?Error(?:\s*\([^\n)]+\))?\s*:|(?:Usage|Rate|Quota) limit\b|"
+    r"(?:API[ \t]+)?Error(?:[ \t]*\([45][0-9]{2}\)|[ \t]+[45][0-9]{2}\b|"
+    r"(?:[ \t]*\([^\n)]+\))?[ \t]*(?::|\n|$))|(?:Usage|Rate|Quota) limit\b|"
     r"(?:[\w.-]+ )*limit (?:reached|exceeded)\b|"
     r"You(?:['’]ve| have) (?:hit|reached|exceeded) (?:your |the )?(?:(?:usage|rate) )?limit\b|"
-    r"Not logged in\b|PROBLEM:", re.I)
+    r"HTTP(?:/[\d.]+)?\s+(?:Error\s+)?[45]\d{2}\b|Not logged in\b|PROBLEM:", re.I)
 
 
 def added_lines(diff):
