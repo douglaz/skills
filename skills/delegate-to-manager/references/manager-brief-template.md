@@ -231,6 +231,9 @@ grill through `grill-with-docs`, not bare `grilling`.
   commit, the final tip and what changed between them. The assistant decides whether it needs
   another look.
 - If a tool call is denied, report the whole command. Don't work around it.
+- In fastlane, if the environment breaks (a missing file or tool, a command failure outside the task, or a rule
+  you cannot follow), append one line per problem to the lane's `problems.md` and keep going, naming
+  only the failure and omitting raw commands, output, credential contents, tokens, and other secrets.
 
 ## Long waits
 

@@ -17,13 +17,26 @@ bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 mkdir -p "$WORK/bin" "$WORK/fl"
+CFASTLANE_TEST_DATE=$(command -v date)
+export CFASTLANE_TEST_DATE
+cat > "$WORK/bin/date" <<'STUB'
+#!/bin/sh
+if [ "$*" = '-u +%s.%N' ] && [ -e "$FIX/clock" ]; then
+  printf '%s.000000000\n' "$(cat "$FIX/clock")"
+else
+  exec "$CFASTLANE_TEST_DATE" "$@"
+fi
+STUB
+chmod +x "$WORK/bin/date"
 cat > "$WORK/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$FIX/systemctl"
 STUB
 cat > "$WORK/fl/launch-unit.sh" <<'STUB'
 #!/usr/bin/env bash
-echo "$*" >> "$FIX/launches"
+. "$(dirname "$0")/deadline.sh"
+log_launch() { echo "$*" >> "$FIX/launches"; }
+run_with_prompt_deadline log_launch "$@"
 STUB
 # The review stub logs a launch like the launcher; its seat-list check is fastlane's real one.
 cat > "$WORK/fl/review.sh" <<STUB
@@ -44,6 +57,7 @@ STUB
 # Model CLIs found on PATH are stubs that never reach a model; tests that run a command add their own.
 for tool in codex claude; do printf '#!/bin/sh\nexit 99\n' > "$WORK/bin/$tool"; chmod +x "$WORK/bin/$tool"; done
 cp "$HERE/../../fastlane/scripts/wait.sh" "$WORK/fl/wait.sh"
+cp "$HERE/../../fastlane/scripts/deadline.sh" "$WORK/fl/deadline.sh"
 cp "$HERE/../../fastlane/scripts/make-diff.sh" "$WORK/fl/make-diff.sh"
 mkdir -p "$WORK/references"
 cp "$HERE/../../fastlane/references/prompts.md" "$WORK/references/prompts.md"
@@ -486,12 +500,15 @@ echo "session launcher"
 new_fix
 echo task > "$FIX/pkt/task.md"; rm "$FIX/pkt/meter-start" "$FIX/pkt/base"
 echo dirty > "$FIX/wt/src/a.txt"
+echo 1767225600 > "$FIX/clock"  # 2026-01-01T00:00:00Z
 sh "$HERE/session.sh" "$FIX/pkt" > /dev/null 2>&1; RC=$?
 check "keeps an inherited uncommitted candidate, like fastlane" '[ "$RC" = 0 ] && [ "$(cat "$FIX/wt/src/a.txt")" = dirty ]'
 check "first turn stamps the meter and the base" "[ $RC = 0 ] && [ -s '$FIX/pkt/meter-start' ] && [ \"\$(cat '$FIX/pkt/base')\" = \"\$(git -C '$FIX/wt' rev-parse HEAD)\" ]"
 check "starts exactly one unit, the session, in the worktree" '[ "$(wc -l < "$FIX/launches")" = 1 ] && sed -n 1p "$FIX/launches" | grep -q "^cfl-p1-s1 .* exec --color never --dangerously"'
 check "the session runs sol at effort high" 'sed -n 1p "$FIX/launches" | grep -q -- "-m gpt-6.2-sol -c model_reasoning_effort=high"'
 check "turn timeout permits implementation and review rounds" 'grep -q "21600 .* exec" "$FIX/launches"'
+check "codex first turn sees the default six-hour deadline" \
+  'grep -Fq "This turn is stopped at 2026-01-01T06:00:00Z, 21600 seconds after it started" "$FIX/launches"'
 check "session owns review launch, waits, judgment and repairs" 'grep -q "review.sh $FIX/pkt .*Wait on required seats.*judge every finding, repair eligible P0/P1 and re-review" "$FIX/launches"'
 check "session receives exact fixed-template source and skill rules" 'grep -q "Read .*SKILL.md for the review and wait rules, and read $WORK/fl/../references/prompts.md for the exact fixed review template" "$FIX/launches"'
 check "session receives fresh retry command and waits on current output" 'grep -q -- "review.sh $FIX/pkt --out <fresh-output> --tag <fresh-tag>.*Wait on the required seat directories under the --out just launched" "$FIX/launches"'
@@ -508,8 +525,11 @@ sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; check "refuses
 mkdir -p "$FIX/pkt/turns/1/session"; echo "success exited 0" > "$FIX/pkt/turns/1/session/exit"
 printf 'banner\nsession id: abc-123\n' > "$FIX/pkt/turns/1/session/err"
 sh "$HERE/session.sh" "$FIX/pkt" > /dev/null 2>&1; check "a later turn needs a note file" "[ $? = 2 ]"
-sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; RC=$?
+echo 1767226200 > "$FIX/clock"
+env CFASTLANE_TIMEOUT=1200 sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; RC=$?
 check "a later turn resumes the same session as a new unit" "[ $RC = 0 ] && sed -n 2p '$FIX/launches' | grep -q '^cfl-p1-s2 .* exec --color never resume abc-123 '"
+check "codex resume sees a fresh deadline from the current timeout override" \
+  'sed -n 2p "$FIX/launches" | grep -q "timeout 1200 .*This turn is stopped at 2026-01-01T00:30:00Z, 1200 seconds after it started"'
 check "resume retains review ownership and the fixed-brief guard" 'sed -n 2p "$FIX/launches" | grep -q "write the review brief from the fixed fastlane template.*judge every finding"'
 check "resume retains the early-stop and complete-candidate rules" 'sed -n 2p "$FIX/launches" | grep -q "End the turn early only for a named obstacle.*Review only a complete candidate"'
 
@@ -599,12 +619,16 @@ check "the first turn records its engine" '[ "$(cat "$FIX/pkt/turns/1/session/en
 mkdir -p "$WORK/flx" "$WORK/xbin" "$WORK/home"
 cat > "$WORK/flx/launch-unit.sh" <<'STUB'
 #!/usr/bin/env bash
-echo "$*" >> "$FIX/launches"
-dir=$2; out=$2/out; shift 2
-if [ "$1" = --stdout ]; then out=$2; shift 2; fi
-shift
-mkdir -p "$dir"
-"$@" > "$out" 2> "$dir/err"; echo "exited $?" > "$dir/exit"
+. "$(dirname "$0")/deadline.sh"
+run_launch() {
+  echo "$*" >> "$FIX/launches"
+  dir=$2; out=$2/out; shift 2
+  if [ "$1" = --stdout ]; then out=$2; shift 2; fi
+  shift
+  mkdir -p "$dir"
+  "$@" > "$out" 2> "$dir/err"; echo "exited $?" > "$dir/exit"
+}
+run_with_prompt_deadline run_launch "$@"
 STUB
 cat > "$WORK/xbin/claude" <<'STUB'
 #!/usr/bin/env bash
@@ -613,30 +637,45 @@ printf 'compact=%s max=%s\n' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" "${BASH_
 echo "final message"
 STUB
 chmod +x "$WORK/flx/launch-unit.sh" "$WORK/xbin/claude"
-cp "$WORK/fl/wait.sh" "$WORK/fl/review.sh" "$WORK/flx/"
+cp "$WORK/fl/wait.sh" "$WORK/fl/review.sh" "$WORK/fl/deadline.sh" "$WORK/flx/"
 xrun() { env HOME="$WORK/home" PATH="$WORK/xbin:$PATH" CFASTLANE_FASTLANE_SCRIPTS="$WORK/flx" CLAUDE_CODE_AUTO_COMPACT_WINDOW=1 "$@"; }
 new_fix
 echo task > "$FIX/pkt/task.md"; rm "$FIX/pkt/meter-start" "$FIX/pkt/base"
+echo 1767225600 > "$FIX/clock"
 xrun env CFASTLANE_ENGINE=claude sh "$HERE/session.sh" "$FIX/pkt" > /dev/null 2>&1; RC=$?
 SID=$(sed -n 's/.*--session-id \([0-9a-f-]*\) .*/\1/p' "$FIX/claude-args")
 check "the session id is recorded in err, where codex prints its own" \
   '[ "$RC" = 0 ] && [ -n "$SID" ] && [ "$(cat "$FIX/pkt/turns/1/session/err")" = "session id: $SID" ] && [ "$(cat "$FIX/pkt/turns/1/session/answer.md")" = "final message" ]'
 check "claude runs without the auto-compact override and with hour-long shell calls" '[ "$(cat "$FIX/claude-env")" = "compact=unset max=3600000" ]'
+check "Claude first turn sees the default six-hour deadline" \
+  'grep -Fq "This turn is stopped at 2026-01-01T06:00:00Z, 21600 seconds after it started" "$FIX/claude-args"'
 echo note > "$FIX/note.md"
-xrun sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; RC=$?
+echo 1767226200 > "$FIX/clock"
+xrun env CFASTLANE_TIMEOUT=0x4b0 sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; RC=$?
 R=$(sed -n 2p "$FIX/claude-args")
 check "a resume without CFASTLANE_ENGINE resumes the same claude session" \
   '[ "$RC" = 0 ] && [[ "$R" == "-p Read the note $FIX/note.md"*" --resume $SID --model claude-opus-5-5 --effort high"* && "$R" != *"--session-id"* ]] &&
    [ "$(cat "$FIX/pkt/turns/2/session/err")" = "session id: $SID" ] && [ "$(cat "$FIX/pkt/turns/2/session/engine")" = claude ]'
+check "Claude resume sees a fresh deadline from the hexadecimal timeout override" \
+  'sed -n 2p "$FIX/launches" | grep -q "timeout 0x4b0 .*This turn is stopped at 2026-01-01T00:30:00Z, 0x4b0 seconds after it started"'
 CLAUDE_PROMPTS=([1]="$(sed -n 1p "$FIX/claude-args")" [2]="$R")
 LONG_WAIT_SENTENCE="While waiting on reviewers, a required check or any other running job, ask your command tool for its longest supported single wait on each call instead of checking every minute."
 CAP_HANDOFF_SENTENCES="When the round cap leaves one or more P0/P1 open, end the handoff with 'HANDOFF: complete, N P0/P1 left open at the round cap', where N is the number of [cap] entries you wrote to followups.md for that cap. Use 'HANDOFF: complete' for other complete handoffs and 'HANDOFF: partial' for partial handoffs."
 for turn in 1 2; do
+  problem="If the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), append one line per problem to $FIX/pkt/problems.md and keep going, naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."
+  backstop='(`date -u` gives the time). The limit is a backstop sized for the whole task: use the time you need. If you will not finish, write the partial handoff before then; a time-limit stop is resumed.'
+  check "turn $turn tells both engines to report problems at the packet root without secrets" \
+    '[[ "${CODEX_PROMPTS[turn]}" == *"$problem"* && "${CLAUDE_PROMPTS[turn]}" == *"$problem"* ]]'
+  check "turn $turn tells both engines about the backstop and time-limit handoff" \
+    '[[ "${CODEX_PROMPTS[turn]}" == *"$backstop"* && "${CLAUDE_PROMPTS[turn]}" == *"$backstop"* ]]'
   check "turn $turn asks for the longest single wait only on codex" \
     '[[ "${CODEX_PROMPTS[turn]}" == *"$LONG_WAIT_SENTENCE"* && "${CLAUDE_PROMPTS[turn]}" != *"$LONG_WAIT_SENTENCE"* ]]'
   check "turn $turn gives both engines the cap-count handoff statuses" \
     '[[ "${CODEX_PROMPTS[turn]}" == *"$CAP_HANDOFF_SENTENCES"* && "${CLAUDE_PROMPTS[turn]}" == *"$CAP_HANDOFF_SENTENCES"* ]]'
 done
+check "the cfastlane assistant reads both problem channels at turn end" \
+  'grep -Fq "The assistant reads the packet" "$HERE/../SKILL.md" &&
+   grep -Fq "\`problems.md\` and the readers" "$HERE/../SKILL.md" && grep -Fq "\`PROBLEM:\` lines at each turn end" "$HERE/../SKILL.md"'
 xrun env CFASTLANE_ENGINE=codex sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2> "$FIX/session.err"; RC=$?
 check "a resume on the other engine is refused and starts nothing" \
   '[ "$RC" = 2 ] && grep -q "started on claude and resumes only there" "$FIX/session.err" && [ ! -e "$FIX/pkt/turns/3" ] && [ "$(wc -l < "$FIX/claude-args")" = 2 ]'
