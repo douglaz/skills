@@ -208,8 +208,10 @@ live-run output directories each round; keep earlier findings and judgments for 
    Read the handoff's last line, and if it gives a count, read those `[cap]` entries in
    `PKT/followups.md` before running `close.py` and give the count in the cost and merge reports.
    Run `scripts/close.py PKT check`, inspect the scans, then `scripts/close.py PKT commit`.
-   Both rerun `make-diff.sh` from `PKT/base` before staging and require the last recorded review's
-   SHA-256. They use a scratch index to ensure the patch would produce the same tree Git stages.
+   Both rerun `make-diff.sh` from `PKT/base` before staging and require the recorded review SHA-256 and
+   a successful exit with a nonempty review answer from every required seat in the matching panel's output
+   folder. Launch a fresh full panel for admission when a required seat's answer came only from a seat retry.
+   They use a scratch index to ensure the patch would produce the same tree Git stages.
    Close remembers the packet ref before Git stages and commits in the worktree as usual. It
    records a candidate only when that ref advances to a commit whose first parent and tree match
    the expected HEAD and reviewed tree. If the ref does not advance, close reports where HEAD
