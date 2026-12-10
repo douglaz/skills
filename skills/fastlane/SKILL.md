@@ -149,8 +149,10 @@ writes an exit file and guards the host and the lane:
      this work. For an owner call, finish independent work and look ahead for other owner decisions, then report all
      calls together with a recommendation and evidence for each.
 3. **Review.**
-   - Run `scripts/make-diff.sh <worktree> <base> iN/diff.patch`. It captures tracked changes plus new files, and
-     prints the diff's sha.
+   - Run `scripts/make-diff.sh <worktree> <base> iN/diff.patch` to capture tracked changes and new files and
+     print the diff's SHA-256. It pins the base's attributes, fixed `a/` and `b/` prefixes and Git's binary
+     patch format, disables external diff, text conversion and colour, and refuses a populated `info/attributes`
+     file that would override the base.
    - Write `iN/review-brief.md` from [references/prompts.md](references/prompts.md). Keep its P0–P3 lines exactly
      as the template has them, the owner's text: never add, drop or reword a clause for one change.
    - Pass the same pinned base commit used for the diff to the review launcher. For opus and sol plus

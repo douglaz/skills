@@ -21,7 +21,8 @@ every changed file must fall under; optional "identity": {"name", "email"}) and 
 the session started from). The commit message comes from PKT/commit-subject.txt and
 PKT/commit-body.txt, which the session writes. After a repair turn, run it again: it expects HEAD
 at the commit it made last (PKT/candidate) and scans only the work added since.
-The review comparison always starts at PKT/base and uses the last launch in PKT/review-launches.jsonl.
+The review comparison always starts at PKT/base. The latest panel for the recorded diff in
+PKT/review-launches.jsonl must have finished answers from all its required readers in its output folder.
 An explicit override is printed and recorded in PKT/review-overrides.jsonl.
 
 Blocks on: HEAD moved off the expected commit, a submodule (nested ones too, whatever its ignore setting)
@@ -43,6 +44,25 @@ from pathlib import Path
 
 
 EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+DIFF_FLAGS = ('--no-color', '--no-ext-diff', '--no-textconv', '--no-renames',
+              '--ignore-submodules=none')
+REVIEW_ERROR = re.compile(
+    r"(?:API\s+)?Error(?:\s*\([^\n)]+\))?\s*:|(?:Usage|Rate|Quota) limit\b|"
+    r"(?:[\w.-]+ )*limit (?:reached|exceeded)\b|"
+    r"You(?:['’]ve| have) (?:hit|reached|exceeded) (?:your |the )?(?:(?:usage|rate) )?limit\b|"
+    r"Not logged in\b|PROBLEM:", re.I)
+
+
+def added_lines(diff):
+    """Yield added content from hunks, including lines beginning with ++ and embedded CRs."""
+    in_hunk = False
+    for line in diff.split('\n'):
+        if line.startswith('diff --git '):
+            in_hunk = False
+        elif line.startswith('@@'):
+            in_hunk = True
+        elif in_hunk and line.startswith('+'):
+            yield line[1:].removesuffix('\r')
 
 
 def check_range(config, base):
@@ -79,26 +99,13 @@ def check_range(config, base):
         if banned:
             # --text: a file git would call binary (a NUL byte, a -diff attribute, a binary driver)
             # still shows its added lines.
-            diff = git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--text', '--no-renames',
-                       '--ignore-submodules=none', '-U0', parent, sha)
-            # Added lines are the `+` lines inside hunks; `+++ b/path` headers come before the first
-            # `@@` of each file, so content that itself starts with `++` is still scanned. Split on
-            # newlines only: a carriage return inside a line must not start a new record.
-            added, in_hunk = [], False
-            for l in diff.decode(errors='replace').split('\n'):
-                if l.startswith('diff --git '):
-                    in_hunk = False
-                elif l.startswith('@@'):
-                    in_hunk = True
-                elif in_hunk and l.startswith('+'):
-                    added.append(l)
-            # Match the content without git's `+` and a CRLF file's line-ending CR, so `$` anchors hold.
-            hits = [l for l in added if re.search(banned, l[1:].removesuffix('\r'), re.I)]
+            diff = git('diff', *DIFF_FLAGS, '--text', '-U0', parent, sha)
+            hits = ['+' + line for line in added_lines(diff.decode(errors='replace')) if re.search(banned, line, re.I)]
             if hits:
                 print('   banned text in added lines:\n' + '\n'.join('     ' + l for l in hits))
                 blocked.append(f'{short}: banned text in added lines')
         if allowed:
-            names = git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', parent, sha).split(b'\0')
+            names = git('diff', *DIFF_FLAGS, '--name-only', '-z', parent, sha).split(b'\0')
             outside = [os.fsdecode(n) for n in names if n and not any(os.fsdecode(n).startswith(p) for p in allowed)]
             if outside:
                 print('   files outside the allowed paths:\n' + '\n'.join('     ' + repr(f)[1:-1] for f in outside))
@@ -108,14 +115,46 @@ def check_range(config, base):
     print('commit check passed')
 
 
-def last_review(pkt):
+def review_launches(pkt):
     try:
         with (pkt / 'review-launches.jsonl').open(encoding='utf-8') as log:
             fcntl.flock(log, fcntl.LOCK_SH)
             rows = log.read().splitlines()
     except FileNotFoundError:
-        return None
-    return json.loads(rows[-1]) if rows else None
+        return []
+    return [json.loads(row) for row in rows]
+
+
+def review_seat_failure(directory):
+    try:
+        if (directory / 'exit').read_text(encoding='utf-8').strip() != 'success exited 0':
+            return 'exit status is not success exited 0'
+    except (OSError, UnicodeError):
+        return 'missing or unreadable exit record'
+    try:
+        answer = (directory / 'answer.md').read_text(encoding='utf-8').strip()
+    except (OSError, UnicodeError):
+        return 'missing or unreadable answer'
+    if not answer:
+        return 'empty answer'
+    if REVIEW_ERROR.match(answer):
+        return 'answer is a limit or error notice'
+
+
+def check_review_completion(reviews, digest):
+    next_step = 'launch a fresh full panel with a fresh --out and --tag'
+    for launch in reversed(reviews):
+        if launch['sha256'] != digest:
+            break
+        seats = {'opus', 'sol', 'astra'}.intersection(launch.get('seats', ()))
+        if 'opus' not in seats or len(seats) < 2:
+            continue  # a seat retry does not replace the panel's launch record
+        for seat in sorted(seats):
+            failure = review_seat_failure(Path(launch['out']) / seat)
+            if failure:
+                sys.exit(f'blocked: required review seat {seat}: {failure}\n{next_step}')
+        return
+    sys.exit(f'blocked: review launch must seat opus and sol or astra together\n{next_step}')
 
 
 def changed_diff_files(before, after):
@@ -136,7 +175,8 @@ def check_review(pkt, wt, base, patch, mode, reason):
         sys.exit(f'blocked: make-diff.sh failed (exit {result.returncode}); fix the error and re-run it')
     current = patch.read_bytes()
     actual = hashlib.sha256(current).hexdigest()
-    review = last_review(pkt)
+    reviews = review_launches(pkt)
+    review = reviews[-1] if reviews else None
     expected = review['sha256'] if review else None
     hashes = f'reviewed sha256: {expected or "none (no review launch recorded)"}; candidate sha256: {actual}'
     next_step = 're-run make-diff.sh and re-review the delta with a fresh --out and --tag'
@@ -158,6 +198,8 @@ def check_review(pkt, wt, base, patch, mode, reason):
                     files = changed_diff_files(previous, current)
         names = '\nchanged diff files:\n  ' + '\n  '.join(files) if files else ''
         sys.exit(f'blocked: {hashes}{names}\n{next_step}')
+    else:
+        check_review_completion(reviews, actual)
     return f'{hashes}\n{next_step}'
 
 
@@ -239,22 +281,22 @@ def commit_and_verify(git, wt, base, tree, who, message, review_diagnostic, reas
 def scan_commit(pkt, cfg, status, diff, files, stat):
     if not status.strip():
         sys.exit('nothing to commit')
-    added = [l for l in diff.splitlines() if l.startswith('+') and not l.startswith('+++')]
+    added = list(added_lines(diff))
     print('== status\n' + status + '== stat\n' + stat)
     blocked = []
     banned = cfg.get('banned_text')
     if banned:
-        hits = [l for l in added if re.search(banned, l, re.I)]
+        hits = ['+' + l for l in added if re.search(banned, l, re.I)]
         print('== banned text in added lines (must be empty)\n' + '\n'.join(hits))
         if hits:
             blocked.append('banned text in added lines')
     allowed = cfg.get('allowed_paths')
     if allowed:
         outside = [f for f in files if not any(f.startswith(p) for p in allowed)]
-        print('== files outside the allowed paths (must be empty)\n' + '\n'.join(outside))
+        print('== files outside the allowed paths (must be empty)\n' + '\n'.join(repr(f)[1:-1] for f in outside))
         if outside:
             blocked.append('files outside the allowed paths')
-    look = [l for l in added if re.search(r'\bsorry\b|^\+\s*axiom\s|implemented_by|native_decide|\bunsafe\b', l)]
+    look = ['+' + l for l in added if re.search(r'\bsorry\b|^\s*axiom\s|implemented_by|native_decide|\bunsafe\b', l)]
     print('== proof gaps or bypasses in added lines (inspect)\n' + '\n'.join(look))
     subject, body = pkt / 'commit-subject.txt', pkt / 'commit-body.txt'
     if not (subject.exists() and subject.read_text().strip()):
@@ -282,10 +324,10 @@ def main():
     cfg = json.loads((pkt / 'config.json').read_text())
     wt, packet_base = cfg['worktree'], (pkt / 'base').read_text().strip()
 
-    def git(*args, index=None, check=True):
+    def git(*args, index=None, check=True, encoding_errors='surrogateescape'):
         env = dict(os.environ, GIT_INDEX_FILE=str(index)) if index is not None else None
-        return subprocess.run(['git', '-C', wt, *args], capture_output=True, text=True,
-                              errors='surrogateescape', check=check, env=env).stdout
+        return subprocess.run(['git', '-C', wt, *args], capture_output=True,
+                              check=check, env=env).stdout.decode(errors=encoding_errors)
 
     # A repair turn builds on the last commit this script made, so that commit is the expected HEAD
     # and the scans cover only the new work. The review diff still runs from PKT/base.
@@ -346,16 +388,16 @@ def main():
                     git('apply', '--cached', '--whitespace=nowarn', patch, index=reviewed_index)
                 except subprocess.CalledProcessError as error:
                     sys.exit(f'blocked: reviewed diff cannot be applied to the packet base: '
-                             f'{error.stderr.strip()}\n{review_diagnostic}')
+                             f'{error.stderr.decode(errors="replace").strip()}\n{review_diagnostic}')
             reviewed_tree = git('write-tree', index=reviewed_index).strip()
             if reviewed_tree != tree:
                 names = git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', reviewed_tree, tree)
                 sys.exit(f'blocked: reviewed diff does not produce the tree Git would commit\n'
                          f'changed files:\n{names}{review_diagnostic}')
-        status = git('status', '--porcelain', index=index)
-        diff = git('diff', '--cached', base, index=index)
-        files = git('diff', '--cached', '--name-only', base, index=index).split()
-        stat = git('diff', '--cached', '--stat', base, index=index)
+        status = git('status', '--porcelain', '--ignore-submodules=none', index=index)
+        diff = git('diff', '--cached', *DIFF_FLAGS, '--text', '-U0', base, index=index, encoding_errors='replace')
+        files = git('diff', '--cached', *DIFF_FLAGS, '--name-only', '-z', base, index=index).split('\0')[:-1]
+        stat = git('diff', '--cached', *DIFF_FLAGS, '--stat', base, index=index)
         message = scan_commit(pkt, cfg, status, diff, files, stat)
         if mode == 'check':
             return

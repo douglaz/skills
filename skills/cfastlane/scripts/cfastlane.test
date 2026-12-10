@@ -50,9 +50,20 @@ case \$FASTLANE_REVIEW_MODE in
   *) exit 99 ;;
 esac
 printf 'review mode: %s\n' "\$line"
-if [ "\${REVIEW_STUB_OUTCOME:-}" != empty ]; then printf 'started stub -> %s/%s\n' "\$3" "\$5"; fi
-if [ "\${REVIEW_STUB_OUTCOME:-}" = hold ]; then read -r release < "\$FIX/release"; fi
-[ "\${REVIEW_STUB_OUTCOME:-}" != partial ] || exit 3
+[ "\${REVIEW_STUB_OUTCOME:-}" != empty ] || exit 0
+out=\$3
+shift 4
+for seat; do
+  case \$seat in opus|sol|astra) ;; *) continue ;; esac
+  mkdir -p "\$out/\$seat"
+  printf 'success exited 0\n' > "\$out/\$seat/exit"
+  printf 'No findings.\n' > "\$out/\$seat/answer.md"
+  printf 'started stub -> %s/%s\n' "\$out" "\$seat"
+  case \${REVIEW_STUB_OUTCOME:-} in
+    partial) exit 3 ;;
+    hold) read -r release < "\$FIX/release"; break ;;
+  esac
+done
 STUB
 # Model CLIs found on PATH are stubs that never reach a model; tests that run a command add their own.
 for tool in codex claude; do printf '#!/bin/sh\nexit 99\n' > "$WORK/bin/$tool"; chmod +x "$WORK/bin/$tool"; done
@@ -116,7 +127,13 @@ review_brief() {
     else sed '/^- (Re-review) The earlier findings:/,+1d'; fi > "$FIX/pkt/review-brief.md"
 }
 review_candidate() {
-  review_brief && sh "$HERE/review.sh" "$FIX/pkt" > /dev/null
+  local args=() round
+  if [ -d "$FIX/pkt/review" ]; then
+    round=$(wc -l < "$FIX/pkt/review-launches.jsonl")
+    args=(--out "$FIX/pkt/review-$round" --tag "p1-$round")
+  fi
+  review_brief "$FIX/pkt/diff.patch" "${args[@]}" &&
+    sh "$HERE/review.sh" "$FIX/pkt" "${args[@]}" > /dev/null
 }
 
 echo "meter"
@@ -447,14 +464,16 @@ G init -q "$SM/sub"; echo sub > "$SM/sub/s.txt"; G -C "$SM/sub" submodule add -q
 G -C "$SM/sub" add -A; G -C "$SM/sub" commit -q -m sub
 G init -q "$SM/parent"; echo readme > "$SM/parent/README"; G -C "$SM/parent" submodule add -q "$SM/sub" sub 2> /dev/null
 G -C "$SM/parent" commit -q -m parent
-sm_case() { # [--shallow]: a fresh clone of the parent (recursive unless --shallow), its packet and a parent edit
+sm_case() { # [--shallow|--no-parent-edit]: a fresh clone of the parent and its packet
   FIX=$WORK/smfix; rm -rf "$FIX"; mkdir -p "$FIX/pkt"
   if [ "${1:-}" = --shallow ]; then G clone -q "$SM/parent" "$FIX/wt"; else G clone -q --recursive "$SM/parent" "$FIX/wt" 2> /dev/null; fi
   printf '{"name": "p1", "worktree": "%s", "identity": {"name": "Tester", "email": "t@example.org"}}\n' "$FIX/wt" > "$FIX/pkt/config.json"
   git -C "$FIX/wt" rev-parse HEAD > "$FIX/pkt/base"
   echo "Parent edit" > "$FIX/pkt/commit-subject.txt"
-  echo readme-2 > "$FIX/wt/README"
-  echo new > "$FIX/wt/NEW"  # untracked, so any staging before a refusal (even `add -N`) changes the index
+  if [ "${1:-}" != --no-parent-edit ]; then
+    echo readme-2 > "$FIX/wt/README"
+    echo new > "$FIX/wt/NEW"  # untracked, so any staging before a refusal (even `add -N`) changes the index
+  fi
 }
 sm_close() { # MODE: run close.py, keeping the index before and after
   git -C "$FIX/wt" ls-files -s > "$FIX/index-before"
@@ -756,8 +775,8 @@ check "an absent review mode delegates auto with the packet base" \
   'grep -Fxq auto "$FIX/review.env" && tail -n 1 "$FIX/review.env" | cmp -s "$FIX/pkt/base" -'
 
 echo 123 > "$FIX/pkt/review-start"
-sh "$HERE/review.sh" "$FIX/pkt" sol grok > /dev/null 2>&1; RC=$?
-check "re-review preserves the meter start and explicit seat selection" '[ "$RC" = 0 ] && [ "$(cat "$FIX/pkt/review-start")" = 123 ] && sed -n 2p "$FIX/launches" | grep -q "review p1 sol grok$"'
+sh "$HERE/review.sh" "$FIX/pkt" --out "$FIX/pkt/review-rerun" --tag p1-rerun sol grok > /dev/null 2>&1; RC=$?
+check "re-review preserves the meter start and explicit seat selection" '[ "$RC" = 0 ] && [ "$(cat "$FIX/pkt/review-start")" = 123 ] && sed -n 2p "$FIX/launches" | grep -q "review-rerun p1-rerun sol grok$"'
 mkdir -p "$FIX/pkt/review/opus"
 echo active > "$FIX/pkt/review/opus/unit"
 sh "$HERE/review.sh" "$FIX/pkt" --out "$FIX/pkt/review-retry" --tag p1-retry sol > /dev/null 2>&1; RC=$?
@@ -800,6 +819,103 @@ review_fixture() {
   echo 'Change a and add b' > "$FIX/pkt/commit-subject.txt"
 }
 
+echo "readable review patches"
+for setting in candidate-attributes textconv named-binary-driver global-attributes noprefix external-diff color zero-context; do
+  new_fix
+  wt=$FIX/wt
+  printf 'before\none\nafter\n' > "$wt/src/a.txt"
+  case $setting in
+    textconv|named-binary-driver) printf '*.txt diff=hide\n' > "$wt/src/.gitattributes" ;;
+  esac
+  G -C "$wt" add -A && G -C "$wt" commit -qm 'Prepare patch fixture' || exit 1
+  git -C "$wt" rev-parse HEAD > "$FIX/pkt/base"
+  printf 'before\nreviewed\nafter\n' > "$wt/src/a.txt"
+  echo untracked > "$wt/src/b.txt"
+  echo 'Change a and add b' > "$FIX/pkt/commit-subject.txt"
+  case $setting in
+    candidate-attributes) printf 'a.txt -diff\nb.txt diff=hide\n' > "$wt/src/.gitattributes"
+      git -C "$wt" config diff.hide.textconv true ;;
+    textconv) git -C "$wt" config diff.hide.textconv true ;;
+    named-binary-driver) git -C "$wt" config diff.hide.binary true ;;
+    global-attributes) printf '*.txt -diff\n' > "$FIX/global-attributes"
+      git -C "$wt" config core.attributesFile "$FIX/global-attributes" ;;
+    noprefix) git -C "$wt" config diff.noprefix true ;;
+    external-diff) git -C "$wt" config diff.external false ;;
+    color) git -C "$wt" config color.diff always ;;
+    zero-context) git -C "$wt" config diff.context 0 ;;
+  esac
+  if review_candidate; then close_candidate check; else RC=99; fi
+  check "review patch remains readable and applicable with $setting" \
+    '[ "$RC" = 0 ] && close_preserved && grep -Fxq -- "-one" "$FIX/pkt/diff.patch" &&
+     grep -Fxq "+reviewed" "$FIX/pkt/diff.patch" && grep -Fxq "+untracked" "$FIX/pkt/diff.patch" &&
+     grep -Fxq -- "--- a/src/a.txt" "$FIX/pkt/diff.patch" && grep -Fxq "+++ b/src/b.txt" "$FIX/pkt/diff.patch"'
+done
+
+review_fixture
+printf '*.txt -diff\n' > "$FIX/wt/.git/info/attributes"
+make_review_diff "$FIX/pkt/diff.patch" 2> "$FIX/diff.err"; RC=$?
+check "the patch refuses a local info/attributes override before writing" \
+  '[ "$RC" = 2 ] && [ ! -e "$FIX/pkt/diff.patch" ] &&
+   grep -Fq "info/attributes overrides the base" "$FIX/diff.err"'
+
+review_fixture
+printf '\0binary\n' > "$FIX/wt/src/b.txt"
+if review_candidate; then close_candidate check; else RC=99; fi
+check "a real binary change remains applicable from the review patch" \
+  '[ "$RC" = 0 ] && close_preserved && grep -Fxq "GIT binary patch" "$FIX/pkt/diff.patch"'
+
+echo "hardened commit-mode scans"
+for setting in binary textconv color external-diff leading-pluses; do
+  review_fixture
+  echo forbidden > "$FIX/wt/src/a.txt"
+  case $setting in
+    binary) printf '*.txt -diff\n' > "$FIX/wt/src/.gitattributes" ;;
+    textconv) printf '*.txt diff=hide\n' > "$FIX/wt/src/.gitattributes"
+      git -C "$FIX/wt" config diff.hide.textconv true ;;
+    color) git -C "$FIX/wt" config color.diff always ;;
+    external-diff) git -C "$FIX/wt" config diff.external false ;;
+    leading-pluses) echo '++ forbidden' > "$FIX/wt/src/a.txt" ;;
+  esac
+  if review_candidate; then close_candidate commit; else RC=99; fi
+  check "commit scans banned additions with $setting" \
+    '[ "$RC" = 1 ] && close_preserved && grep -Fq "blocked: banned text in added lines" "$FIX/close.err"'
+done
+
+review_fixture
+printf 'b.txt -diff\n' > "$FIX/wt/src/.gitattributes"
+printf '\377 unsafe\n' > "$FIX/wt/src/b.txt"
+if review_candidate; then close_candidate check; else RC=99; fi
+check "commit inspection prints valid UTF-8 for an added binary line" \
+  '[ "$RC" = 0 ] && close_preserved && grep -aFxq "$(printf "+\357\277\275 unsafe")" "$FIX/close.out"'
+
+new_fix
+echo moved > "$FIX/wt/outside.txt"
+G -C "$FIX/wt" add -A && G -C "$FIX/wt" commit -qm 'Prepare rename fixture' || exit 1
+git -C "$FIX/wt" rev-parse HEAD > "$FIX/pkt/base"
+git -C "$FIX/wt" config diff.renames true
+git -C "$FIX/wt" mv outside.txt 'src/with space.txt'
+echo 'Move file' > "$FIX/pkt/commit-subject.txt"
+if review_candidate; then close_candidate commit; else RC=99; fi
+check "commit path scan sees the outside source of a rename into an allowed path" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fxq "outside.txt" "$FIX/close.out" &&
+   ! grep -Fxq "src/with space.txt" "$FIX/close.out" && grep -Fq "files outside the allowed paths" "$FIX/close.err"'
+
+review_fixture
+echo fine > "$FIX/wt/src/with space.txt"
+if review_candidate; then close_candidate check; else RC=99; fi
+check "commit path scan keeps an allowed filename with spaces intact" '[ "$RC" = 0 ] && close_preserved'
+
+sm_case --no-parent-edit
+printf '{"name":"p1","worktree":"%s","allowed_paths":["README","NEW"]}\n' "$FIX/wt" > "$FIX/pkt/config.json"
+git -C "$FIX/wt" config submodule.sub.ignore all
+echo advanced > "$FIX/wt/sub/s.txt"
+G -C "$FIX/wt/sub" commit -qam 'Advance submodule' || exit 1
+if review_candidate; then close_candidate commit; else RC=99; fi
+check "commit path scan sees an ignored gitlink outside the allowed paths" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fxq "sub" "$FIX/close.out" &&
+   grep -Fq "files outside the allowed paths" "$FIX/close.err"'
+
+echo "per-launch review admission"
 review_fixture
 review_candidate; RC=$?
 check "a launch records its default patch, sha, output, seats, tag, UTC time and number" \
@@ -880,6 +996,49 @@ close_candidate commit
 check "a reviewed repair commits on top of the last candidate" \
   '[ "$RC" = 0 ] && cmp -s "$FIX/candidate-before" <(git -C "$FIX/wt" rev-parse HEAD^) &&
    cmp -s "$FIX/pkt/candidate" <(git -C "$FIX/wt" rev-parse HEAD)'
+
+for fault in failed-exit missing-answer empty-answer limit-notice weekly-limit error-notice error-with-status; do
+  review_fixture
+  review_candidate || exit 1
+  sol=$FIX/pkt/review/sol
+  case $fault in
+    failed-exit) echo 'exit-code exited 1' > "$sol/exit" ;;
+    missing-answer) rm "$sol/answer.md" ;;
+    empty-answer) printf ' \t\n' > "$sol/answer.md" ;;
+    limit-notice) printf "You've hit your limit · resets at 9am\n" > "$sol/answer.md" ;;
+    weekly-limit) printf 'Weekly limit reached · resets at 9am\n' > "$sol/answer.md" ;;
+    error-notice) printf 'API Error: service unavailable\n' > "$sol/answer.md" ;;
+    error-with-status) printf 'API Error (429): Too Many Requests\n' > "$sol/answer.md" ;;
+  esac
+  for mode in check commit; do
+    close_candidate "$mode"
+    check "$mode refuses a required seat with $fault" \
+      '[ "$RC" = 1 ] && close_preserved && grep -Fq "required review seat sol:" "$FIX/close.err"'
+  done
+done
+
+review_fixture
+review_candidate || exit 1
+close_candidate check
+check "admission allows missing grok and neon" \
+  '[ "$RC" = 0 ] && close_preserved && [ ! -e "$FIX/pkt/review/grok" ] && [ ! -e "$FIX/pkt/review/neon" ]'
+for seat in grok neon; do
+  mkdir -p "$FIX/pkt/review/$seat"
+  echo 'exit-code exited 1' > "$FIX/pkt/review/$seat/exit"
+done
+close_candidate commit
+check "admission allows failed grok and neon" 'committed && [ -s "$FIX/pkt/candidate" ]'
+
+review_fixture
+review_brief && sh "$HERE/review.sh" "$FIX/pkt" opus astra > /dev/null || exit 1
+close_candidate check
+check "admission accepts opus with astra in place of sol" '[ "$RC" = 0 ] && close_preserved'
+review_brief "$FIX/pkt/diff.patch" "${r2[@]}" &&
+  sh "$HERE/review.sh" "$FIX/pkt" "${r2[@]}" opus sol astra > /dev/null || exit 1
+rm "$FIX/pkt/review-r2/astra/answer.md"
+close_candidate check
+check "admission requires astra when it was seated alongside opus and sol" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "required review seat astra:" "$FIX/close.err"'
 
 review_fixture
 review_candidate
@@ -994,13 +1153,23 @@ review_brief
 REVIEW_STUB_OUTCOME=empty sh "$HERE/review.sh" "$FIX/pkt" grok > "$FIX/review.out"; RC=$?
 check "a successful probe-only attempt does not record a reader launch" \
   '[ "$RC" = 0 ] && [ ! -s "$FIX/pkt/review-launches.jsonl" ]'
+review_candidate || exit 1
+review_brief "$FIX/pkt/diff.patch" --out "$FIX/pkt/review-partial" --tag p1-partial || exit 1
 REVIEW_STUB_OUTCOME=partial sh "$HERE/review.sh" "$FIX/pkt" --out "$FIX/pkt/review-partial" \
   --tag p1-partial opus sol > "$FIX/review.out"; RC=$?
 check "a later launcher failure preserves the earlier reader launch" \
   '[ "$RC" = 3 ] && grep -Fq "started stub -> $FIX/pkt/review-partial/opus" "$FIX/review.out" &&
    grep -Fq "\"tag\": \"p1-partial\"" "$FIX/pkt/review-launches.jsonl"'
 close_candidate check
-check "a partial launch records the reviewed candidate for close" '[ "$RC" = 0 ] && close_preserved'
+check "a partial launch cannot borrow a required answer from an earlier launch of the same patch" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "required review seat sol:" "$FIX/close.err"'
+retry=(--out "$FIX/pkt/review-partial-retry" --tag p1-partial-retry)
+review_brief "$FIX/pkt/diff.patch" "${retry[@]}" &&
+  sh "$HERE/review.sh" "$FIX/pkt" "${retry[@]}" sol > /dev/null || exit 1
+close_candidate check
+check "a successful seat-only retry of a partial launch asks for a full panel for admission" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "required review seat sol:" "$FIX/close.err" &&
+   grep -Fq "launch a fresh full panel" "$FIX/close.err"'
 
 review_fixture
 review_brief
