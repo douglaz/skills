@@ -107,6 +107,10 @@ Write `PKT/config.json` (only `name` and `worktree` are required):
 }
 ```
 
+Either `"review_mode": "external"` or `FASTLANE_REVIEW_MODE=external` in the launcher's environment
+forces external-contribution review. The packet defaults to `"auto"`, which detects the mode
+against `PKT/base` when neither switch is set. Each launch row records `mode` and `mode_reason`.
+
 Write `PKT/task.md` using [references/prompts.md](references/prompts.md) and keep fastlane's test
 suspension with its exception for task-required checks. When the assistant relays an owner decision
 to the session, it also adds it, in the owner's words and dated, to the task's `## Owner decisions`

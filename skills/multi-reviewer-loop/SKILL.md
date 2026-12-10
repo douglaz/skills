@@ -75,8 +75,11 @@ nothing and never exiting.
   `gpt-6.2-sol` is unavailable, retry once with the environment default model and
   note the fallback. Every codex call, including model overrides and fallbacks,
   must explicitly set `model_reasoning_effort=high`; if unsupported, report the
-  reviewer unavailable. If another flag is not recognized, retry without it and
-  note the incompatibility; both CLIs change between versions.
+  reviewer unavailable. In external mode, keep `--safe-mode`, `--strict-mcp-config`
+  and `--mcp-config` with the empty configuration for Claude. For Codex, keep
+  `-C /`, `-c project_doc_max_bytes=0` and `--sandbox read-only`. If a reviewer rejects
+  any of these options, report it unavailable for the pass. For any other unrecognized
+  flag, retry without that flag and note the incompatibility.
 - Web search is enabled by default in current Codex CLI releases, so do not pass
   `--enable web_search_cached`.
 
@@ -152,7 +155,7 @@ So `/multi-reviewer-loop 3 --reviewers codex fix the retry path` means three
 passes, codex only, focused on the retry path — and `--reviewers codex` must not
 end up in the focus string.
 
-Focus text is applied to the **Claude reviewer's prompt only**. `codex review`
+In internal mode, focus text is applied to the **Claude reviewer's prompt only**. `codex review`
 cannot take a prompt alongside `--base` (see § 2), so codex always reviews the
 whole diff. That asymmetry is fine — and arguably useful, since one reviewer
 staying unfocused is how the loop still catches what you weren't looking for —
@@ -410,7 +413,11 @@ a reviewer.
    If all are empty, stop: "No changes detected against `<DIFF_BASE>`.
    Nothing to review."
 
-5. **Resolve `$CLAUDE_MODEL`** with the bounded probe in
+5. **Select the [review mode](references/reviewer-panel.md#preparing-review-mode)** before probing.
+   For someone else's PR or patch, set `FASTLANE_REVIEW_MODE=external` before that step.
+   Automatic detection is a fallback.
+
+   **Resolve `$CLAUDE_MODEL`** with the bounded probe in
    [references/reviewer-panel.md](references/reviewer-panel.md) § Resolving the Claude
    reviewer's model, and print the model you got. Do this once, here — not per pass,
    and not lazily inside the first pass, where an unreachable model burns the whole
@@ -465,8 +472,8 @@ For each pass `N` from `1` to `MAX_PASSES`:
    removes the harness's own timeout, so wrap each reviewer in `timeout` yourself** —
    an unbounded reviewer can hang with no output and no exit, and a backgrounded one
    has nothing left to reap it. The full
-   command block, including the Claude reviewer prompt, is in
-   [references/reviewer-panel.md](references/reviewer-panel.md). The shape is:
+   command block, including the reviewer prompt, is in
+   [references/reviewer-panel.md](references/reviewer-panel.md). Its internal-mode shape is:
 
    ```bash
    set -m          # each reviewer in its own process group; the escape hatch needs it.
@@ -496,6 +503,8 @@ For each pass `N` from `1` to `MAX_PASSES`:
    CLAUDE_RC=0; wait "$CLAUDE_PID" || CLAUDE_RC=$?
    ```
 
+   For external mode use the [reference commands](references/reviewer-panel.md#running-the-panel).
+
    That is the two-reviewer panel. On a one-reviewer panel — pinned, missing CLI, or an
    exhausted ladder — launch only the reviewer in the panel and skip the other's launch,
    `wait` and unwrap as a unit, which is how this skill has always handled a reviewer it
@@ -504,10 +513,8 @@ For each pass `N` from `1` to `MAX_PASSES`:
    **Do not pass focus text as a `codex review` argument.** `codex review` rejects
    a `[PROMPT]` argument together with `--base` (`error: the argument '[PROMPT]'
    cannot be used with '--base <BRANCH>'`), so a focused run would fail arg
-   parsing and silently degrade the panel to one reviewer. Focus reaches the panel
-   through the Claude reviewer's prompt, which is where it belongs anyway. Say so
-   in the pass summary: codex reviewed the whole diff, the Claude reviewer reviewed it with the
-   focus applied.
+   parsing and degrade the internal panel. In the summary report whether focus went to Claude
+   alone (internal) or both passes (external).
 
    Never run them sequentially just to read the first one's output — the panel's
    value is two *independent* reads. Feeding codex's findings into the Claude
@@ -921,8 +928,8 @@ recommendation of CUT / SIMPLIFY / MARK-OPTIONAL.
 whole repo rather than just the diff, so it can see what already covers a case —
 which is exactly the judgment a cut decision needs. `codex review` takes no
 custom prompt alongside `--base` (they are mutually exclusive), so an inverted
-codex pass needs `codex exec -c model_reasoning_effort=high` instead. The audit prompt is in
-[references/reviewer-panel.md](references/reviewer-panel.md).
+codex pass needs `codex exec -c model_reasoning_effort=high` instead. Use the
+[audit prompt and external-mode commands](references/reviewer-panel.md#the-inverted-skeptical-audit-prompt).
 
 Then **reconcile, don't obey** — accepting every cut is the same credulity in
 reverse. Run the audit's recommendations through your own judgment and the

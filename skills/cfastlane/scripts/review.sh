@@ -139,15 +139,24 @@ def verified_patch(base):
     return full, digest
 
 
-def launch_readers(launch, log_path):
+def launch_readers(launch, log_path, requested_mode, base):
     reader_dirs = {str(out / seat) for seat in seats}
     launched = False
+    mode_prefix = 'review mode: '
+    env = dict(os.environ, FASTLANE_REVIEW_MODE=requested_mode, FASTLANE_REVIEW_BASE=base)
     with subprocess.Popen([fastlane / 'review.sh', worktree, packet / 'review-brief.md', out, tag, *seats],
-                          stdout=subprocess.PIPE, text=True) as process:
+                          stdout=subprocess.PIPE, text=True, env=env) as process:
         for line in process.stdout:
+            if not launched and line.startswith(mode_prefix):
+                mode, _, reason = line[len(mode_prefix):].strip().partition(' ')
+                if mode not in ('internal', 'external') or not reason:
+                    sys.exit('fastlane launcher printed an invalid review mode')
+                launch.update(mode=mode, mode_reason=reason)
             # Record the first confirmation before a later probe can fail or be interrupted.
             # launch-unit.sh confirms startup after systemd-run. Probes have different directories.
             if not launched and line.startswith('started ') and line.rstrip('\n').partition(' -> ')[2] in reader_dirs:
+                if 'mode' not in launch:
+                    sys.exit('fastlane launcher did not print the review mode')
                 with log_path.open('a', encoding='utf-8') as log:
                     fcntl.flock(log, fcntl.LOCK_EX)
                     log.write(json.dumps(launch) + '\n')
@@ -164,6 +173,14 @@ with (packet / 'review-launches.lock').open('a') as lock:
     log_path = packet / 'review-launches.jsonl'
     rows = log_path.read_text().splitlines() if log_path.exists() else []
     previous = json.loads(rows[-1]) if rows else None
+    requested_mode = json.loads((packet / 'config.json').read_text()).get('review_mode', 'auto')
+    if requested_mode not in ('auto', 'external'):
+        sys.exit('config.json review_mode must be auto or external')
+    caller_mode = os.environ.get('FASTLANE_REVIEW_MODE', '')
+    if caller_mode not in ('', 'auto', 'external'):
+        sys.exit('FASTLANE_REVIEW_MODE must be auto, external, or empty')
+    if caller_mode == 'external':
+        requested_mode = 'external'
     base = (packet / 'base').read_text().strip()
     full, digest = verified_patch(base)
     launch = prepare_launch(base, full, digest, previous)
@@ -189,6 +206,6 @@ with (packet / 'review-launches.lock').open('a') as lock:
     if not stamp.exists() or not stamp.stat().st_size:
         stamp.write_text(f'{int(started.timestamp())}\n')
     launch['utc'] = started.isoformat()
-    rc = launch_readers(launch, log_path)
+    rc = launch_readers(launch, log_path, requested_mode, base)
     sys.exit(rc if rc >= 0 else 128 - rc)
 PY

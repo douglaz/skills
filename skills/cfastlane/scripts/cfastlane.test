@@ -11,6 +11,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0
 unset FASTLANE_SEATS  # the default seats unless a check sets the switch
+unset FASTLANE_REVIEW_MODE
 ok() { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
@@ -29,6 +30,13 @@ cat > "$WORK/fl/review.sh" <<STUB
 #!/usr/bin/env bash
 if [ "\$1" = --seats ]; then exec "$HERE/../../fastlane/scripts/review.sh" --seats; fi
 echo "\$*" >> "\$FIX/launches"
+printf '%s\n' "\$FASTLANE_REVIEW_MODE" "\$FASTLANE_REVIEW_BASE" > "\$FIX/review.env"
+case \$FASTLANE_REVIEW_MODE in
+  external) line='external switch' ;;
+  auto) line='internal own-history' ;;
+  *) exit 99 ;;
+esac
+printf 'review mode: %s\n' "\$line"
 if [ "\${REVIEW_STUB_OUTCOME:-}" != empty ]; then printf 'started stub -> %s/%s\n' "\$3" "\$5"; fi
 if [ "\${REVIEW_STUB_OUTCOME:-}" = hold ]; then read -r release < "\$FIX/release"; fi
 [ "\${REVIEW_STUB_OUTCOME:-}" != partial ] || exit 3
@@ -705,6 +713,8 @@ review_brief; rm "$FIX/pkt/review-start"
 check "review source asks for required check evidence and defers only suspended tests" 'grep -Fq "commands and exits of checks the task requires" "$FIX/pkt/review-brief.md" && grep -Fq "TEST marks a finding only about suspended tests" "$FIX/pkt/review-brief.md"'
 sh "$HERE/review.sh" "$FIX/pkt" > /dev/null 2>&1; RC=$?
 check "stamps the review start and delegates the default fastlane panel" "[ $RC = 0 ] && [ -s '$FIX/pkt/review-start' ] && sed -n 1p '$FIX/launches' | grep -q 'review-brief.md $FIX/pkt/review p1 opus sol grok neon$'"
+check "an absent review mode delegates auto with the packet base" \
+  'grep -Fxq auto "$FIX/review.env" && tail -n 1 "$FIX/review.env" | cmp -s "$FIX/pkt/base" -'
 
 echo 123 > "$FIX/pkt/review-start"
 sh "$HERE/review.sh" "$FIX/pkt" sol grok > /dev/null 2>&1; RC=$?
@@ -769,7 +779,7 @@ assert kept.parent.parent == packet / "review-inputs" and kept.read_bytes() == p
 assert datetime.fromisoformat(entry.pop("utc")).utcoffset() == timedelta(0)
 assert entry == dict(number=1, out=str(packet / "review"), tag="p1", seats=["opus", "sol", "grok", "neon"],
                      diff=str(patch), sha256=hashlib.sha256(patch.read_bytes()).hexdigest(),
-                     delta=None, delta_sha256=None), entry
+                     delta=None, delta_sha256=None, mode="internal", mode_reason="own-history"), entry
 PY'
 close_candidate check
 check "matching tracked and untracked changes pass check without staging" '[ "$RC" = 0 ] && close_preserved'
@@ -899,6 +909,46 @@ make_review_diff "$FIX/pkt/diff.patch"
 sh "$HERE/review.sh" "$FIX/pkt" > /dev/null 2> "$FIX/review.err"; RC=$?
 check "the fixed brief must reference the diff being recorded" \
   '[ "$RC" = 1 ] && grep -q "review brief must name" "$FIX/review.err" && [ ! -s "$FIX/launches" ]'
+
+review_fixture
+review_brief
+sed -i 's/{"name":/{"review_mode":"external","name":/' "$FIX/pkt/config.json"
+sh "$HERE/review.sh" "$FIX/pkt" opus sol > "$FIX/review.out"; RC=$?
+check "forced packet mode and base reach fastlane and the actual decision reaches the launch row" \
+  '[ "$RC" = 0 ] && [ "$(head -n 1 "$FIX/review.env")" = external ] &&
+   tail -n 1 "$FIX/review.env" | cmp -s "$FIX/pkt/base" - &&
+   grep -Fxq "review mode: external switch" "$FIX/review.out" &&
+   grep -Fq "\"mode\": \"external\", \"mode_reason\": \"switch\"" "$FIX/pkt/review-launches.jsonl"'
+for packet_mode in absent auto; do
+  review_fixture
+  review_brief
+  if [ "$packet_mode" = auto ]; then
+    sed -i 's/{"name":/{"review_mode":"auto","name":/' "$FIX/pkt/config.json"
+  fi
+  env FASTLANE_REVIEW_MODE=external sh "$HERE/review.sh" "$FIX/pkt" opus sol > "$FIX/review.out"; RC=$?
+  check "exported external mode reaches fastlane with packet mode $packet_mode" \
+    '[ "$RC" = 0 ] && [ "$(head -n 1 "$FIX/review.env")" = external ] &&
+     grep -Fxq "review mode: external switch" "$FIX/review.out" &&
+     grep -Fq "\"mode\": \"external\", \"mode_reason\": \"switch\"" "$FIX/pkt/review-launches.jsonl"'
+done
+review_fixture
+review_brief
+env FASTLANE_REVIEW_MODE=internal sh "$HERE/review.sh" "$FIX/pkt" opus sol > "$FIX/review.out" 2> "$FIX/review.err"; RC=$?
+check "an invalid exported mode fails before launching a reader" \
+  '[ "$RC" = 1 ] && grep -Fq "FASTLANE_REVIEW_MODE must be auto, external, or empty" "$FIX/review.err" &&
+   [ ! -s "$FIX/launches" ] && [ ! -e "$FIX/pkt/review-launches.jsonl" ]'
+for invalid in internal null; do
+  review_fixture
+  review_brief
+  if [ "$invalid" = internal ]; then
+    sed -i 's/{"name":/{"review_mode":"internal","name":/' "$FIX/pkt/config.json"
+  else
+    sed -i 's/{"name":/{"review_mode":null,"name":/' "$FIX/pkt/config.json"
+  fi
+  sh "$HERE/review.sh" "$FIX/pkt" opus sol > "$FIX/review.out" 2> "$FIX/review.err"; RC=$?
+  check "packet mode $invalid fails before launching a reader" \
+    '[ "$RC" = 1 ] && grep -Fq "review_mode must be auto or external" "$FIX/review.err" && [ ! -s "$FIX/launches" ]'
+done
 
 review_fixture
 review_brief
