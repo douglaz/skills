@@ -1,6 +1,6 @@
 #!/bin/sh
 # usage: relay-pane.sh PANE BASE64_TEXT   (runs on the machine that owns the pane; relay.sh calls it)
-# The watchdog also uses --state PANE, --nudge PANE BASE64_TEXT and --escape-question PANE ID.
+# The watchdog also uses --watchdog-state PANE, --nudge PANE BASE64_TEXT and --escape-question PANE ID.
 # Exit 0 = seen, 1 = dialog, 2 = bad target or text, 3 = unsafe composer, 4 = delivery unconfirmed.
 exec python3 -I - "$@" <<'PY'
 import base64
@@ -16,8 +16,9 @@ import unicodedata
 
 args = sys.argv[1:]
 action = args.pop(0) if args and args[0].startswith("--") else "--relay"
-if (action not in {"--relay", "--state", "--nudge", "--escape-question"} or
-        len(args) != (1 if action == "--state" else 2) or not re.fullmatch(r"%[0-9]+", args[0])):
+if (action not in {"--relay", "--state", "--watchdog-state", "--nudge", "--escape-question"} or
+        len(args) != (1 if action in {"--state", "--watchdog-state"} else 2)
+        or not re.fullmatch(r"%[0-9]+", args[0])):
     sys.exit("invalid pane action or target")
 pane = args[0]
 socket = os.environ.get("SUPERVISOR_TMUX_SOCKET") if action != "--relay" else None
@@ -28,6 +29,20 @@ rule = re.compile(r"[─╌]{3,}")
 labelled_rule = re.compile(r"[─╌]+ (\S(?:.*\S)?) [─╌]+")
 dialog = re.compile(r"Esc to cancel|Enter to select|Enter to confirm")
 spinner = re.compile(r"…[ \t]*\([0-9]+[hms]|esc to interrupt")
+question_tabs = re.compile(r"←(?:[☐☒][^☐☒✔←→]+)+✔Submit→")
+question_help = re.compile(
+    r"Entertoselect·(?:↑/↓tonavigate|Tab/Arrowkeystonavigate)"
+    r"(?:·ntoaddnotes)?(?:·Tabtoswitchquestions)?·Esctocancel"
+)
+chat_option = re.compile(r"❯?(?:[1-9][0-9]*\.)?Chataboutthis")
+question_overflow = re.compile(r"↑[1-9][0-9]*morelines?")
+numbered_option = re.compile(r"^(?:  |❯ )[1-9][0-9]*\.")
+selected_option = re.compile(r"^ *❯ +(?:[1-9][0-9]*\.|Next$|Submit$)")
+mode_status = re.compile(
+    r"⏵⏵ auto mode on(?: \(shift\+tab to cycle\))?(?: · PR #[0-9]+)?(?: · ← for agents)?"
+)
+mode_start = re.compile(r"^ *⏵⏵(?: |$)")
+free_text_option = re.compile(r"❯?[1-9][0-9]*\.(?:\[[xX]?\])?Typesomething\.?(?:❯?(?:Next|Submit))?")
 
 
 def pane_label(label):
@@ -57,19 +72,19 @@ def tmux(*args):
 
 def capture():
     result = tmux("display-message", "-p", "-t", pane,
-                  "#{pane_current_command}:#{pane_height}:#{pid}:#{pane_pid}:#{pane_in_mode}",
+                  "#{pane_current_command}:#{pane_height}:#{pid}:#{pane_pid}:#{pane_in_mode}:#{pane_width}",
                   ";", "capture-pane", "-p", "-e", "-t", pane, "-S", "-80")
     if result.returncode:
         return None
     metadata, _, screen = result.stdout.partition("\n")
     fields = metadata.split(":")
-    if len(fields) != 5 or not all(field.isdecimal() for field in fields[1:]):
+    if len(fields) != 6 or not all(field.isdecimal() for field in fields[1:]):
         return None
-    command, height, server_pid, pane_pid, mode = fields
+    command, height, server_pid, pane_pid, mode, width = fields
     styled = screen.splitlines()
     plain = [sgr.sub("", line).rstrip() for line in styled]
     viewport = max(0, len(plain) - int(height))
-    return command, styled, plain, viewport, (server_pid, pane_pid), int(mode)
+    return command, styled, plain, viewport, (server_pid, pane_pid), int(mode), (int(width), int(height))
 
 
 def composer_box(lines, viewport):
@@ -100,11 +115,137 @@ def composer_box(lines, viewport):
     return (top, bottom), False
 
 
+def compact(rows):
+    # The renderer can break either between or inside words as the width changes.
+    return "".join("".join(rows).split())
+
+
+def rendered_text(rows):
+    return " ".join(row.strip() for row in rows if row.strip())
+
+
+def question_header(rows):
+    if "" not in rows:
+        return "", []
+    blank = rows.index("")
+    return " ".join(rendered_text(rows[:blank]).split()), rows[blank + 1:]
+
+
+def question_view(lines, width, rule_line):
+    while lines and not lines[-1]:
+        lines.pop()
+    for index in range(len(lines) - 1, -1, -1):
+        row = lines[index]
+        if row == rule_line or not row or prompt.match(row) or numbered_option.match(row):
+            break
+        if mode_start.match(row):
+            status = lines[index:]
+            # Only consume continuations that could have wrapped at the pane edge.
+            if mode_status.fullmatch(rendered_text(status)) and all(
+                columns(before) + 1 + columns(after.split()[0]) > width
+                for before, after in zip(status, status[1:])
+            ):
+                del lines[index:]
+            break
+    return lines
+
+
+def has_composer_opening(lines, limit, width, rule_line):
+    # A partial redraw can leave an opening without a matching bottom rule.
+    return any(prompt.match(row) and (above == rule_line or (
+        labelled_rule.fullmatch(above) and columns(above) == width
+    )) for above, row in zip(lines[:limit], lines[1:limit]))
+
+
+def question_body(lines, width):
+    # A question must occupy the bottom of the viewport. A quoted block above
+    # another UI cannot borrow that UI's controls, even with the same help text.
+    rule_line = "─" * width
+    lines = question_view(lines, width, rule_line)
+    borders = [index for index, line in enumerate(lines) if line == rule_line]
+    if not borders:
+        return None
+    divider = borders[-1]
+    header, rows = question_header(lines[divider + 1:])
+    heading, summary = question_header(rows)
+    if question_tabs.fullmatch(compact([header])) and heading == "Review your answers":
+        # The review tab has no lower divider or help line. Require its menu
+        # as well as its heading and the question tab strip above both.
+        if (not has_composer_opening(lines, divider, width, rule_line) and
+                re.search(r"(?:❯1\.Submitanswers2\.Cancel|1\.Submitanswers❯2\.Cancel)$", compact(summary))):
+            return (header, heading, rendered_text(summary)), [], False
+        return None
+
+    tail = compact(lines[divider + 1:])
+    chat = chat_option.match(tail)
+    if chat is None:
+        return None
+    help_text = tail[chat.end():]
+    overflow = question_overflow.match(help_text)
+    if overflow:
+        help_text = help_text[overflow.end():]
+    if not question_help.fullmatch(help_text):
+        return None
+
+    clipped = len(borders) == 1
+    if not clipped:
+        opening = borders[-2]
+        if has_composer_opening(lines, opening, width, rule_line):
+            return None
+        header, body = question_header(lines[opening + 1:divider])
+        tab_strip = compact([header])
+        if not (question_tabs.fullmatch(tab_strip) or re.fullmatch(r"[☐☒][^☐☒✔←→]+", tab_strip)):
+            return None
+        if not chat[0].startswith("❯") and not any(selected_option.match(row) for row in body):
+            return None
+    elif overflow and not has_composer_opening(lines, divider, width, rule_line):
+        # The lower divider, chat action, scroll notice and numbered menu are
+        # still visible when a tall question's heading has scrolled out.
+        header = ""
+        body = lines[:divider]
+    else:
+        return None
+
+    if not any(numbered_option.match(row) for row in body):
+        return None
+    body = question_menu(body)
+    starts = [index for index, row in enumerate(body) if numbered_option.match(row)]
+    first = body[:starts[0]]
+    if not clipped and all(not row or re.match(r"^ *│ ", row) for row in first):
+        first = [re.sub(r"^ *│ ", "", row) for row in first]
+    options = [rendered_text(body[i:j]) for i, j in zip(starts, (*starts[1:], len(body)))]
+    # Built-in actions alone cannot establish continuity across a resize.
+    choices = [option for option in options if not free_text_option.fullmatch(compact([option]))]
+    return (header, rendered_text(first), *options, chat[0]), choices, clipped
+
+
+def question_menu(rows):
+    # The preview panel is laid out alongside the options. Its frame and how
+    # much of the preview fits can change without a new selection.
+    for index, row in enumerate(rows):
+        if numbered_option.match(row) and (box := re.search(r"(?<= )┌─+┐$", row)):
+            preview = columns(row[:box.start()])
+            return rows[:index] + [before_column(option, preview) for option in rows[index:]]
+    return rows
+
+
+def before_column(row, column):
+    for index, char in enumerate(row):
+        column -= columns(char)
+        if column < 0:
+            return row[:index]
+    return row
+
+
+def digest(parts):
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
 def inspect():
     screen = capture()
     if screen is None:
         return "gone", "", None, None, None, None
-    command, styled, plain, viewport, identity, mode = screen
+    command, styled, plain, viewport, identity, mode, (width, height) = screen
     if mode:
         return "unknown", "", None, None, None, identity
     box, ambiguous = composer_box(plain, viewport)
@@ -114,15 +255,20 @@ def inspect():
     recent = "\n".join(context[-15:])
     bottom = "\n".join(context[-8:])
     question_id = ""
-    if permission.search(recent):
-        state = "permission"
-    elif (command == "claude" and box is None and not ambiguous
-          and not permission.search("\n".join(plain[viewport:]))
-          and "Enter to select" in bottom and "Esc to cancel" in bottom
-          and any("Chat about this" in line for line in context)):
+    question = (question_body(plain[viewport:], width)
+                if command == "claude" and box is None and not ambiguous else None)
+    if question:
         state = "question"
-        # Bind the timer and final capture to the pane process and the visible dialog.
-        question_id = hashlib.sha256("\n".join((*identity, *context)).encode()).hexdigest()
+        content, choices, clipped = question
+        question_id = digest((*identity, *content))
+        if action == "--watchdog-state":
+            # The watchdog compares complete choices only when the viewport changes
+            # and the same menu is partially visible. The final guard uses the digest.
+            scope = digest((*identity, content[-1]))
+            menu = "".join(f"{digest([choice])}," for choice in choices)
+            question_id = f"{question_id}.{width}x{height}.{scope}.{int(clipped)}.{menu}"
+    elif permission.search(recent):
+        state = "permission"
     elif dialog.search(recent):
         state = "dialog"
     elif command == "claude" and spinner.search(bottom):
@@ -232,12 +378,12 @@ def added_rows(before, after):
     return []
 
 
-if action in {"--state", "--escape-question"}:
+if action in {"--state", "--watchdog-state", "--escape-question"}:
     state, question_id, *_ = inspect()
-    if action == "--state":
+    if action in {"--state", "--watchdog-state"}:
         print(f"question {question_id}" if question_id else state)
         sys.exit(0)
-    if state != "question" or question_id != args[1]:
+    if state != "question" or question_id != args[1].partition(".")[0]:
         finish(1, "question dialog changed, not sending Escape")
     if tmux("send-keys", "-t", pane, "Escape").returncode:
         finish(4, "could not send Escape")
@@ -301,7 +447,7 @@ time.sleep(4)
 screen = capture()
 if screen is None:
     finish(4, "submission not confirmed")
-command, _, after, viewport, _, _ = screen
+command, _, after, viewport, _, _, _ = screen
 box, _ = composer_box(after, viewport)
 if command != "claude" or box is None:
     finish(4, "submission not confirmed")

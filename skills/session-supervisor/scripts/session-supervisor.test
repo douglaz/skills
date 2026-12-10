@@ -112,6 +112,7 @@ import os
 import select
 import subprocess
 import sys
+import textwrap
 import tty
 import unicodedata
 
@@ -181,7 +182,89 @@ def composer(rows, extra_footer=False, pad=True):
     frame([*transcript, top, mark + first, *continuation, rule, *footers])
 
 
-if state == "dialog":
+def question_rows(kind):
+    # Dialog chrome and wrap points from private captures. The content is sample text.
+    tabs = "←  ☐ Color  ☐ Size  ☐ Shape  ☐ Speed  ✔ Submit  →"
+    if kind == "last":
+        return [rule, tabs, "", "Review your answers", "", "⚠ Some questions are unanswered", "",
+                "❯ 1. Submit answers", "  2. Cancel"]
+    clipped = kind.endswith("-clipped")
+    kind = kind.removesuffix("-clipped")
+    heading = " ☐ Color" if kind == "single" else tabs
+    sample = kind.removeprefix("tab-") if kind.startswith("tab-") else "1"
+    rows = [rule, *textwrap.wrap(heading, size.columns), "", f"Which sample for tab {sample}?", ""]
+    chat = "  4. Chat about this"
+    help_text = "Enter to select · Tab/Arrow keys to navigate · Esc to cancel"
+    if kind == "single":
+        help_text = "Enter to select · ↑/↓ to navigate · Esc to cancel"
+    if kind == "preview":
+        rows += ["❯ 1. Sample A                 ┌──────────────────┐",
+                 "  2. Sample B                 │ Sample preview   │",
+                 "                              ├─── ✂ ─── 6 lines",
+                 "                              hidden ┤",
+                 "                              └──────────────────┘",
+                 "", "                              Notes: press n to add",
+                 "                                     notes", ""]
+        chat = "  Chat about this"
+        help_text = ("Enter to select · ↑/↓ to navigate · n to add notes · "
+                     "Tab to switch questions · Esc to cancel")
+    elif kind in {"multi", "multi-submit"}:
+        rows += ["❯ 1. [ ] Sample A", "         First sample", "  2. [ ] Sample B",
+                 "         Second sample", "  3. [ ] Sample C", "         Third sample",
+                 "  4. [ ] Type something", "     Submit" if kind == "multi-submit" else "     Next"]
+        chat = "  5. Chat about this"
+    elif kind == "long":
+        for number in range(1, 5):
+            rows += [f"{'❯' if number == 1 else ' '} {number}. Sample {number}"]
+            rows += ["     This sentence describes the sample."] * 7
+        rows += ["  5. Type something."]
+        chat = "  6. Chat about this"
+    else:
+        rows += ["❯ 1. Sample A", "     First sample", "  2. Sample B",
+                 "     Second sample", "  3. Type something."]
+    rows += [rule, chat, " ↑ 22 more lines" if kind == "long" else " ↑ 2 more lines" if clipped else ""]
+    if kind == "split":
+        return rows + textwrap.wrap(help_text.removesuffix("Esc to cancel"), size.columns) + ["Esc to can", "cel"]
+    return rows + textwrap.wrap(help_text, size.columns)
+
+
+if state.startswith("question-"):
+    kind = state.removeprefix("question-")
+    if kind == "permission":
+        frame([*question_rows("tabbed"), "Do you want to", "proce", "ed?", "  1. Yes", "❯ 2. No"])
+    elif kind == "trust":
+        frame([*question_rows("tabbed"), "Trust this folder?", "❯ 1. Yes", "  2. No", "Enter to confirm"])
+    elif kind == "login":
+        frame([*question_rows("tabbed"), "Choose a sign-in method", "❯ 1. Continue", "  2. Cancel"])
+    elif kind == "confirm":
+        frame([rule, "Confirm the selection", "", "Review your answers", "", "⚠ Review the selection",
+               "", "❯ 1. Submit answers", "  2. Cancel"])
+    elif kind == "status-confirm":
+        frame([*question_rows("tabbed"), "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+               "Press Enter to confirm"])
+    elif kind == "composer":
+        composer(["Draft with a quoted dialog", *question_rows("tabbed")], pad=False)
+    elif kind == "partial-composer":
+        frame([rule, "❯ Draft with a quoted dialog", *question_rows("tabbed")])
+    elif kind == "partial-composer-review":
+        frame([rule, "❯ Draft with a quoted dialog", *question_rows("last")])
+    elif kind == "partial-composer-chat":
+        rows = question_rows("tabbed")
+        rows[rows.index("  4. Chat about this")] = "❯ 4. Chat about this"
+        frame([rule, "❯ Draft with a quoted dialog", *rows])
+    elif kind == "partial-composer-clipped":
+        rows = question_rows("multi-clipped")
+        rows = rows[rows.index("❯ 1. [ ] Sample A"):]
+        rows[0] = "  1. [ ] Sample A"
+        rows[rows.index("  5. Chat about this")] = "❯ 5. Chat about this"
+        frame([rule[:-12] + " Draft " + "─" * 5, "❯ Draft with a quoted dialog", *rows])
+    elif kind == "partial-composer-split":
+        frame([rule, "❯ Draft with a quote", *question_rows("split")])
+    elif kind == "quote":
+        frame(["Here is the question UI:", *[f"  {row[:size.columns - 2]}" for row in question_rows("single")]])
+    else:
+        frame(question_rows(kind))
+elif state == "dialog":
     frame(["Fixture question for reader@example.invalid?",
            "Waiting on your decision about npub1abcdefghijklmnopqrstuvwxyz02.",
            wrapped, "Explicitly wrapped key ns", "ec1" + hard_key[:13], hard_key[13:],
@@ -285,9 +368,9 @@ new_pane() {
 }
 
 new_width_pane() {
-  local width=$1 fixture=$2
-  tmux new-session -d -P -F '#{pane_id}' -s "$fixture" -x "$width" -y 50 \
-    claude -I "$WORK/pane.py" burst-wrap "$WORK/$fixture.input" "$expected"
+  local width=$1 fixture=$2 kind=${3:-burst-wrap} height=${4:-50}
+  tmux new-session -d -P -F '#{pane_id}' -s "$fixture" -x "$width" -y "$height" \
+    claude -I "$WORK/pane.py" "$kind" "$WORK/$fixture.input" "$expected"
 }
 
 wait_for_prompt() {
@@ -350,6 +433,55 @@ wait_for_prompt "$leading_edit" 'fixture footer'
 wait_for_prompt "$manual_break" 'fixture footer'
 wait_for_prompt "$staged_after_enter" 'fixture footer'
 wait_for_prompt "$unrecognized_after_enter" 'fixture footer'
+
+expect_question() {
+  local fixture=$1 width=$2 height=$3 label=$4 pane state
+  pane=$(new_width_pane "$width" "$fixture" "question-${fixture%-wide}" "$height")
+  wait_for_prompt "$pane" "$label"
+  state=$("$HERE/relay-pane.sh" --state "$pane")
+  if [[ $state =~ ^question\ [a-f0-9]{64}$ ]]; then
+    pass "question state for $fixture at ${width}x${height}"
+  else
+    fail "question state for $fixture at ${width}x${height}" "got $state"
+  fi
+}
+
+expect_question single 54 28 'Enter to select · ↑/↓ to navigate · Esc to cancel'
+for fixture in tabbed tab-2 tab-3 tab-4 multi long; do
+  expect_question "$fixture" 54 28 'cancel'
+done
+expect_question preview 54 28 'Tab to switch questions · Esc to cancel'
+expect_question multi-clipped 54 16 'cancel'
+expect_question multi-submit-clipped 54 16 'cancel'
+expect_question preview-clipped 54 17 'Tab to switch questions · Esc to cancel'
+expect_question last 54 28 '  2. Cancel'
+expect_question tabbed-wide 160 45 'Enter to select · Tab/Arrow keys to navigate · Esc to cancel'
+expect_question split 26 20 'cel'
+
+expect_other_dialog() {
+  local fixture=$1 label=$2 width=${3:-54} pane state
+  pane=$(new_width_pane "$width" "question-$fixture" "question-$fixture" 28)
+  wait_for_prompt "$pane" "$label"
+  state=$("$HERE/relay-pane.sh" --state "$pane")
+  if [[ $state == question\ * ]]; then
+    fail "$fixture at $width columns stays out of question mode" "got $state"
+  else
+    pass "$fixture at $width columns stays out of question mode"
+  fi
+}
+
+expect_other_dialog permission '❯ 2. No'
+expect_other_dialog trust 'Enter to confirm'
+expect_other_dialog login '  2. Cancel'
+expect_other_dialog confirm '  2. Cancel'
+expect_other_dialog status-confirm 'Press Enter to confirm'
+expect_other_dialog composer 'fixture footer'
+expect_other_dialog partial-composer 'cancel'
+expect_other_dialog partial-composer-review '  2. Cancel'
+expect_other_dialog partial-composer-chat 'cancel'
+expect_other_dialog partial-composer-clipped 'cancel'
+expect_other_dialog partial-composer-split 'cel' 26
+expect_other_dialog quote '  Enter to select · ↑/↓ to navigate · Esc to cancel'
 
 expect_delivery() {
   local name=$1 target=$2 pane=$3 fixture=$4 text=${5:-$payload} out rc=0 capture

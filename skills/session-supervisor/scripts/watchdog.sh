@@ -42,8 +42,24 @@ observe() {
   last_round=$(read_stamp "$state/last-round") || return
   round_age=$((now - last_round))
   local observation
-  observation=$(pane_action --state) || return
+  observation=$(pane_action --watchdog-state) || return
   IFS=' ' read -r pane_state question_id <<< "$observation"
+}
+
+same_question_reflow() {
+  local old_id old_size old_scope old_clipped old_menu old_full new_id new_size new_scope new_clipped new_menu
+  IFS=. read -r old_id old_size old_scope old_clipped old_menu old_full <<< "$1"
+  IFS=. read -r new_id new_size new_scope new_clipped new_menu <<< "$2"
+  if [[ $old_id == "$new_id" ]]; then
+    return 0
+  fi
+  # A cropped capture cannot repeat the full digest. Across a resize, keep the
+  # timer only if the visible choices share an unchanged suffix in the same pane.
+  # When the full question returns, also verify it against the last full capture.
+  [[ -n $old_size && $old_size != "$new_size" && $old_scope == "$new_scope" &&
+     ( $old_clipped == 1 || $new_clipped == 1 ) && -n $old_menu && -n $new_menu &&
+     ( $new_clipped == 1 || -z $old_full || $old_full == "$new_id" ) &&
+     ( $old_menu == *"$new_menu" || $new_menu == *"$old_menu" ) ]]
 }
 
 question_timer() {
@@ -63,12 +79,21 @@ question_timer() {
   if [[ $status == attempted ]]; then
     return 0
   fi
-  if [[ $previous != "$question_id" || $status != waiting || ! $since =~ ^[1-9][0-9]{0,11}$ ]]; then
+  local previous_record="$previous $since $status" full_digest=
+  if [[ $status != waiting || ! $since =~ ^[1-9][0-9]{0,11}$ ]] ||
+     ! same_question_reflow "$previous" "$question_id"; then
     since=$now
-    status=waiting
-    save_state "$file" "$question_id $since $status" || return
+  elif [[ $previous =~ \.([0-9a-f]{64})$ ]]; then
+    full_digest=${BASH_REMATCH[1]}
   fi
-  if [[ $status == waiting ]] && old_enough "$since" "$SUPERVISOR_QUESTION_MIN"; then
+  if [[ $question_id == *.0.* ]]; then
+    full_digest=${question_id%%.*}
+  fi
+  local waiting_record="$question_id.$full_digest $since waiting"
+  if [[ $previous_record != "$waiting_record" ]]; then
+    save_state "$file" "$waiting_record" || return
+  fi
+  if old_enough "$since" "$SUPERVISOR_QUESTION_MIN"; then
     save_state "$file" "$question_id $since attempted" || return
     if pane_action --escape-question "$question_id" >/dev/null; then
       log 'sent Escape to the unanswered question dialog'
