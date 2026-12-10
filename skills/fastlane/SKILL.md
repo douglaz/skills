@@ -171,6 +171,10 @@ writes an exit file and guards the host and the lane:
    unanimous finding can still be wrong.
    - **Re-rate every finding yourself, every round.** A seat's tag is evidence, not a verdict. Lowering a P0/P1
      needs file:line evidence; raising one to P0/P1 names the owner's clause, never a clause a brief added.
+   - **Same-user tampering.** A finding that requires the author session, running as the same user, to
+     deliberately rewrite, swap or restore files it can write is P2 by default (rate accidental paths on
+     their merits), always gets a P2 bead naming the tamper, may be fixed only when the defense is cheap
+     and in scope, and is exempt from the extra fix and round for a check that can pass when it should fail.
    - **Before accepting a P0/P1 in code, check that it is reachable** in a supported case, on the path the live test
      and the launch actually run. If it isn't, it is not a P0/P1; the launch line or code that shows it unreachable
      is the lowering's evidence. Spec-only text has no such path: judge its findings against the scope's
@@ -184,11 +188,13 @@ writes an exit file and guards the host and the lane:
      `deferred-tests.md`; it is never a blocker here. Check first that it really is test-only. A test that fails
      because the product misbehaves is a product defect. This covers the suspended test suite only, not the
      live-test driver or checks the task requires.
-   - **P2/P3:** add it to `followups.md`, to be filed at the end (severity rule). Never fix it in this change, not
-     even beside a P0/P1 or on the same lines. If a later live run shows it, re-rate it in that iteration's
-     `judgement.md` with the run as evidence; it then enters the next task as a live failure.
-   - **A listed or filed follow-up** enters a task mid-lane only after a re-rating to P0/P1 recorded in
-     `judgement.md` with its clause and evidence, or when the owner names it.
+   - **P2/P3:** add it to `followups.md`, to be filed at the end (severity rule). Never fix it in this change,
+     even beside a P0/P1 or on the same lines, except as allowed by the same-user tampering rule above.
+     If a later live run shows it, re-rate it in that iteration's `judgement.md` with the run as evidence.
+     It then enters the next task as a live failure.
+   - **A listed or filed follow-up** enters a task mid-lane only if it is re-rated to P0/P1 in
+     `judgement.md` with its clause and evidence, the owner names it, or the same-user tampering rule
+     above allows a cheap, in-scope fix for a finding recorded in this change.
    - **A seat that failed or hit a limit:** relaunch it once in a fresh directory and tag. If it fails again, go on
      only while at least two of the seated opus, astra and sol answered (with the default seats, both opus and
      sol), and name the missing seat in the report. With fewer
@@ -214,7 +220,8 @@ writes an exit file and guards the host and the lane:
 
 A lane ends on the owner's word or when its named scope is done; a stop above pauses it for the owner. Whatever ends
 the lane, file `followups.md` before you report, using [the filing step below](#file-follow-ups). Keep only
-items that still hold at the committed tip. Until then, each day's summary carries the count of unfiled follow-ups.
+items that still hold at the committed tip, plus the P2 entries required by the same-user tampering rule.
+Until then, each day's summary carries the count of unfiled follow-ups.
 
 After the same live failure survives two fixes, revisit the diagnosis and report progress to the owner. Continue
 unless an authorised limit or an outside blocker prevents it.
@@ -225,7 +232,7 @@ for bringing tests back. Keep the count across resumes in the same stage. A repa
 After the last allowed round, put every finding still open in `followups.md` (a P0/P1 at its own priority labelled
 `review-followup`), commit and let the live test judge. A finding that touches money, data loss, machine
 deletion, secrets, broken core function or a check that can pass when it should fail still goes back for a fix
-and another round.
+and another round. For checks that can pass when they should fail, apply the same-user tampering rule in step 4.
 
 **Time each live test.** The owner's iteration rule covers it. If a run goes over 20 minutes, first make it faster:
 reuse setup that isn't under test, and cut idle waits. If it's still over, halt before the next iteration and bring
@@ -261,7 +268,8 @@ the owner a proposal.
 
 ## File follow-ups
 
-Keep only surviving entries. Convert any free-form entries to the fixed format before filing.
+Keep only surviving entries, plus the P2 entries required by the same-user tampering rule.
+Convert any free-form entries to the fixed format before filing.
 Search open beads and add `Existing: ID` when you confirm an earlier bead covers the same defect.
 Use `Existing:` only for a true duplicate: an entry that adds scope to an open bead is filed as its
 own entry and names the related bead in its body.
