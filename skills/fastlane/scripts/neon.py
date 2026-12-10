@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""neon.py SEAT_DIR [--workspace PATH] [OPEN_FOLDER...] -- CMD [ARGS...]
+"""neon.py SEAT_DIR [--web-search] [--workspace PATH] [OPEN_FOLDER...] -- CMD [ARGS...]
 
 Run one headless `agy --output-format json` call for the neon seat and print its response.
 SEAT_DIR gets agy.json (the CLI's raw stdout) and, when the CLI refused something, denied-actions.
@@ -19,6 +19,10 @@ allow and matches no wildcards, so each rule names one resolved path, and a hidd
 holds an open folder is denied entry by entry around it. When the rules cannot be built (a home
 or installed skills folder that cannot be listed) CMD never runs and the exit is 1.
 Reads by path outside the workspace with these settings were checked on agy 1.5.27.
+review.sh checks for agy 1.5.27 before probing in internal mode and passes --web-search only to
+the internal reader. The option sets toolPermission to always-proceed, so search and agy's generic
+tools run unasked. URL fetch, download, execution and privilege escalation are also denied.
+Probes and external readers use Default permissions, which leave web search subject to approval.
 In external mode only CMD runs inside the workspace. The wrapper removes it when the seat ends,
 leaving the unit's working directory available to record its exit. --remove-workspace SEAT_DIR PATH
 does the same for a workspace refused before launch.
@@ -34,6 +38,7 @@ import subprocess
 import sys
 
 DENY = ["command(*)", "write_file(*)", "mcp(*)"]
+WEB_SEARCH_DENY = ["read_url(*)", "download_url(*)", "execute_url(*)", "escalate_admin(*)"]
 
 
 def within(path, folder):
@@ -135,6 +140,9 @@ def main(argv):
         return 2
     end = argv.index("--", 2)
     seat, open_folders, cmd = Path(argv[1]), argv[2:end], argv[end + 1:]
+    web_search = open_folders[:1] == ["--web-search"]
+    if web_search:
+        open_folders = open_folders[1:]
     if open_folders[:1] == ["--workspace"]:
         if len(open_folders) < 2:
             print("neon: --workspace requires a path", file=sys.stderr)
@@ -144,16 +152,19 @@ def main(argv):
             return review(seat, open_folders, cmd, cwd=workspace)
         finally:
             remove_workspace(seat, workspace)
-    return review(seat, open_folders, cmd)
+    return review(seat, open_folders, cmd, web_search=web_search)
 
 
-def review(seat, open_folders, cmd, cwd=None):
+def review(seat, open_folders, cmd, cwd=None, *, web_search=False):
     try:
         rules = DENY + [f"read_file({path})" for path in closed_paths(open_folders)]
     except (OSError, RuntimeError) as exc:  # RuntimeError: a link loop on Python before 3.13
         print(f"neon: cannot list the no-read locations, so agy is not started: {exc}", file=sys.stderr)
         return 1
     settings = {"agentMode": "", "allowNonWorkspaceAccess": True, "permissions": {"deny": rules}}
+    if web_search:
+        settings["toolPermission"] = "always-proceed"
+        rules.extend(WEB_SEARCH_DENY)
     (seat / "neon-settings.json").write_text(json.dumps(settings) + "\n")
     env = dict(os.environ, PWD=cwd) if cwd is not None else None
     run = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd=cwd, env=env)

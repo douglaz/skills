@@ -11,6 +11,10 @@
 # OUT_DIR/grok-missing records why; no grok reader starts and nothing waits on that seat.
 # Neon (a default seat, like grok an extra one): agy with gemini-4-neon-high, 8G, JSON output read by
 # neon.py, session settings that deny commands, file writes and MCP tools; probed and reported missing (OUT_DIR/neon-missing) like grok.
+# Internal mode requires agy 1.5.27 before probing. Only the internal reader uses always-proceed,
+# which allows web search and agy's generic tools to run unasked. It also denies URL fetch, download,
+# execution and privilege escalation. The probe and external reader use Default permissions and
+# cannot search. External mode runs without a version check.
 # Internal reviews use the worktree and the brief's lane folder (a fastlane work dir or a cfastlane
 # packet, found by its `waits` file, else the brief's folder). External reviews start in an empty
 # folder under /tmp and only add a lane folder that is separate from the worktree. neon.py removes
@@ -81,7 +85,7 @@ CODEX=$HOME/.npm-global/bin/codex; [ -x "$CODEX" ] || CODEX=$(command -v codex)
 CLAUDE=$HOME/.npm-global/bin/claude; [ -x "$CLAUDE" ] || CLAUDE=$(command -v claude)
 TIMEOUT=$(command -v timeout) ENV=$(command -v env)
 READER_SECONDS=5400
-# extra_seat LAUNCHER UNIT DIR SECONDS PROMPT: start seat $s (grok or neon, binary $X) in an 8G unit.
+# extra_seat LAUNCHER UNIT DIR SECONDS PROMPT [OPTION]: start seat $s (binary $X) in an 8G unit.
 extra_seat() {
   if [ "$s" = grok ]; then
     FASTLANE_MEM=8G FASTLANE_CWD=$WT "$1" "$2" "$3" --stdout "$3/answer.md" -- \
@@ -116,9 +120,10 @@ extra_seat() {
     else
       neon_worktree=$(cd "$WT" && pwd -P) || return
     fi
-    neon_seconds=$4 neon_prompt=$5
+    neon_seconds=$4 neon_prompt=$5 neon_option=${6:-}
     set -- "$1" "$2" "$3" --stdout "$3/answer.md" -- "$neon_python" -I "$H/neon.py" "$3"
-    if [ -n "$RULES" ]; then set -- "$@" --workspace "$neon_workspace"; fi
+    if [ -n "$RULES" ]; then set -- "$@" --workspace "$neon_workspace"
+    elif [ "$neon_option" = --web-search ]; then set -- "$@" "$neon_option"; fi
     set -- "$@" "$neon_worktree" "$ND" -- "$TIMEOUT" "$neon_seconds" "$X" -p "$neon_prompt" \
       --model gemini-4-neon-high --output-format json --print-timeout "$((neon_seconds - 10))s"
     if [ -n "$neon_add_dir" ]; then set -- "$@" --add-dir "$neon_add_dir"; fi
@@ -189,6 +194,21 @@ for s in "$@"; do
         echo "neon missing: cannot resolve the brief's folder" | tee "$OUT/neon-missing"
         continue
       fi
+      neon_reader_option=
+      case "$s:$MODE" in
+        neon:internal\ *[![:space:]]*)
+          neon_web_search_version=1.5.27
+          # Keep the checked executable if a profile symlink changes while the probe runs.
+          neon_version=
+          if ! X=$(readlink -f -- "$X") ||
+             ! neon_version=$("$TIMEOUT" 10 "$X" --version 2>/dev/null) ||
+             [ "$neon_version" != "$neon_web_search_version" ]; then
+            printf 'neon missing: internal mode found agy %s, requires agy %s\n' \
+              "${neon_version:-version unavailable}" "$neon_web_search_version" | tee "$OUT/neon-missing"
+            continue
+          fi
+          neon_reader_option=--web-search ;;
+      esac
       PROBE=$OUT/$s-probe
       probe_rc=0
       neon_workspace_refused=no
@@ -199,7 +219,7 @@ for s in "$@"; do
       if { [ "$probe_rc" -eq 0 ] || [ -s "$PROBE/unit" ]; } &&
         wait_probe && grep -qx "$WORD" "$PROBE/answer.md"; then
         FASTLANE_PROMPT_DEADLINE=reader:$READER_SECONDS FASTLANE_TIMED_PROMPT=$P \
-          extra_seat "$H/launch-unit.sh" "$U" "$D" "$READER_SECONDS" "$P" || reader_launch_failed "$?"
+          extra_seat "$H/launch-unit.sh" "$U" "$D" "$READER_SECONDS" "$P" "$neon_reader_option" || reader_launch_failed "$?"
       else
         echo "$s missing: one-word probe did not answer; see $PROBE" | tee "$OUT/$s-missing"
       fi ;;
