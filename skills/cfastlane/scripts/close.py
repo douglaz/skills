@@ -39,6 +39,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -57,8 +58,9 @@ REVIEW_ERROR = re.compile(
     r"HTTP(?:/[\d.]+)?\s+(?:Error\s+)?[45]\d{2}\b|Not logged in\b|PROBLEM:", re.I)
 LAUNCHER_PATHS = ('cfastlane_launcher', 'fastlane_launcher')
 REVIEW_HASHES = ('cfastlane_launcher_sha256', 'fastlane_launcher_sha256', 'brief_sha256')
+MAKE_DIFF_FIELDS = {'make_diff', 'make_diff_sha256'}
 REVIEW_IDENTITY_FIELDS = {*LAUNCHER_PATHS, *REVIEW_HASHES, 'verified_brief',
-                          'cfastlane_launcher_entry', 'fastlane_launcher_entry'}
+                          'cfastlane_launcher_entry', 'fastlane_launcher_entry', *MAKE_DIFF_FIELDS}
 
 
 def added_lines(diff):
@@ -296,37 +298,76 @@ def check_review_brief(launch, pkt):
         sys.exit(f'blocked: cannot read review brief snapshot {value}: {error}; launch a fresh full panel')
     if digest != launch['brief_sha256']:
         sys.exit(f'blocked: review brief snapshot differs from the recorded SHA-256: {value}; launch a fresh full panel')
+
+
+def check_review_receipt(launch, pkt, legacy):
     key = hashlib.sha256(os.fsencode(pkt)).hexdigest()
-    out = Path(launch['out']).resolve()
+    # The launcher records an already resolved path. Keep its receipt key if the path is retargeted.
+    out = Path(launch['out'])
     out_key = hashlib.sha256(os.fsencode(out)).hexdigest()
     record = Path.home() / '.local/state/cfastlane/review-briefs' / key / f'{out_key}.json'
     try:
         receipt = json.loads(record.read_bytes())
     except (OSError, ValueError) as error:
+        if legacy and isinstance(error, FileNotFoundError):
+            return
         sys.exit(f'blocked: cannot read review launch receipt for {out}: {error}; launch a fresh full panel')
+    if legacy and isinstance(receipt, dict) and MAKE_DIFF_FIELDS.isdisjoint(receipt):
+        return
     if receipt != launch:
         sys.exit(f'blocked: review launch row does not match the external receipt for {out}; launch a fresh full panel')
 
 
-def check_review_completion(reviews, digest, wt, pkt, stamped):
-    next_step = 'launch a fresh full panel with a fresh --out and --tag'
+def matched_review(reviews, digest):
     for launch in reversed(reviews):
         if launch['sha256'] != digest:
             break
         seats = {'opus', 'sol', 'astra'}.intersection(launch.get('seats', ()))
-        if 'opus' not in seats or len(seats) < 2:
-            continue  # a seat retry does not replace the panel's launch record
-        if stamped or REVIEW_IDENTITY_FIELDS.intersection(launch):
-            check_review_launchers(launch, Path(wt).resolve(), pkt)
-            check_review_brief(launch, pkt)
+        if 'opus' in seats and len(seats) >= 2:
+            return launch, sorted(seats)  # a seat retry does not replace the panel's launch record
+    return None, ()
+
+
+def check_review_identity(launch, wt, pkt, stamped):
+    legacy = not stamped and REVIEW_IDENTITY_FIELDS.isdisjoint(launch)
+    if not legacy:
+        check_review_launchers(launch, wt, pkt)
+        check_review_brief(launch, pkt)
+    # A legacy-looking row can still have a receipt that binds it to a recorded make-diff.
+    check_review_receipt(launch, pkt, legacy)
+    if legacy:
+        print('note: legacy review launch has no launcher or brief metadata')
+
+
+def read_review_make_diff(launch, worktree, pkt, next_panel):
+    value = launch.get('make_diff')
+    if not isinstance(value, str) or not Path(value).is_absolute() or '\0' in value:
+        sys.exit(f'blocked: review launch has missing or invalid make_diff\n{next_panel}')
+    recorded = launch.get('make_diff_sha256')
+    if not isinstance(recorded, str) or not re.fullmatch('[0-9a-f]{64}', recorded):
+        sys.exit(f'blocked: review launch has missing or invalid make_diff_sha256\n{next_panel}')
+    path = Path(value)
+    try:
+        resolved = path.resolve()
+        for location in (path, resolved):
+            if location.is_relative_to(worktree):
+                sys.exit(f'blocked: review make-diff.sh is inside the packet worktree: {location}\n{next_panel}')
+            if location.is_relative_to(pkt):
+                sys.exit(f'blocked: review make-diff.sh is inside the packet folder: {location}\n{next_panel}')
+        if stat.S_ISREG(resolved.stat().st_mode):
+            data = resolved.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            if digest == recorded:
+                return data
+            current = f'sha256 {digest}'
         else:
-            print('note: legacy review launch has no launcher or brief metadata')
-        for seat in sorted(seats):
-            failure = review_seat_failure(Path(launch['out']) / seat)
-            if failure:
-                sys.exit(f'blocked: required review seat {seat}: {failure}\n{next_step}')
-        return
-    sys.exit(f'blocked: review launch must seat opus and sol or astra together\n{next_step}')
+            current = 'not a regular file'
+    except FileNotFoundError:
+        current = 'missing'
+    except (OSError, RuntimeError) as error:
+        current = f'unreadable ({error})'
+    sys.exit(f'blocked: make-diff.sh changed since review: recorded {path} sha256 {recorded}; '
+             f'current {path}: {current}\n{next_panel}')
 
 
 def changed_diff_files(before, after):
@@ -339,17 +380,38 @@ def changed_diff_files(before, after):
 
 
 def check_review(pkt, wt, base, patch, mode, reason, stamped):
+    reviews = review_launches(pkt)
+    review = reviews[-1] if reviews else None
+    expected = review['sha256'] if review else None
+    launch, seats = (None, ()) if reason else matched_review(reviews, expected)
+    next_panel = 'launch a fresh full panel with a fresh --out and --tag'
     fastlane = Path(os.environ.get('CFASTLANE_FASTLANE_SCRIPTS',
                                   Path(__file__).resolve().parent / '../../fastlane/scripts'))
-    result = subprocess.run([fastlane / 'make-diff.sh', wt, base, patch], stdout=subprocess.DEVNULL,
+    command = [fastlane / 'make-diff.sh']
+    pinned = launch is not None and not MAKE_DIFF_FIELDS.isdisjoint(launch)
+    if launch is not None:
+        worktree = Path(wt).resolve()
+        check_review_identity(launch, worktree, pkt, stamped)
+        if pinned:
+            # Execute the verified bytes even if an install replaces the recorded path.
+            make_diff = patch.with_name('make-diff.sh')
+            data = read_review_make_diff(launch, worktree, pkt, next_panel)
+            make_diff.write_bytes(data)
+            make_diff.chmod(0o700)
+            header = data.partition(b'\n')[0]
+            interpreter = header[2:].strip().split(None, 1) if header.startswith(b'#!') else []
+            command = [*interpreter, make_diff]
+        else:
+            print('note: legacy review launch has no make-diff metadata; using the installed make-diff.sh')
+
+    result = subprocess.run([*command, wt, base, patch], stdout=subprocess.DEVNULL,
                             env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+    if pinned:
+        read_review_make_diff(launch, worktree, pkt, next_panel)
     if result.returncode:
         sys.exit(f'blocked: make-diff.sh failed (exit {result.returncode}); fix the error and re-run it')
     current = patch.read_bytes()
     actual = hashlib.sha256(current).hexdigest()
-    reviews = review_launches(pkt)
-    review = reviews[-1] if reviews else None
-    expected = review['sha256'] if review else None
     hashes = f'reviewed sha256: {expected or "none (no review launch recorded)"}; candidate sha256: {actual}'
     next_step = 're-run make-diff.sh and re-review the delta with a fresh --out and --tag'
     if reason:
@@ -370,8 +432,13 @@ def check_review(pkt, wt, base, patch, mode, reason, stamped):
                     files = changed_diff_files(previous, current)
         names = '\nchanged diff files:\n  ' + '\n  '.join(files) if files else ''
         sys.exit(f'blocked: {hashes}{names}\n{next_step}')
+    elif launch is None:
+        sys.exit(f'blocked: review launch must seat opus and sol or astra together\n{next_panel}')
     else:
-        check_review_completion(reviews, actual, wt, pkt, stamped)
+        for seat in seats:
+            failure = review_seat_failure(Path(launch['out']) / seat)
+            if failure:
+                sys.exit(f'blocked: required review seat {seat}: {failure}\n{next_panel}')
     return f'{hashes}\n{next_step}'
 
 

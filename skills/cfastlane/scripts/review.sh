@@ -134,17 +134,38 @@ def verified_patch(base):
     except OSError as error:
         sys.exit(f'cannot read review diff {diff}: {error.strerror}; re-run make-diff.sh')
     digest = sha(full)
-    with tempfile.TemporaryDirectory() as scratch:
-        current = Path(scratch) / 'diff.patch'
-        result = subprocess.run([fastlane / 'make-diff.sh', worktree, base, current], stdout=subprocess.DEVNULL,
-                                env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
-        if result.returncode:
-            sys.exit(f'make-diff.sh failed (exit {result.returncode}); no review launched')
-        actual = sha(current.read_bytes())
+    make_diff_entry = fastlane / 'make-diff.sh'
+    try:
+        make_diff = make_diff_entry.resolve(strict=True)
+        if make_diff.is_relative_to(worktree.resolve()):
+            sys.exit(f'review make-diff.sh is inside the packet worktree: {make_diff}; no review launched')
+        if make_diff.is_relative_to(packet.resolve()):
+            sys.exit(f'review make-diff.sh is inside the packet folder: {make_diff}; no review launched')
+        if not make_diff.is_file() or not os.access(make_diff, os.X_OK):
+            sys.exit(f'{make_diff} is not an executable file; no review launched')
+        make_diff_bytes = make_diff.read_bytes()
+        make_diff_sha = sha(make_diff_bytes)
+        with tempfile.TemporaryDirectory() as scratch:
+            current = Path(scratch) / 'diff.patch'
+            snapshot = Path(scratch) / 'make-diff.sh'
+            snapshot.write_bytes(make_diff_bytes)
+            snapshot.chmod(0o700)
+            # The declared interpreter can read the snapshot from a noexec scratch directory.
+            header = make_diff_bytes.partition(b'\n')[0]
+            interpreter = header[2:].strip().split(None, 1) if header.startswith(b'#!') else []
+            result = subprocess.run([*interpreter, snapshot, worktree, base, current], stdout=subprocess.DEVNULL,
+                                    env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+            if result.returncode:
+                sys.exit(f'make-diff.sh failed (exit {result.returncode}); no review launched')
+            actual = sha(current.read_bytes())
+        if sha(make_diff.read_bytes()) != make_diff_sha:
+            sys.exit(f'{make_diff} changed while verifying the review diff; no review launched')
+    except (OSError, RuntimeError) as error:
+        sys.exit(f'cannot verify the review diff with {make_diff_entry}: {error}')
     if digest != actual:
         sys.exit(f'review diff {diff} sha256 {digest} differs from candidate sha256 {actual}; '
                  're-run make-diff.sh and update the review brief before launching')
-    return full, digest
+    return full, digest, make_diff, make_diff_sha
 
 
 def launch_readers(launch, log_path, requested_mode, base, kept_brief, launch_receipt):
@@ -198,7 +219,7 @@ with (packet / 'review-launches.lock').open('a') as lock:
     if caller_mode == 'external':
         requested_mode = 'external'
     base = (packet / 'base').read_text().strip()
-    full, digest = verified_patch(base)
+    full, digest, make_diff, make_diff_sha = verified_patch(base)
     launch = prepare_launch(base, full, digest, previous)
     if prepare == 'yes':
         if launch['delta']:
@@ -233,6 +254,7 @@ with (packet / 'review-launches.lock').open('a') as lock:
     if not stamp.exists() or not stamp.stat().st_size:
         stamp.write_text(f'{int(started.timestamp())}\n')
     launch['utc'] = started.isoformat()
+    launch.update(make_diff=str(make_diff), make_diff_sha256=make_diff_sha)
     rc = launch_readers(launch, log_path, requested_mode, base, kept_brief, launch_receipt)
     sys.exit(rc if rc >= 0 else 128 - rc)
 PY

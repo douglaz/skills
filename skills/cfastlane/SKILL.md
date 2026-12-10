@@ -217,7 +217,9 @@ live-run output directories each round; keep earlier findings and judgments for 
    Run `scripts/close.py PKT check`, inspect the scans, then `scripts/close.py PKT commit`.
    Both rerun `make-diff.sh` from `PKT/base` before staging and require the recorded review SHA-256 and
    a successful exit with a nonempty review answer from every required seat in the matching panel's output
-   folder. Close checks the launcher paths and hashes, launch receipt and brief snapshot, and notes launcher changes since
+   folder. Close uses the resolved `make-diff.sh` recorded for that panel and refuses if the copy is missing
+   or its SHA-256 has changed. Older launch rows use the installed script with a note.
+   Close checks the launcher paths and hashes, launch receipt and brief snapshot, and notes launcher changes since
    review. It refuses launchers inside the worktree or packet and prints a note when an unstamped packet has a legacy launch row.
    Close refuses changes to the stamped config or base and a missing stamp or locator for a stamped packet.
    Legacy packets without a stamp get a note.
