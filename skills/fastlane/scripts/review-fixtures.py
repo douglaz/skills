@@ -279,7 +279,7 @@ def captured(directory, launcher):
 
 def capture(launcher, label, mode_switch="auto", base=base_oid, decision=False,
             worktree=repo, brief_dir=launch, cdpath=None, seat_output=launch, repo_check=0,
-            small_tmp=False):
+            small_tmp=False, detected_mode=None):
     shutil.rmtree(launch, ignore_errors=True)
     (launch / "active").mkdir(parents=True)
     (launch / "free-kb").write_text("104857600\n")
@@ -307,9 +307,13 @@ def capture(launcher, label, mode_switch="auto", base=base_oid, decision=False,
         overrides["SMALL_TMP"] = "yes"
     if cdpath is not None:
         overrides["CDPATH"] = str(cdpath)
+    if detected_mode is not None:
+        overrides["FASTLANE_FIXTURE_MODE_RESULT"] = detected_mode
     stdout = run(*args, overrides=overrides, cwd=scratch if cdpath is not None else None)
     if not baseline:
         line = "external switch" if mode_switch == "external" else INTERNAL
+        if detected_mode is not None:
+            line = detected_mode
         assert f"review mode: {line}\n" in stdout, stdout
     return out, captured(out, launcher)
 
@@ -324,6 +328,18 @@ if baseline:
 
 launcher = scripts / "review.sh"
 snapshot = json.loads((scripts / "review-argv.baseline.json").read_text())
+base_settings = {
+    "agentMode": "", "allowNonWorkspaceAccess": True,
+    "permissions": {"deny": ["command(*)", "write_file(*)", "mcp(*)",
+                             f"read_file({home / '.claude'})", f"read_file({home / '.codex'})"]},
+}
+base_settings_bytes = (json.dumps(base_settings) + "\n").encode()
+web_search_settings = base_settings | {
+    "toolPermission": "always-proceed",
+    "permissions": {"deny": base_settings["permissions"]["deny"] + [
+        "read_url(*)", "download_url(*)", "execute_url(*)", "escalate_admin(*)",
+    ]},
+}
 
 
 def with_reader_prompt(unit, command, launch_index, rules=""):
@@ -341,17 +357,65 @@ def with_reader_prompt(unit, command, launch_index, rules=""):
     return expected
 
 
+def neon_settings(out, seat, command, directory=scripts):
+    # Execute the captured wrapper with a local response in place of the model command.
+    wrapper = command[1:command.index("--")]
+    argv = [arg.replace("$SCRIPTS", str(directory)).replace("$OUT", str(out)).replace("$FIX", str(scratch))
+            for arg in wrapper]
+    assert run(*argv, "--", "printf", "%s\\n", '{"status":"SUCCESS","response":"stubbed"}') == "stubbed\n"
+    return (out / seat / "neon-settings.json").read_bytes()
+
+
 for label in ("review", "decision"):
     out, observed = capture(launcher, label, decision=(label == "decision"))
     assert (out / "review-mode").read_text() == INTERNAL + "\n"
     assert not (out / "trusted-rules").exists()
+    neon = f"fastlane-mode-{'panel' if label == 'decision' else 'review'}-neon"
     assert observed.keys() == snapshot[label].keys(), (label, observed.keys(), snapshot[label].keys())
     for index, (unit, command) in enumerate(observed.items()):
         expected = with_reader_prompt(unit, snapshot[label][unit], index)
+        if unit == neon:
+            expected[5:5] = ["--web-search"]
         assert command == expected, (label, unit, command, expected)
-    print(f"  internal {label}: only the deadline and problem lines differ from base")
+    assert (launch / "agy-version-checks").read_text() == "--version\n"
+    assert neon_settings(out, "neon-probe", observed[f"{neon}-probe"]) == base_settings_bytes
+    actual_settings = json.loads(neon_settings(out, "neon", observed[neon]))
+    assert actual_settings == web_search_settings, (label, actual_settings, web_search_settings)
+    print(f"  internal {label}: every reader gets its deadline and problem line, and only neon gains web search")
 
+agy_link = shim / "agy"
+agy_link.symlink_to(shutil.which("agy", path=env["PATH"]))
+try:
+    _, linked = capture(launcher, "agy-link")
+finally:
+    agy_link.unlink()
+for seat in ("neon-probe", "neon"):
+    argv = linked[f"fastlane-mode-review-{seat}"]
+    assert argv[argv.index("--") + 3] == "$FIX/bin/agy", (seat, argv)
+print("  internal neon: the probe and reader both use the resolved agy executable")
+
+for version, status in (("1.5.28", "0"), ("1.5.27", "1")):
+    env.update(FASTLANE_FIXTURE_AGY_VERSION=version, FASTLANE_FIXTURE_AGY_EXIT=status)
+    out, rejected = capture(launcher, "rejected-version")
+    missing = out / "neon-missing"
+    assert missing.is_file() and missing.read_text() == (
+        f"neon missing: internal mode found agy {version}, requires agy 1.5.27\n"
+    ), (version, status)
+    assert not (out / "neon-probe").exists() and not (out / "neon").exists()
+    remaining = {unit: args for unit, args in snapshot["review"].items()
+                 if not unit.endswith(("-neon", "-neon-probe"))}
+    assert rejected.keys() == remaining.keys(), rejected
+    for index, (unit, command) in enumerate(rejected.items()):
+        expected = with_reader_prompt(unit, remaining[unit], index)
+        assert command == expected, (unit, command, expected)
+print("  internal neon: an unsupported version or failed version query suppresses the probe and reader")
+
+env.update(FASTLANE_FIXTURE_AGY_VERSION="1.5.28", FASTLANE_FIXTURE_AGY_EXIT="0")
 out, observed = capture(launcher, "review", "external", small_tmp=True)
+assert not (launch / "agy-version-checks").exists()
+assert not (out / "neon-missing").exists()
+env.pop("FASTLANE_FIXTURE_AGY_VERSION")
+env.pop("FASTLANE_FIXTURE_AGY_EXIT")
 assert (out / "review-mode").read_text() == "external switch\n"
 rules = out / "trusted-rules"
 assert {entry.name: entry.read_text() for entry in rules.iterdir()} == {"AGENTS.md": AGENTS, "CLAUDE.md": CLAUDE}
@@ -360,13 +424,14 @@ expected = snapshot["review"]
 assert observed.keys() == expected.keys()
 
 
-def check_neon_workspace(out, seat, command):
+def check_neon_workspace(out, seat, command, *, remove=True):
     workspace = Path(command[command.index("--workspace") + 1])
     assert workspace.parent == Path("/tmp") and workspace.name.startswith("fastlane-neon-ws."), (seat, workspace)
     assert workspace.is_dir() and not any(workspace.iterdir()), (seat, workspace)
     assert (out / seat / "workspace").read_text() == f"{workspace}\n"
     assert str(workspace) in (launch / "workspaces-checked").read_text().splitlines()
-    workspace.rmdir()
+    if remove:
+        workspace.rmdir()
     return str(workspace)
 
 
@@ -382,11 +447,30 @@ for index, unit in enumerate(observed):
         after[after.index("-o"):after.index("-o")] = ["-c", "project_doc_max_bytes=0"]
     if unit.endswith(("-neon", "-neon-probe")):
         seat = unit.removeprefix("fastlane-mode-review-")
-        after[5:5] = ["--workspace", check_neon_workspace(out, seat, observed[unit])]
+        after[5:5] = ["--workspace", check_neon_workspace(out, seat, observed[unit], remove=False)]
     assert observed[unit] == after, (unit, observed[unit], after)
     if unit.endswith(("-neon", "-neon-probe")):
-        print(f"  external {seat}: {shlex.join(observed[unit])}")
+        settings = neon_settings(out, seat, observed[unit])
+        assert settings == base_settings_bytes, (seat, settings, base_settings_bytes)
 print("  external review: all six seat commands and both probes match the requested delta with a small /tmp")
+print("  external neon: unsupported agy is not queried and both settings files match base")
+
+stub_scripts = scratch / "review-mode-stub"
+stub_scripts.mkdir()
+for name in ("review.sh", "review-context.sh", "review-mode.py", "launch-unit.sh", "deadline.sh", "wait.sh", "neon.py"):
+    (stub_scripts / name).symlink_to(scripts / name)
+mode_stub = stub_scripts / "review-mode.sh"
+mode_stub.write_text('#!/bin/sh\nprintf "%s\\n" "$FASTLANE_FIXTURE_MODE_RESULT"\n')
+mode_stub.chmod(0o755)
+for mode_result in ("unknown detector-result", "", "internal ", "internal  ", "internal \t"):
+    out, uncertain = capture(stub_scripts / "review.sh", "uncertain", detected_mode=mode_result)
+    assert not (launch / "agy-version-checks").exists(), mode_result
+    for seat in ("neon", "neon-probe"):
+        command = uncertain[f"fastlane-mode-review-{seat}"]
+        assert "--web-search" not in command, (mode_result, seat, command)
+        settings = neon_settings(out, seat, command, stub_scripts)
+        assert settings == base_settings_bytes, (mode_result, seat, settings)
+print("  neon: unknown or missing mode uses base settings without a version check")
 
 def check_neon_without_add_dir(out, nested, worktree_path, lane_path):
     for seat in ("neon-probe", "neon"):
