@@ -1,17 +1,10 @@
 ---
 name: galtland-code-style
 description: >-
-  Apply or review the galtland Rust code-style conventions: anyhow-based error
-  handling with layered Results and invariant-asserting context messages,
-  enum-variant-path-prefixed log messages with levels chosen by actionability,
-  XxxInfo parameter-object structs, Client/daemon naming pairs, scoped consts,
-  clone-into-closure blocks, module-granular import formatting, and
-  TODO/FIXME/todo!() discipline. Use when writing Rust code that should match
-  this style, setting up rustfmt/clippy for a project, or when asked to review
-  a Rust codebase for style, error handling, logging quality, or convention
-  conformance ("review the style", "make this consistent", "clean up the error
-  handling/logging", "set up rustfmt"). Also knows which habits from the
-  original 2022 codebase are legacy quirks that must NOT be replicated.
+  Write or review galtland-style Rust conventions for error handling, logging, naming, formatting,
+  rustfmt and clippy. Use for "review the style", "make this consistent", "clean up the error
+  handling/logging" or "set up rustfmt". Check legacy exceptions before copying older patterns.
+  Use galtland-architecture for crate and concurrency design.
 ---
 
 # galtland-code-style
@@ -119,7 +112,8 @@ knobs read first. The uniform header shape makes unfamiliar files scannable.
   arguments; adding a field doesn't ripple through signatures.
 - **Command enums with imperative variant names** (`Die`, `GetPeers`, `Feed`)
   paired with an `XxxClient` struct in the same file, one async method per
-  variant.
+  variant. Use matching names for clients and daemons, such as `StreamClient`
+  and `StreamDaemon`.
 - **Scoped constants at point of use**: a threshold used by one paragraph of
   logic is declared in that block —
   `{ const MAX_CONSECUTIVE_ERRORS: usize = 3; ... }` — not hoisted to the
