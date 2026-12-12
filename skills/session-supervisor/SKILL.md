@@ -219,11 +219,19 @@ summary for an external planner"). Relay that, not the option you expected.
 
 ## Relaying
 
-- **Attribute:** "Owner answer, relayed by <your session name>: …". Use the owner's own words for the decision, then any scope you
-  add as a clearly marked suggestion. Restate the standing rules a session must not forget (no permission-prompting
-  command shapes, owner-only actions). A busy session may not re-read its brief.
+- **Attribute** owner answers using `Question:` for the question as put, `Owner:` for the exact picked
+  label or typed answer in double quotes, `Shown:` for the option description shown to the owner, and
+  `Relayer adds:` for any commentary or scope you add, in that order. The format adds quotes only
+  around the owner's words. Omit `Shown:` or `Relayer adds:` when that field is empty. Restate the
+  standing rules a session must not forget (no permission-prompting command shapes, owner-only
+  actions). A busy session may not re-read its brief.
+  Source (owner, 2026-12-12) — “Build unanimous items (Recommended)” approved board item 6,
+  the four-field format.
+  Superseded attribution — ~~"Owner answer, relayed by `<your session name>`: …". Use the owner's
+  own words for the decision, then any scope you add as a clearly marked suggestion.~~
 - **tmux** for a Claude Code pane when the session needs the owner's own yes, such as "‘Yes’ means…", a merge or a publish:
-  `scripts/relay.sh <target> %N "text"`. It refuses when a dialog is open (exit 1) or the owner has a real draft
+  use the `--owner-answer` form in the script table below, or `scripts/relay.sh <target> %N "text"` for
+  plain text and short answers. It refuses when a dialog is open (exit 1) or the owner has a real draft
   in the input box or the active composer cannot be verified (exit 3). It types over a dim suggestion and checks the
   text in the composer before submitting. A wrap within a word leaves the text staged and exits 3. Exit 0 confirms
   delivery. Exit 4 means delivery is unconfirmed. Inspect the pane before retrying after exit 3 or 4. Never type
@@ -276,7 +284,7 @@ owner and the session that owns the fix. Anything outside what the owner approve
 | `scripts/stalled-sessions.py PROJECTS_DIR [MINUTES] [HOURS]` | Reports routing details for headless Claude Code sessions and subagents in limit retry or waiting on a model request. Defaults to 20 minutes quiet and a 12-hour lookback |
 | `scripts/plan-status.py [--overview] [--stale-days N] [--date-days N]` | Reads registry rows for one machine on stdin. Uses Linux `/proc/self/fd` to check the opened plan's location. Flags updates older than 3 days as `STALE`, or reports `HELD` with the age of an explicit owner hold. Flags dated targets within 7 days or past with any unfinished stage as `DATE`, invalid goal openings or unset milestones as `NOMILESTONE`, and unset next tasks as advisory `NONEXT`. The overview mode includes short masked text for the private overview file |
 | `scripts/last-message.py PROJECTS_DIR ID` | The full last assistant message of one session |
-| `scripts/relay.sh TARGET %N "TEXT"` | Types text into a Claude Code pane after the dialog and composer checks. Base64 preserves quoting in transit |
+| `scripts/relay.sh TARGET %N "TEXT"` or `scripts/relay.sh TARGET %N --owner-answer "QUESTION" "ANSWER" "SHOWN" "COMMENTARY"` | Types plain text or a four-field owner answer after the dialog and composer checks. Pass `""` for either optional field to omit it. Base64 preserves quoting in transit |
 | `scripts/watchdog.sh [--once\|--check]` | Checks round age and pane state. Uses the relay's composer checks for a round request, rechecks an expired question dialog before Escape, and can push standby heartbeats. `--check` only prints the current state and round age |
 | `scripts/decision-alert.sh` | Sends the rate-limited, content-free alert for a decision in the text report |
 | `scripts/standby.sh [--once]` | Checks the primary's alive and last-round stamps and alerts for stale stamps. It never types |
