@@ -81,6 +81,10 @@ each time (owner: "case by case").
    memory rule records their standing choice for this project, use it and say which in one line.
    Otherwise ask with `AskUserQuestion`, no option marked recommended: an Opus subagent or a sol
    manager (section 7). Put the choice in the brief.
+   Before each spawn, resume or clear, record the byte count of `manager-brief.md` in `brief-log.md`
+   as the [template](references/manager-brief-template.md) describes. Over 32 KiB (32768 bytes),
+   include a warning with the reason it stays that large. Trimming is optional. Start or resume at
+   any size, and never replace a manager because of brief size.
    For an Opus manager, use the Agent tool with `subagent_type: general-purpose`, `model: opus`,
    `effort: high` and `run_in_background: true`. Pass the effort explicitly: left out, the manager
    inherits the session's default, which may be `xhigh`. The prompt says: read the brief first and follow it all session, then
@@ -180,7 +184,7 @@ no meaningful context needs to carry over".
   Each one continues what the last started, so the same manager carries them all.
 
 When a task or milestone ends (a bead merged, a Run accepted and its PR landed, the live test
-perfect), decide continue or clear. Either way, check the brief's size as the template's header
+perfect), decide continue or clear. Either way, check and log the brief's size as the template's header
 says, and name the skills the next task's role needs in the task message.
 
 **One cost line per task** goes in `brief-log.md` when it ends: new tokens for the manager or
@@ -236,7 +240,7 @@ anything the next manager needs that isn't already on the bead or branch.
 
    Check a unit with systemd before writing "running", and take "done" from its exit file and
    `out`/`err` (section 4). A unit gone with no exit file is "unknown"; a stale note proves nothing.
-   Then check the size of the brief and `state.md`, as the template's header says, before you
+   Then log the brief's size and check `state.md`, as the template's header says, before you
    spawn.
 3. Spawn one replacement with the same brief, the session's merge lane unchanged, and a short
    continuation task: a new Agent as in section 1 step 3, never a fork, or for a sol manager the new
@@ -393,7 +397,7 @@ systemd-run --user --unit=manager-$(basename $D) --collect --expand-environment=
   thread id is in the first line of `out`, `{"type":"thread.started","thread_id":"…"}`. Save it
   beside the brief.
 - **Relay:** where section 2 says `SendMessage`, start a `resume` turn with the thread id and your
-  message as the prompt.
+  message as the prompt. Log the brief's size before each `resume` turn as in section 1 step 3.
 - **Clear:** section 3's "Clearing safely" steps; its step 3 is one new spawn turn with the same
   brief and the next task.
 - **Watch:** the assistant watches `$D/exit` and the silence trigger in section 4

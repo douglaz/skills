@@ -749,6 +749,12 @@ check "fresh Sol manager checks use section 7's current model and effort" \
 check "the manager brief and relay preserve fastlane batching" \
   'grep -Fq "In fastlane, batch the calls" "$HERE/../../delegate-to-manager/references/manager-brief-template.md" &&
    grep -Fq "In fastlane, relay the manager" "$HERE/../../delegate-to-manager/SKILL.md"' ""
+check "oversized manager brief guidance makes trimming optional" \
+  'manager=$HERE/../../delegate-to-manager
+   brief=$manager/references/manager-brief-template.md
+   grep -Fq "Trimming is optional" "$manager/SKILL.md" &&
+   grep -Fq "Trimming is optional" "$brief" &&
+   ! grep -Eiq "trim the brief first|must trim (the )?brief|required to trim (the )?brief" "$manager/SKILL.md" "$brief"' ""
 check "the fastlane manager records problems and continues without exposing secrets" \
   'brief=$HERE/../../delegate-to-manager/references/manager-brief-template.md; grep -Fq "In fastlane, if the environment breaks" "$brief" &&
    grep -Fq "append one line per problem to the lane" "$brief" &&

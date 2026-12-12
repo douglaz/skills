@@ -25,10 +25,12 @@ it, says what is live and what is next. `brief-log.md`, beside it, says what hap
   empty, and in any session where the owner hasn't chosen drain.
 - The log is append-only, one line per event: `- <UTC timestamp> <what happened>; <evidence path>`.
   Put evidence in files and give their paths. Grep the log or read its tail; don't read it whole.
-- At each task boundary, and before each spawn, sol resume turn or clear, check the brief and
-  `state.md` with `wc -c`. Over about 4 KB, rewrite `state.md` shorter. Over 32 KB, trim the brief first: move what no longer holds to the log. Never drop an in-force
-  decision, a safety line or state needed to resume just to get under; if those don't fit, keep them
-  and tell the owner the size.
+- At each task boundary and before each spawn, resume or clear, check the brief and `state.md`
+  with `wc -c`. Over about 4 KB, rewrite `state.md` shorter. Append a line to `brief-log.md` with
+  the event and the brief's size in bytes. For a brief over 32 KiB (32768 bytes), mark that line
+  `WARNING` and record why the brief stays that large. Trimming is optional. If you trim, move
+  what no longer holds to the log and keep in-force decisions, safety lines and state needed to
+  resume. Proceed at any brief size and never replace a manager because of brief size.
 
 ---
 
