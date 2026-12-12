@@ -532,8 +532,12 @@ expect_delivery() {
   local name=$1 target=$2 pane=$3 fixture=$4 text=${5:-$payload} out rc=0 capture
   local expected_sends=${6:-} sends
   local expected=${text//$'\n'/ }
+  local -a relay_args=("$text")
+  if (( $# > 6 )); then
+    relay_args=("${@:7}")
+  fi
   sends=$(wc -l < "$WORK/sends")
-  out=$("$HERE/relay.sh" "$target" "$pane" "$text") || rc=$?
+  out=$("$HERE/relay.sh" "$target" "$pane" "${relay_args[@]}") || rc=$?
   capture=$(tmux capture-pane -p -t "$pane")
   if [[ $rc -ne 0 ]]; then
     if [[ $fixture == burst-* && $capture == *'[Pasted text #1]'* ]]; then
@@ -557,8 +561,12 @@ expect_delivery() {
 
 expect_refusal() {
   local name=$1 pane=$2 want=$3 fixture=$4 reason=${5:-} out sends rc=0
+  local -a relay_args=("${6:-$payload}")
+  if (( $# > 6 )); then
+    relay_args=("${@:6}")
+  fi
   sends=$(wc -l < "$WORK/sends")
-  out=$("$HERE/relay.sh" local "$pane" "${6:-$payload}") || rc=$?
+  out=$("$HERE/relay.sh" local "$pane" "${relay_args[@]}") || rc=$?
   if [[ $rc -ne $want ]]; then
     fail "$name" "expected exit $want, got $rc: $out"
   elif [[ -s "$WORK/$fixture.input" || $(wc -l < "$WORK/sends") != "$sends" ]]; then
@@ -676,6 +684,34 @@ expect_refusal 'an over-limit relay refuses before typing' "$pane" 2 burst-over-
   'relay text exceeds the 3000-character limit' "$(burst_text 3001)"
 
 expect_delivery 'local relay preserves quoting and joins the newline with a space' local "$empty" empty
+question='Which sample should we use?'
+answer='Use sample B (Recommended)'
+shown='Use the second sample.'
+commentary='Run the checks first.'
+pane=$(new_pane empty owner-answer)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'four-field relay labels the fields in order and quotes only the owner answer' \
+  local "$pane" owner-answer \
+  'Question: Which sample should we use? Owner: "Use sample B (Recommended)" Shown: Use the second sample. Relayer adds: Run the checks first.' \
+  '' --owner-answer "$question" "$answer" "$shown" "$commentary"
+pane=$(new_pane empty owner-answer-no-shown)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'four-field relay omits an empty option description' \
+  local "$pane" owner-answer-no-shown \
+  'Question: Which sample should we use? Owner: "Use sample B (Recommended)" Relayer adds: Run the checks first.' \
+  '' --owner-answer "$question" "$answer" '' "$commentary"
+pane=$(new_pane empty owner-answer-no-commentary)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'four-field relay omits empty commentary' \
+  local "$pane" owner-answer-no-commentary \
+  'Question: Which sample should we use? Owner: "Use sample B (Recommended)" Shown: Use the second sample.' \
+  '' --owner-answer "$question" "$answer" "$shown" ''
+pane=$(new_pane empty plain-owner-option)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'plain relay delivers the owner-answer flag as literal text' local "$pane" plain-owner-option --owner-answer
+pane=$(new_pane empty short-answer)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'plain relay delivers a one-word answer unchanged' local "$pane" short-answer 'Yes'
 expect_delivery 'relay delivers leading hyphens literally' local "$dash" dash "- $payload"
 expect_delivery 'relay types over a dim suggestion' local "$dim" dim
 expect_delivery 'relay confirms a hard-wrapped message' local "$hard_wrap" hard-wrap
@@ -691,6 +727,8 @@ expect_refusal 'a divider inside a draft is not a second composer' "$ambiguous" 
 expect_refusal 'draft with a dim suffix refuses without typing' "$mixed" 3 mixed
 expect_refusal 'old prompt without an active composer refuses without typing' "$inactive" 3 inactive
 expect_refusal 'open dialog refuses without typing' "$dialog" 1 dialog
+expect_refusal 'open dialog refuses a four-field relay without typing' "$dialog" 1 dialog \
+  'dialog open, not submitting' --owner-answer "$question" "$answer" "$shown" "$commentary"
 bad_pane=0
 "$HERE/relay.sh" local invalid "$payload" > "$WORK/bad-pane.out" || bad_pane=$?
 if [[ $bad_pane -eq 2 ]]; then
