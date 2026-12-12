@@ -2,7 +2,7 @@
 
 The original check behind SKILL.md section 7's dated records. codex-cli 0.164.0
 (`codex --version`), 2026-10-25, run in an empty scratch directory `$S` that is not a git
-repository, hence `--skip-git-repo-check`. Every prompt is trivial. Re-run it to disagree.
+repository, hence `--skip-git-repo-check`. Every prompt is trivial.
 
 ```bash
 F=(--dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -m gpt-6.1-sol -c model_reasoning_effort=xhigh)
@@ -75,10 +75,9 @@ For both thread ids this printed only `"model":"gpt-6.1-sol"` and `"effort":"xhi
 ## Amendment, 2026-10-31
 
 The owner now requires exactly `model_reasoning_effort=high` for every codex call.
-The commands and observations above are the 2026-10-25 record, kept as measured;
-for a new check, set `F` with `-c model_reasoning_effort=high` instead. Running
-turns keep their current setting until they restart. This amendment records the
-policy change, not a new live check.
+The commands and observations above record the 2026-10-25 run.
+For a new check, use the model and effort flags from [section 7](../SKILL.md#7-a-sol-manager) in `F`.
+Running turns keep their current setting until they restart.
 
 ## Recheck, 2026-11-25
 
