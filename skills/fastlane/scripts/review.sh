@@ -6,7 +6,7 @@
 # astra and fable are seated only when named, e.g. opus astra sol grok neon fable (never wait on fable).
 # Each OUT_DIR/SEAT gets unit, err, exit and answer.md.
 # Models: FASTLANE_OPUS_MODEL (claude-opus-5-5), FASTLANE_FABLE_MODEL (claude-fable-5-2),
-#         FASTLANE_ASTRA_MODEL (gpt-6.2-astra), FASTLANE_SOL_MODEL (gpt-6.2-sol). Effort high.
+#         FASTLANE_ASTRA_MODEL (gpt-6.3-astra), FASTLANE_SOL_MODEL (gpt-6.2-sol). Effort high.
 # Grok: grok-4.7, effort high, 8G; probe is bounded at 90 seconds. On probe failure,
 # OUT_DIR/grok-missing records why; no grok reader starts and nothing waits on that seat.
 # Neon (a default seat, like grok an extra one): agy with gemini-4-neon-high, 8G, JSON output read by
@@ -181,7 +181,7 @@ for s in "$@"; do
         --dangerously-skip-permissions --tools Read,Grep,Glob \
         --safe-mode --strict-mcp-config --mcp-config '{"mcpServers":{}}' ;;
     astra|sol)
-      if [ "$s" = astra ]; then M=${FASTLANE_ASTRA_MODEL:-gpt-6.2-astra}; else M=${FASTLANE_SOL_MODEL:-gpt-6.2-sol}; fi
+      if [ "$s" = astra ]; then M=${FASTLANE_ASTRA_MODEL:-gpt-6.3-astra}; else M=${FASTLANE_SOL_MODEL:-gpt-6.2-sol}; fi
       if [ -n "$RULES" ]; then codex_reader -c project_doc_max_bytes=0; else codex_reader; fi ;;
     grok|neon)
       if [ "$s" = grok ]; then X=$(command -v grok) || X=; WORD=GROK_OK

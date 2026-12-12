@@ -289,7 +289,7 @@ P0/P1 keeps its own priority with `review-preexisting` for older defects or `rev
 |---|---|---|
 | Implementer | codex `gpt-6.2-sol` | `codex exec --dangerously-bypass-approvals-and-sandbox`, auto-compact at 250k |
 | opus | `claude-opus-5-5` | Read, Grep and Glob via `claude -p`. Safe mode skips project and user rules and hooks, and the strict empty MCP config disables MCP servers. Uses a 5-minute prompt cache and keeps its transcript for `token-ledger`. |
-| astra (only when named) | codex `gpt-6.2-astra` | `codex exec --sandbox read-only` can run read-only commands. Internal runs start in the worktree and can load its AGENTS.md and trusted project config. External runs start at `/` with `-c project_doc_max_bytes=0` and skip the checkout's project instructions and configuration. The user-level Codex AGENTS.md can still load. |
+| astra (only when named) | codex `gpt-6.3-astra` | `codex exec --sandbox read-only` can run read-only commands. Internal runs start in the worktree and can load its AGENTS.md and trusted project config. External runs start at `/` with `-c project_doc_max_bytes=0` and skip the checkout's project instructions and configuration. The user-level Codex AGENTS.md can still load. |
 | sol | codex `gpt-6.2-sol` | Same command, permissions and rules loading as astra. |
 | grok (when available) | `grok-4.7` | `grok -p`, 8G, no swap, stdin from `/dev/null`; one-word probe first |
 | fable (only when named) | `claude-fable-5-2` | like opus; never waited on; a limit line is a missing seat |

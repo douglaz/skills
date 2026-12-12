@@ -317,7 +317,7 @@ echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
 "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
 check "default panel launches opus, sol, and available grok and neon, never astra or fable" \
   '[ "$rc" = 0 ] && [ "$(wc -l < "$FIX/runs")" = 6 ] && [ -f "$FIX/lane/review/opus/unit" ] && [ -f "$FIX/lane/review/sol/unit" ] && [ -f "$FIX/lane/review/grok/unit" ] && [ -f "$FIX/lane/review/neon/unit" ] &&
-   [ ! -e "$FIX/lane/review/astra" ] && [ ! -e "$FIX/lane/review/fable" ] && ! grep -q -- "--unit=fastlane-[a-z]*-\(astra\|fable\) \|gpt-6.2-astra\|claude-fable" "$FIX/runs"' "rc $rc: $(cat "$FIX/review.out")"
+   [ ! -e "$FIX/lane/review/astra" ] && [ ! -e "$FIX/lane/review/fable" ] && ! grep -Eq -- "--unit=fastlane-[a-z]*-(astra|fable) |gpt-[0-9.]+-astra|claude-fable" "$FIX/runs"' "rc $rc: $(cat "$FIX/review.out")"
 check "grok probe and reviewer use 8G, no swap, null stdin and the standing command" \
   '[ "$(grep -c -- "MemoryMax=8G.*MemorySwapMax=0.*StandardInput=null.*--no-auto-update -p .*--model grok-4.7 --effort high --output-format plain --always-approve --sandbox off --no-subagents --no-memory --disable-web-search --disallowed-tools search_replace,write" "$FIX/runs")" = 2 ]' "$(cat "$FIX/runs")"
 check "both grok calls allow only read-only repository tools" \
@@ -573,7 +573,8 @@ check "decision votes keep their prescribed Claude seat models despite lane over
   'grep -q -- "fastlane-decide-opus.*--model claude-opus-5-5" "$FIX/runs" &&
    grep -q -- "fastlane-decide-fable.*--model claude-fable-5-2" "$FIX/runs"' "$(cat "$FIX/runs")"
 check "both Codex seats use the prescribed models and effort in read-only mode" \
-  '[ "$(grep -Ec -- "--sandbox read-only -m gpt-6.2-(astra|sol) -c model_reasoning_effort=high" "$FIX/runs")" = 2 ]' "$(cat "$FIX/runs")"
+  'grep -qF -- "--sandbox read-only -m gpt-6.3-astra -c model_reasoning_effort=high" "$FIX/runs" &&
+   grep -qF -- "--sandbox read-only -m gpt-6.2-sol -c model_reasoning_effort=high" "$FIX/runs"' "$(cat "$FIX/runs")"
 "$HERE/decision-panel.py" collect 0 "$OUT" > "$FIX/collect.out" 2>&1; rc=$?
 check "collect returns 124 while a required reader is active and writes no synthesis" \
   '[ "$rc" = 124 ] && [ ! -e "$OUT/synthesis.md" ]' "rc $rc: $(cat "$FIX/collect.out")"
@@ -593,7 +594,7 @@ OUT="$FIX/lane/decision"
 "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" "$OUT" plain > "$FIX/decision.out" 2>&1; rc=$?
 check "a default decision panel seats opus, sol, grok and neon, never astra or fable" \
   '[ "$rc" = 0 ] && [ "$(cat "$OUT/seats")" = "opus sol grok neon" ] && [ "$(wc -l < "$FIX/runs")" = 6 ] && [ -f "$OUT/neon/unit" ] &&
-   [ ! -e "$OUT/astra" ] && [ ! -e "$OUT/fable" ] && ! grep -q -- "--unit=fastlane-[a-z]*-\(astra\|fable\) \|gpt-6.2-astra\|claude-fable" "$FIX/runs"' "rc $rc: $(cat "$FIX/decision.out")"
+   [ ! -e "$OUT/astra" ] && [ ! -e "$OUT/fable" ] && ! grep -Eq -- "--unit=fastlane-[a-z]*-(astra|fable) |gpt-[0-9.]+-astra|claude-fable" "$FIX/runs"' "rc $rc: $(cat "$FIX/decision.out")"
 for seat in opus sol grok neon; do
   printf 'PICK: A\nRANKING: A B\nCAN LIVE WITH: A\nARGUMENT: A is ready.\n' > "$OUT/$seat/answer.md"
   echo 'success exited 0' > "$OUT/$seat/exit"
