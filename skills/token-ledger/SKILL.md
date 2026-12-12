@@ -3,9 +3,9 @@ name: token-ledger
 description: >-
   Measure how many tokens a project has consumed across Claude Code and Codex, and estimate what that
   would cost at API list prices. It builds a per-call ledger from the local transcripts
-  (~/.claude/projects, ~/.codex/sessions), attributes every call to a provider, model, role (rloop
-  Manager, Implementer, Reviewer seat, panel reader, delegate manager, assistant), day, rloop Run and
-  tracker bead, and writes CSVs plus a report. Use this whenever the owner asks how much a project
+  (~/.claude/projects, ~/.codex/sessions), attributes every call to a provider, model, role (including
+  cfastlane combined sessions and reviewer seats), day, rloop Run and tracker bead, and writes CSVs
+  plus a report. Use this whenever the owner asks how much a project
   cost, where the tokens went, whether there is "an accounting of tokens", which beads or Runs were
   expensive, what reviewers or panels cost, or what the spend would be "if we used the API". Use it
   too for usage comparisons between projects or periods, even when they don't say "ledger".
@@ -47,7 +47,8 @@ python3 -I <skill-dir>/scripts/token_ledger.py --project NAME --since 2026-10-22
 - Output goes by default to `/var/tmp/compressed/NAME-usage/` when `/var/tmp/compressed` exists, and to
   `/var/tmp/NAME-usage/` otherwise:
   - `report.md`;
-  - `ledger.csv`, one row per model call;
+  - `ledger.csv`, one row per model call with an `effort` column. It uses the effort stated on the
+    call or its Codex turn context. An empty field means the transcript did not state the effort.
   - `by_provider_model.csv`, `by_role.csv`, `by_day.csv`, `by_bead.csv`, `by_run.csv` and
     `by_attribution.csv`;
   - `runs.csv`, `assistant_sessions.csv` and `codex_maybe.csv`.
@@ -61,8 +62,8 @@ python3 -I <skill-dir>/scripts/token_ledger.py --project NAME --since 2026-10-22
 
 - **Stale prices:** if the date is more than about a month old, re-check the rates for the models that
   matter before quoting dollars. Use official pricing pages first, then aggregators.
-- **Unpriced models:** a model missing from the table is listed as unpriced in the report. Look up its
-  price and add it, rather than estimating it.
+- **Unpriced models:** the report lists their token counts and shows costs for priced usage only.
+  Add a rate only when you can verify it from a source already cited in `prices.json`.
 - **Updating:** edit `prices.json`, or pass `--prices FILE`, and re-run. A price change needs only a
   re-run, not a rescan.
 
@@ -85,8 +86,8 @@ hand.
   - `--include-session ID` and `--exclude-session ID` fix the borderline ones.
   - Write dir names that start with `-` as `--mixed-dir=-home-user`, because argparse reads a bare
     `-home-user` as a flag.
-- **Codex strays:** a Codex session outside the project cwd whose first prompt names the project goes
-  to `codex_maybe.csv`, not into the totals. Look at it and say whether it should count.
+- **Codex strays:** cfastlane reviewers identified by a project packet can count from an outside cwd.
+  Other outside sessions whose first prompt names the project appear in `codex_maybe.csv` for inspection.
 - **Other layouts:** tool-call paths are matched by `--ref-re` (default `~/p`, `~/projects`,
   `/var/tmp`). Under `/var/tmp` it looks through `compressed/`, `fast/` and `rloop-units/` to the
   folder inside, so `/var/tmp/compressed/NAME-manager` counts as `NAME`. Override it for a differently
@@ -94,7 +95,20 @@ hand.
 
 ## Roles and attribution
 
-Roles come from each session's first prompt and its location:
+The ledger finds cfastlane `packet-*` records in matching `*-manager` directories under `/var/tmp`,
+`/var/tmp/compressed` and `/var/tmp/fast`. The worktree in a packet's `config.json` must match the
+project key. Use `--cfastlane-root DIR` once per manager directory to choose a different search.
+
+- The turn's `session/err` identifies the combined session. A review seat's `err` identifies its
+  reviewer. If the seat log lacks an ID, the reviewer's first prompt can identify its launch brief
+  and seat. If several launches shared a brief, the transcript's start time can distinguish them.
+  Unresolved calls keep their existing roles.
+- The report lists Neon answer file sizes in bytes, including reports with no token calls. The date
+  filter applies to the file's UTC modification day. Answer sizes carry no token or cost estimate.
+- The report's **Unmatched roles** section shows token counts for unclassified sessions and the
+  `other (repo cwd)` fallback.
+
+Other roles come from each session's first prompt and its location:
 - rloop's own prompts mark the Manager, Implementer, Reviewer and Consultation adviser.
 - A `manager-brief` prompt marks a delegate manager.
 - `claude -p` outside the repo is a panel reader.
@@ -150,6 +164,9 @@ call something expensive from token counts alone.
 
 ## Known traps (why the script does what it does)
 
+- **Transcript aliases:** paths that point to the same device and inode, including symlinks and
+  hardlinks, are scanned once. Excluding a Claude session by any of its aliases also excludes its
+  subagent transcripts.
 - **Repeated Claude records:** one Claude message can appear in several records. The script keeps the
   last usage per `message.id`. Summing records double-counts.
 - **Advisor iterations:** these are in `usage.iterations` and not in the top-level usage, so they get
