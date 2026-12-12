@@ -85,8 +85,10 @@ export PATH="$work/bin:$PATH"
 
 cat > "$work/pane.py" <<'PY'
 import os
+from pathlib import Path
 import signal
 import sys
+import textwrap
 import tty
 
 kind, trace = sys.argv[1:]
@@ -108,6 +110,38 @@ def composer(text="", history=()):
     frame(*history, top, "❯ " + text, rule, "fixture footer")
 
 
+def single_question():
+    divider = "─" * os.get_terminal_size().columns
+    return (divider, " ☐ Color", "", "Which sample should we use?", "",
+            "❯ 1. Sample A", "  2. Sample B", "  3. Type something.", divider,
+            "  4. Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to cancel")
+
+
+def tabbed_question(*_):
+    # The 54-column capture wraps both a description and the navigation help.
+    width, height = os.get_terminal_size()
+    divider = "─" * width
+    change = Path(trace + ".frame")
+    changes = set(change.read_text().split()) if change.exists() else set()
+    mark = "☒" if "answered" in changes else "☐"
+    first, second = ("  ", "❯ ") if "highlight" in changes else ("❯ ", "  ")
+    description = "Sample A is compact and has room for the standard set of items."
+    rows = ["An earlier conversation row"]
+    if "history" in changes:
+        rows.append("More text above the dialog")
+    rows += [divider, f"←  {mark} Color  ☐ Size  ☐ Shape  ☐ Speed  ✔ Submit  →", ""]
+    label = "Sample A B" if "word-spacing" in changes else "Sample AB"
+    rows += ["Which size should we use?" if "tab" in changes else "Which color should we use?", "",
+             first + "1. " + label, *["     " + line for line in textwrap.wrap(description, width - 5)],
+             second + "2. Sample B", "  3. Type something.", divider, "  4. Chat about this", ""]
+    help_text = "Enter to select · Tab/Arrow keys to navigate · Esc to cancel"
+    rows += textwrap.wrap(help_text, width)
+    if "status" in changes:
+        rows.append("")
+        rows.extend(textwrap.wrap("  ⏵⏵ auto mode on (shift+tab to cycle) · PR #1 · ← for agents", width))
+    frame(*rows[-height:])
+
+
 def permission(*_):
     # A permission prompt can retain the question strings higher on the screen.
     frame("Fixture picker", "Chat about this", footer, "Do you want to proceed?", "Tab to amend")
@@ -116,12 +150,16 @@ def permission(*_):
 signal.signal(signal.SIGUSR1, permission)
 def redraw_question(*_):
     notices = ("Fixture pane update",) * 8 if os.path.exists(trace + ".hide-footer") else ()
-    frame("Fixture reconnect notice", "Fixture picker", "Chat about this", footer, *notices)
+    frame("Fixture reconnect notice", *single_question(), *notices)
 
 
 signal.signal(signal.SIGUSR2, redraw_question)
 if kind == "question":
-    frame("Fixture picker", "Chat about this", footer)
+    frame(*single_question())
+elif kind == "tabbed":
+    signal.signal(signal.SIGUSR2, tabbed_question)
+    signal.signal(signal.SIGWINCH, tabbed_question)
+    tabbed_question()
 elif kind == "quoted":
     composer(history=("❯ Chat about this · Enter to select · Esc to cancel",))
 elif kind == "ambiguous-quote":
@@ -182,6 +220,14 @@ wait_for_pane "$idle" idle 'fixture footer'
 new_pane() {
   local name=$1 kind=$2 label=$3 pane
   pane=$(tmux new-window -d -P -F '#{pane_id}' claude -I "$work/pane.py" "$kind" "$work/$name.keys")
+  wait_for_pane "$pane" "$name" "$label"
+  printf '%s\n' "$pane"
+}
+
+new_tabbed_pane() {
+  local name=$1 kind=${2:-tabbed} label=${3:-$'Esc to\ncancel'} pane
+  pane=$(tmux new-session -d -P -F '#{pane_id}' -x 54 -y 28 \
+    claude -I "$work/pane.py" "$kind" "$work/$name.keys")
   wait_for_pane "$pane" "$name" "$label"
   printf '%s\n' "$pane"
 }
@@ -380,6 +426,114 @@ SUPERVISOR_QUESTION_MIN=0 watch "$changing" > "$work/changing"
 no_key 'permission visible at the final capture'
 [[ ! -s $work/changing.keys ]] || fail 'the late permission prompt received bytes'
 passed 'permission before or at the final pane capture receives no Escape'
+
+watch "$idle" > "$work/clear-attempted"
+tabbed=$(new_tabbed_pane timer)
+tabbed_pid=$(tmux display-message -p -t "$tabbed" '#{pane_pid}')
+watch "$tabbed" > "$work/tabbed-start"
+[[ -f $state/question ]] || fail 'narrow tabbed question did not arm the timer'
+read -r id since status < "$state/question"
+[[ $since == "$FIXTURE_NOW" && $status == waiting ]] || fail 'narrow tabbed timer did not start'
+
+redraw_tabbed() {
+  local attempt observation
+  printf '%s\n' "$1" > "$work/timer.keys.frame"
+  kill -USR2 "$tabbed_pid"
+  wait_for_pane "$tabbed" timer "$2"
+  for ((attempt=0; attempt<50; attempt++)); do
+    observation=$(watch "$tabbed" --check)
+    [[ $observation == 'pane=question '* ]] && break
+    sleep 0.02
+  done
+  [[ $observation == 'pane=question '* ]] || fail "tabbed redraw left $observation"
+  FIXTURE_NOW=$((FIXTURE_NOW + 60))
+  stamp last-round 0
+  watch "$tabbed" > "$work/tabbed-redrawn"
+  [[ -f $state/question ]] || fail 'tabbed redraw removed the timer'
+  read -r current current_since status < "$state/question"
+  no_key 'tabbed redraw before timeout'
+}
+
+redraw_tabbed 'history' 'More text above the dialog'
+[[ $current == "$id" && $current_since == "$since" ]] || fail 'conversation change restarted the timer'
+passed 'conversation changes leave the question timer running'
+redraw_tabbed 'history status' 'agents'
+[[ $current == "$id" && $current_since == "$since" ]] || fail 'status change restarted the timer'
+passed 'status changes leave the question timer running'
+redraw_tabbed 'history status highlight' '❯ 2. Sample B'
+[[ $current != "$id" && $current_since == "$FIXTURE_NOW" ]] || fail 'highlight change did not restart the timer'
+passed 'moving the highlight restarts the question timer'
+rc=0
+SUPERVISOR_TMUX_SOCKET=$socket "$here/relay-pane.sh" --escape-question "$tabbed" "$id" > "$work/old-highlight" || rc=$?
+[[ $rc == 1 ]] || fail 'the final capture accepted an earlier state of the question'
+no_key 'stale question fingerprint'
+passed 'the final capture refuses Escape after the question changes'
+
+id=$current
+redraw_tabbed 'history status highlight tab' 'Which size should we use?'
+[[ $current != "$id" && $current_since == "$FIXTURE_NOW" ]] || fail 'tab change did not restart the timer'
+passed 'switching tabs restarts the question timer'
+id=$current
+redraw_tabbed 'history status highlight tab answered' '☒ Color'
+[[ $current != "$id" && $current_since == "$FIXTURE_NOW" ]] || fail 'answer change did not restart the timer'
+passed 'recording an answer restarts the question timer'
+id=$current
+redraw_tabbed 'history status highlight tab answered word-spacing' '1. Sample A B'
+[[ $current != "$id" && $current_since == "$FIXTURE_NOW" ]] ||
+  fail 'different question content with the same non-space characters reused the timer'
+passed 'a change to meaningful spaces starts a new timer'
+
+unanswered=$(new_tabbed_pane unanswered)
+watch "$unanswered" > "$work/unanswered-start"
+[[ -f $state/question ]] || fail 'unanswered tabbed timer did not start'
+read -r id since status < "$state/question"
+[[ $since == "$FIXTURE_NOW" && $status == waiting ]] || fail 'unanswered tabbed timer was not armed'
+FIXTURE_NOW=$((since + 29 * 60))
+stamp last-round 0
+watch "$unanswered" > "$work/unanswered-young"
+no_key 'young tabbed dialog'
+FIXTURE_NOW=$((since + 30 * 60))
+stamp last-round 0
+watch "$unanswered" > "$work/unanswered-expired"
+watch "$unanswered" > "$work/unanswered-again"
+FIXTURE_NOW=$((since + 60 * 60))
+stamp last-round 0
+watch "$unanswered" > "$work/unanswered-much-later"
+[[ $(cat "$work/unanswered-expired") == 'sent Escape to the unanswered question dialog' &&
+   $(wc -l < "$work/sends") == 1 ]] || fail 'expired tabbed dialog Escape was absent or repeated'
+cmp -s "$work/unanswered.keys" <(printf '\033') || fail 'expired tabbed dialog did not receive exactly one Escape'
+passed 'an unanswered tabbed dialog at 54 columns receives exactly one Escape at the timeout'
+: > "$work/sends"
+
+watch "$idle" > "$work/after-unanswered"
+resized=$(new_tabbed_pane resized)
+watch "$resized" > "$work/before-resize"
+[[ -f $state/question ]] || fail 'the question did not start timing before the resize'
+read -r id since status < "$state/question"
+[[ $status == waiting ]] || fail 'the question was not waiting before the resize'
+FIXTURE_NOW=$((since + 20 * 60))
+stamp last-round 0
+tmux resize-window -t "$resized" -x 80 -y 28
+wait_for_pane "$resized" resized 'Enter to select · Tab/Arrow keys to navigate · Esc to cancel'
+[[ $(watch "$resized" --check) == 'pane=question '* ]] || fail 'the resized pane lost question mode'
+watch "$resized" > "$work/after-resize"
+[[ -f $state/question ]] || fail 'the question did not start timing at the new width'
+read -r current current_since status < "$state/question"
+[[ $current != "$id" && $current_since == "$FIXTURE_NOW" && $status == waiting ]] ||
+  fail 'the changed visible dialog did not start a fresh interval'
+FIXTURE_NOW=$((current_since + 29 * 60))
+stamp last-round 0
+watch "$resized" > "$work/resized-young"
+no_key 'the resized question before its timeout'
+FIXTURE_NOW=$((current_since + 30 * 60))
+stamp last-round 0
+watch "$resized" > "$work/resized-expired"
+watch "$resized" > "$work/resized-again"
+[[ $(cat "$work/resized-expired") == 'sent Escape to the unanswered question dialog' &&
+   $(wc -l < "$work/sends") == 1 ]] || fail 'the resized question did not receive one Escape at its timeout'
+cmp -s "$work/resized.keys" <(printf '\033') || fail 'the resized question did not receive exactly one Escape'
+passed 'a resized question remains recognizable and closes once after staying unchanged'
+: > "$work/sends"
 
 SUPERVISOR_STANDBY_TARGET=standby.invalid watch "$idle" > "$work/push"
 [[ -s $work/ssh && ! -s $work/push && $(cat "$remote_state/primary-alive") == "$FIXTURE_NOW" ]] ||
