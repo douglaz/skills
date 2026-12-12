@@ -31,5 +31,6 @@
   a folder outside git, or one named with `path:`, is copied whole into the nix
   store on every call.
 
-Gate for this repo: `./check.sh`
+Gate for this repo: `./check.sh --fast BASE` blocks local work. Run the full `./check.sh`
+on the same candidate beside the review.
 <!-- end-agent-discipline -->

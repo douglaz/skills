@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""Offline tests of the gate with real Git changes and stub test executables."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+
+ROOT = Path(__file__).resolve().parent
+INSTALL = "install.test"
+FAST_GATE = "check-fast.test"
+TRACKER = "check-tracker.test"
+TRACKER_EXPORT = ".beads/issues.jsonl"
+FASTLANE = "skills/fastlane/scripts/fastlane.test"
+COPA = "skills/copa-booking/scripts/copa.test"
+BROWSER = "skills/browser-vm/scripts/browser-vm.test"
+PDF = "skills/pdf-to-kindle-epub/scripts/pdf2epub.test"
+SUPERVISOR = "skills/session-supervisor/scripts/session-supervisor.test"
+WATCHDOG = "skills/session-supervisor/scripts/watchdog.test"
+COPA_SOURCE = "skills/copa-booking/scripts/sample"
+BROWSER_SOURCE = "skills/browser-vm/scripts/sample"
+UNTESTED = "skills/galtland-architecture/references/sample.md"
+ALL_TESTS = {
+    INSTALL, TRACKER, FAST_GATE, FASTLANE, COPA, BROWSER, PDF, SUPERVISOR, WATCHDOG,
+    "skills/cfastlane/scripts/cfastlane.test",
+    "skills/cfastlane/scripts/closeout.test",
+    "skills/fastlane/scripts/decision-panel.test",
+    "skills/fastlane/scripts/file-followups.test",
+    "skills/pr-with-codex-bot-review/scripts/bot-gate.test",
+    "skills/pr-with-codex-bot-review/scripts/gate-and-merge.test",
+    "skills/pr-with-codex-bot-review/scripts/pr-watch.test",
+    "skills/lnd-payments/scripts/lnpay.test",
+    "skills/token-ledger/scripts/token_ledger.test",
+}
+
+
+class FastGateTest(unittest.TestCase):
+    def setUp(self):
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        root = Path(fixture.name)
+        self.repo = root / "repo"
+        self.repo.mkdir()
+        self.ran = root / "ran"
+        self.ran.mkdir()
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.pop("CHECK_FAST_BUDGET_SECONDS", None)
+        self.env.update(HOME=str(root / "home"), XDG_CONFIG_HOME=str(root / "config"),
+                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
+                        GIT_AUTHOR_NAME="Fixture", GIT_COMMITTER_NAME="Fixture",
+                        GIT_AUTHOR_EMAIL="fixture", GIT_COMMITTER_EMAIL="fixture",
+                        TEST_RAN=str(self.ran))
+        for path in ("check.sh", "check-map.tsv"):
+            shutil.copy2(ROOT / path, self.repo / path)
+        for number, test in enumerate(sorted(ALL_TESTS)):
+            self.stub(test, number)
+        for path in (COPA_SOURCE, BROWSER_SOURCE, UNTESTED, "README.md", "install.sh",
+                     "skills/galtland-architecture/SKILL.md"):
+            self.write(path, "original\n")
+        self.write(".gitignore", "skills/*-workspace/\n")
+        self.git("init", "-q")
+        self.git("config", "diff.renames", "true")
+        self.git("add", "--all")
+        self.git("commit", "-qm", "base")
+        self.base = self.git("rev-parse", "HEAD").strip()
+
+    def write(self, path, text):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    def stub(self, path, number, status=0, delay=0):
+        script = f"#!/bin/sh\nprintf '%s\\n' '{path}' > \"$TEST_RAN/{number}\"\n"
+        if delay:
+            script += f"sleep {delay}\n"
+        self.write(path, script + f"exit {status}\n").chmod(0o755)
+
+    def git(self, *args):
+        return subprocess.run(("git", *args), cwd=self.repo, env=self.env,
+                              text=True, check=True, capture_output=True).stdout
+
+    def run_gate(self, *args, env=None):
+        return subprocess.run(("./check.sh", *args), cwd=self.repo, env=self.env | (env or {}),
+                              capture_output=True, text=True)
+
+    def assert_gate(self, expected, status=0, env=None):
+        result = self.run_gate("--fast", self.base, env=env)
+        details = result.stdout + result.stderr
+        self.assertEqual(result.returncode, status, details)
+        actual = {marker.read_text().strip() for marker in self.ran.iterdir()}
+        self.assertEqual(actual, expected, details)
+        self.assertEqual(self.selection(result.stdout), expected, details)
+        self.assertIn("Checking whitespace with git diff --check", result.stdout)
+        self.assertRegex(result.stdout, r"Total wall time: \d+\.\d{3} seconds")
+        return result
+
+    @staticmethod
+    def selection(stdout):
+        return {line.removeprefix("Selected: ").split("\t", 1)[0]
+                for line in stdout.splitlines() if line.startswith("Selected: ")}
+
+    def assert_fallback(self, reason):
+        result = self.assert_gate(ALL_TESTS)
+        self.assertIn(f"Fallback to full gate: {reason}", result.stdout)
+        return result
+
+    def test_own_skill_uses_only_its_tests(self):
+        self.write(COPA_SOURCE, "changed\n")
+        result = self.assert_gate({COPA})
+        self.assertIn(f"Selected: {COPA}\town skill changed: {COPA_SOURCE!r}", result.stdout)
+
+    def test_shared_supervisor_scripts_select_both_local_files(self):
+        self.write("skills/session-supervisor/scripts/shared", "untracked\n")
+        self.assert_gate({SUPERVISOR, WATCHDOG})
+
+    def test_cross_skill_rule_adds_installer_and_linked_test(self):
+        path = "skills/pr-with-codex-bot-review/SKILL.md"
+        self.write(path, "new documentation\n")
+        pr_tests = {test for test in ALL_TESTS if test.startswith("skills/pr-with-codex-bot-review/")}
+        result = self.assert_gate(pr_tests | {INSTALL, FASTLANE})
+        self.assertIn(f"Fastlane checks the PR pre-review commands and flags: {path!r}", result.stdout)
+
+    def test_pr_script_also_selects_packet_closeout(self):
+        path = "skills/pr-with-codex-bot-review/scripts/confirm-landing"
+        self.write(path, "untracked\n")
+        pr_tests = {test for test in ALL_TESTS if test.startswith("skills/pr-with-codex-bot-review/")}
+        result = self.assert_gate(pr_tests | {"skills/cfastlane/scripts/closeout.test"})
+        self.assertIn(f"Packet closeout exercises the PR watch, merge and landing scripts: {path!r}",
+                      result.stdout)
+
+    def test_tracker_export_selects_only_its_check(self):
+        self.write(TRACKER_EXPORT, '{"id":"one","status":"open"}\n')
+        result = self.assert_gate({TRACKER})
+        self.assertIn(f"Tracker check validates the export format, IDs and statuses: {TRACKER_EXPORT!r}",
+                      result.stdout)
+
+    def test_tracker_checker_changes_run_its_regressions(self):
+        self.stub(FAST_GATE, sorted(ALL_TESTS).index(FAST_GATE), status=7)
+        self.git("add", "--", FAST_GATE)
+        self.git("commit", "-qm", "simulate a failing checker regression")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        with (self.repo / TRACKER).open("a", encoding="utf-8") as checker:
+            checker.write("# checker changed\n")
+        result = self.assert_gate({TRACKER, FAST_GATE}, status=1)
+        self.assertIn(f"{FAST_GATE} (exit 7)", result.stdout)
+
+    def test_unknown_path_falls_back_even_with_a_mapped_change(self):
+        self.write(COPA_SOURCE, "changed\n")
+        self.write("unknown\npath", "untracked\n")
+        self.assert_fallback("unmapped path: 'unknown\\npath'")
+
+    def test_unrecognized_skill_directory_falls_back_even_with_a_mapped_change(self):
+        self.write(COPA_SOURCE, "changed\n")
+        unknown_path = "skills/coppa-booking/notes.md"
+        self.write(unknown_path, "untracked\n")
+        self.assert_fallback(f"unmapped path: {unknown_path!r}")
+
+    def test_installer_falls_back(self):
+        self.write("install.sh", "updated\n")
+        self.assert_fallback("installer changed: 'install.sh'")
+
+    def test_gate_falls_back(self):
+        path = self.repo / "check.sh"
+        with path.open("a", encoding="utf-8") as script:
+            script.write("\n# changed gate\n")
+        self.assert_fallback("gate changed: 'check.sh'")
+
+    def test_map_falls_back(self):
+        with (self.repo / "check-map.tsv").open("a", encoding="utf-8") as mapping:
+            mapping.write("# changed map\n")
+        self.assert_fallback("gate map changed: 'check-map.tsv'")
+
+    def test_known_paths_without_checks_fall_back(self):
+        self.write(UNTESTED, "changed\n")
+        self.assert_fallback(f"no tests matched: {UNTESTED!r}")
+
+    def test_empty_change_falls_back(self):
+        self.assert_fallback("no changed paths and no tests selected")
+
+    def test_full_gate_runs_every_file_without_the_map(self):
+        (self.repo / "check-map.tsv").unlink()
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({marker.read_text().strip() for marker in self.ran.iterdir()}, ALL_TESTS)
+
+    def test_ignored_scratch_tests_do_not_run_in_either_gate(self):
+        self.stub("skills/eval-workspace/scripts/smoke.test", len(ALL_TESTS), status=7)
+        for args in ((), ("--fast", self.base)):
+            with self.subTest(args=args):
+                for marker in self.ran.iterdir():
+                    marker.unlink()
+                result = self.run_gate(*args)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual({marker.read_text().strip() for marker in self.ran.iterdir()}, ALL_TESTS)
+
+    def test_sparse_checkout_cannot_pass_without_running_tracked_tests(self):
+        included = sorted({str(Path(test).parents[1]) for test in ALL_TESTS
+                           if test.startswith("skills/") and test != PDF})
+        self.git("sparse-checkout", "set", "--cone", "--", *included, "skills/galtland-architecture")
+        self.assertFalse((self.repo / PDF).exists())
+        self.assertEqual(self.git("ls-files", "-t", "--", PDF).strip(), f"S {PDF}")
+        for args in ((), ("--fast", self.base)):
+            with self.subTest(args=args):
+                result = self.run_gate(*args)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{PDF} (exit 1)", result.stdout)
+
+    def test_rename_selects_source_and_destination_skills(self):
+        dest = "skills/browser-vm/scripts/renamed sample"
+        self.git("mv", COPA_SOURCE, dest)
+        result = self.assert_gate({COPA, BROWSER})
+        self.assertIn(f"Selected: {COPA}\town skill changed: {COPA_SOURCE!r}", result.stdout)
+        self.assertIn(f"Selected: {BROWSER}\town skill changed: {dest!r}", result.stdout)
+
+    def test_renamed_test_runs_at_its_new_path_in_both_gates(self):
+        dest = "skills/pdf-to-kindle-epub/scripts/epub.test"
+        self.git("mv", PDF, dest)
+        self.stub(dest, sorted(ALL_TESTS).index(PDF))
+        result = self.assert_gate({dest})
+        self.assertIn(f"Selected: {dest}\town skill changed: {dest!r}, own skill changed: {PDF!r}",
+                      result.stdout)
+        for marker in self.ran.iterdir():
+            marker.unlink()
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({marker.read_text().strip() for marker in self.ran.iterdir()},
+                         (ALL_TESTS - {PDF}) | {dest})
+
+    def test_committed_deletion_selects_its_skill(self):
+        self.git("rm", "-q", "--", COPA_SOURCE)
+        self.git("commit", "-qm", "remove specimen")
+        self.assert_gate({COPA})
+
+    def test_staged_and_untracked_changes_select_both_skills(self):
+        self.write(COPA_SOURCE, "changed\n")
+        self.git("add", COPA_SOURCE)
+        self.write("skills/browser-vm/scripts/new sample", "untracked\n")
+        self.assert_gate({COPA, BROWSER})
+
+    def test_historical_selection_ignores_the_worktree_and_runs_no_checks(self):
+        self.write(COPA_SOURCE, "changed\n")
+        self.git("commit", "-qam", "change specimen")
+        self.write(BROWSER_SOURCE, "different\n")
+        self.write("check-map.tsv.extra", "untracked\n")
+        self.stub("skills/copa-booking/scripts/untracked.test", len(ALL_TESTS), status=7)
+        result = self.run_gate("--select", self.base, "HEAD")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.selection(result.stdout), {COPA})
+        self.assertEqual(list(self.ran.iterdir()), [])
+        self.assertNotIn("Checking whitespace", result.stdout)
+
+    def test_selected_failure_fails_the_gate(self):
+        self.stub(COPA, sorted(ALL_TESTS).index(COPA), status=7)
+        result = self.assert_gate({COPA}, status=1)
+        self.assertIn(f"{COPA} (exit 7)", result.stdout)
+        self.assertIn("Selected tests failed.", result.stderr)
+
+    def test_new_skill_test_can_fail_the_fast_gate(self):
+        new_test = "skills/copa-booking/scripts/regression.test"
+        self.stub(new_test, len(ALL_TESTS), status=7)
+        result = self.assert_gate({COPA, new_test}, status=1)
+        self.assertIn(f"{new_test} (exit 7)", result.stdout)
+
+    def test_new_skill_selects_its_own_test_without_a_fallback(self):
+        sample = "skills/example/scripts/sample"
+        new_test = "skills/example/scripts/example.test"
+        self.write(sample, "new skill script\n")
+        self.git("add", "--", sample)
+        self.stub(new_test, len(ALL_TESTS))
+        result = self.assert_gate({new_test})
+        self.assertNotIn("Fallback", result.stdout)
+
+    def test_over_budget_has_a_distinct_failure_status(self):
+        result = self.run_gate("--fast", self.base, env={"CHECK_FAST_BUDGET_SECONDS": "0"})
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertIn("Over budget:", result.stderr)
+
+    def test_deadline_stops_waiting_for_a_running_test(self):
+        self.stub(COPA, sorted(ALL_TESTS).index(COPA), delay=4)
+        started = time.monotonic()
+        result = self.assert_gate({COPA}, status=124, env={"CHECK_FAST_BUDGET_SECONDS": "2"})
+        self.assertNotIn(f"{COPA} (exit 0)", result.stdout)
+        self.assertLess(time.monotonic() - started, 3.5, result.stdout + result.stderr)
+
+    def test_whitespace_errors_fail_even_when_tests_pass(self):
+        self.write(COPA_SOURCE, "dirty committed line \n")
+        self.git("commit", "-qam", "add whitespace")
+        self.write(BROWSER_SOURCE, "dirty staged line \n")
+        self.git("add", BROWSER_SOURCE)
+        self.write(BROWSER_SOURCE, "dirty unstaged line \n")
+        self.write("skills/copa-booking/scripts/new sample", "dirty untracked line \n")
+        result = self.assert_gate({COPA, BROWSER}, status=1)
+        for layer in ("committed", "staged", "unstaged", "untracked"):
+            self.assertIn(f"+dirty {layer} line", result.stdout)
+        self.assertIn("Whitespace check failed.", result.stderr)
+
+
+class TrackerCheckTest(unittest.TestCase):
+    def check_export(self, records):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "export.jsonl"
+            path.write_text(records, encoding="utf-8")
+            return subprocess.run((ROOT / TRACKER, path), capture_output=True, text=True)
+
+    def test_valid_tracker_export_passes(self):
+        result = self.check_export('{"id":"one","status":"open"}\n\n{"id":"two","status":"closed"}\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("2 records checked", result.stdout)
+
+    def test_malformed_tracker_line_fails(self):
+        result = self.check_export('{"id":"one","status":"open"}\n{"id":\n')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("line 2 must be valid JSON", result.stderr)
+
+    def test_non_json_constants_fail(self):
+        result = self.check_export('{"id":"one","status":"open","other":NaN}\n')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("line 1 must be valid JSON", result.stderr)
+
+    def test_duplicate_tracker_id_fails(self):
+        result = self.check_export('{"id":"one","status":"open"}\n{"id":"one","status":"closed"}\n')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("line 2 has a duplicate id", result.stderr)
+
+    def test_non_object_tracker_line_fails(self):
+        result = self.check_export('[{"id":"one","status":"open"}]\n')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("line 1 must be a JSON object", result.stderr)
+
+    def test_missing_or_blank_tracker_id_fails(self):
+        for record in ('{"status":"open"}\n', '{"id":" ","status":"open"}\n'):
+            with self.subTest(record=record):
+                result = self.check_export(record)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("line 1 must have a non-empty string id", result.stderr)
+
+    def test_unknown_tracker_status_fails(self):
+        result = self.check_export('{"id":"one","status":"unknown"}\n')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("line 1 must have status open or closed", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
