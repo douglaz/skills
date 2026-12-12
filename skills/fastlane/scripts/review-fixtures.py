@@ -282,6 +282,8 @@ def capture(launcher, label, mode_switch="auto", base=base_oid, decision=False,
             small_tmp=False, detected_mode=None):
     shutil.rmtree(launch, ignore_errors=True)
     (launch / "active").mkdir(parents=True)
+    # The brief and the seat outputs can sit in different fixture lanes.
+    (launch / "waits").touch()
     (launch / "free-kb").write_text("104857600\n")
     (launch / "clock").write_text(f"{int(LAUNCH_START.timestamp())}\n")
     brief_dir.mkdir(exist_ok=True)

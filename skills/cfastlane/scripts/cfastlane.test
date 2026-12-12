@@ -16,8 +16,9 @@ ok() { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
-mkdir -p "$WORK/bin" "$WORK/fl" "$WORK/home"
+mkdir -p "$WORK/bin" "$WORK/fl" "$WORK/home" "$WORK/review-markers"
 export HOME="$WORK/home"
+export CFASTLANE_REVIEW_MARKER_DIR="$WORK/review-markers"
 CFASTLANE_TEST_DATE=$(command -v date)
 export CFASTLANE_TEST_DATE
 cat > "$WORK/bin/date" <<'STUB'
@@ -1662,6 +1663,17 @@ check "a successful seat-only retry of a partial launch asks for a full panel fo
 
 review_fixture
 review_brief
+mkdir -p "$FIX/clone/.git" "$FIX/clone/skills/sample" "$FIX/install-bin"
+echo stub > "$FIX/clone/skills/sample/SKILL.md"
+cp "$HERE/../../../install.sh" "$FIX/clone/install.sh"
+echo '# Different installer revision.' >> "$FIX/clone/install.sh"
+printf '#!/bin/sh\n[ "$1" = -C ] && [ "$3 $4" = "pull --ff-only" ]\n' > "$FIX/install-bin/git"
+chmod +x "$FIX/install-bin/git"
+install_during_review() {
+  HOME="$FIX/install-home" PATH="$FIX/install-bin:$PATH" timeout 10 bash "$HERE/../../../install.sh" \
+    --dir "$FIX/clone" --target claude sample
+}
+warning='WARNING: A cfastlane review is being launched. Its record may name the wrong launcher version.'
 mkfifo "$FIX/release"
 REVIEW_STUB_OUTCOME=hold sh "$HERE/review.sh" "$FIX/pkt" opus sol > "$FIX/review.out" &
 launcher=$!
@@ -1672,11 +1684,54 @@ done
 check "a confirmed reader is recorded while the launcher is still starting later seats" \
   'kill -0 "$launcher" && grep -Fq "started stub -> $FIX/pkt/review/opus" "$FIX/review.out" &&
    grep -Fq "\"number\": 1" "$FIX/pkt/review-launches.jsonl"'
+out=$(install_during_review 2>&1); RC=$?
+check "the install finishes successfully while the review launch is held" \
+  '[ "$RC" = 0 ] && [ -L "$FIX/install-home/.claude/skills/sample" ] && kill -0 "$launcher"'
+check "an active review launch warns once even when the installer re-execs" \
+  'grep -q "re-executing the clone" <<<"$out" && [ "$(grep -Fxc "$warning" <<<"$out")" = 1 ]'
+HOME="$FIX/install-home" PATH="$FIX/install-bin:$PATH" python3 -I - \
+  "$HERE/../../../install.sh" "$FIX/clone" <<'PY'
+import os
+import subprocess
+import sys
+
+read_end, write_end = os.pipe()
+os.close(read_end)
+try:
+    result = subprocess.run(
+        ["bash", sys.argv[1], "--dir", sys.argv[2], "--target", "claude", "sample"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=write_end, timeout=10,
+    )
+finally:
+    os.close(write_end)
+if result.returncode:
+    sys.exit(f"installer exited {result.returncode} with a closed warning pipe")
+PY
+RC=$?
+check "a closed warning pipe does not stop the install" '[ "$RC" = 0 ]'
 # Open both ends so a failed launcher cannot leave the fixture waiting for a reader.
 exec {release}<>"$FIX/release"
 printf 'release\n' >&"$release"
-wait "$launcher"
+wait "$launcher"; RC=$?
 exec {release}>&-
+out=$(install_during_review 2>&1); rc=$?
+check "a finished review launch leaves the installer quiet" \
+  '[ "$RC" = 0 ] && [ "$rc" = 0 ] && [[ "$out" != *"$warning"* ]]' "exit $rc: $out"
+markers=$CFASTLANE_REVIEW_MARKER_DIR
+touch "$markers/cfastlane-review.stale"
+mkfifo "$markers/cfastlane-review.fifo"
+out=$(install_during_review 2>"$FIX/install.err"); RC=$?
+check "the installer ignores an unlocked marker and a nonregular marker" \
+  '[ "$RC" = 0 ] && [ ! -s "$FIX/install.err" ]' "exit $RC: $(cat "$FIX/install.err")"
+unreadable="$markers/cfastlane-review.unreadable"
+exec {unreadable_lock}>"$unreadable" || exit 1
+flock -x "$unreadable_lock" && chmod 000 "$unreadable" || exit 1
+if [[ ! -r "$unreadable" ]]; then
+  out=$(install_during_review 2>"$FIX/install.err"); RC=$?
+  check "the installer ignores a locked marker it cannot read" \
+    '[ "$RC" = 0 ] && [ ! -s "$FIX/install.err" ]'
+fi
+exec {unreadable_lock}>&-
 
 review_fixture
 git init -q "$FIX/wt/src/nested"

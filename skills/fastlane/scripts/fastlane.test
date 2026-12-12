@@ -9,7 +9,8 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+OUTSIDE_BRIEF=
+trap 'rm -rf "$WORK"; if [[ -n "$OUTSIDE_BRIEF" ]]; then rm -rf "$OUTSIDE_BRIEF"; fi' EXIT
 PASS=0; FAIL=0
 unset FASTLANE_SEATS  # the default seats unless a check sets the switch
 
@@ -202,10 +203,41 @@ check "a running wait.sh keeps the unit's line, with its own deadline" \
   '[ "$(grep -c "fl-i3-live" <<<"$during")" = 1 ] && [[ "$during" =~ ^tests\ \|\ fl-i3-live\ \|\ .*/i1/live/exit\ \|\ $ISO$ ]]' "during: $during"
 check "a wait.sh stopped by a signal removes its line" '! grep -q "fl-i3-live" "$FIX/lane/waits"' "$(cat "$FIX/lane/waits")"
 
+outside_scratch() {
+  local root ancestor
+  for root in "$1" "$HERE" /tmp; do
+    root=$(cd "$root" && pwd -P) || continue
+    ancestor=$root
+    while [[ $ancestor != / && ! -f "$ancestor/waits" ]]; do
+      ancestor=$(dirname "$ancestor")
+    done
+    [[ ! -f "$ancestor/waits" ]] || continue
+    mktemp -d "$root/fastlane-outside.XXXXXX" && return
+  done
+  echo "no writable scratch directory outside a lane" >&2
+  return 1
+}
+
+launch_outside() (
+  scratch=$1 unit=$2
+  output=$(outside_scratch "$scratch") || exit 1
+  trap 'rm -rf "$output"' EXIT
+  cd "$FIX" || exit 1
+  env TMPDIR="$scratch" FASTLANE_CWD="$FIX" "$LU" "$unit" "$output/x" -- /bin/true || exit
+  [[ -f "$output/x/unit" && ! -e "$output/x/record" ]]
+)
+
 new_fix
-(cd "$FIX" && mkdir -p elsewhere && env FASTLANE_CWD="$FIX" "$LU" fl-x "$FIX/elsewhere/x" -- /bin/true) > "$FIX/launch.out" 2>&1; rc=$?
+mkdir -p "$FIX/elsewhere" "$FIX/outer/scratch"
+launch_outside "$FIX/elsewhere" fl-x > "$FIX/launch.out" 2>&1; rc=$?
 check "outside a lane folder a launch still starts, and writes no record" \
-  '[ "$rc" = 0 ] && [ ! -e "$FIX/elsewhere/x/record" ] && [ ! -s "$FIX/lane/waits" ]' "rc $rc: $(cat "$FIX/launch.out")"
+  '[ "$rc" = 0 ] && [ ! -s "$FIX/lane/waits" ]' "rc $rc: $(cat "$FIX/launch.out")"
+printf 'fixture | - | /fixture/exit | 2099-01-01T00:00Z\n' > "$FIX/outer/waits"
+cp "$FIX/outer/waits" "$FIX/outer.before"
+launch_outside "$FIX/outer/scratch" fl-nested > "$FIX/launch.out" 2>&1; rc=$?
+check "nested TMPDIR keeps the outside fixture out of the lane and leaves the outer record alone" \
+  '[ "$rc" = 0 ] && cmp -s "$FIX/outer.before" "$FIX/outer/waits" && [ ! -e "$FIX/outer/waits.lock" ]' \
+  "rc $rc: $(cat "$FIX/launch.out"); record: $(cat "$FIX/outer/waits")"
 
 # --- the busy check ----------------------------------------------------------------------------
 new_fix
@@ -257,11 +289,16 @@ out=$( (cd "$FIX/lane" && env FASTLANE_CWD="$FIX/lane" FASTLANE_MIN_FREE_GB=30 "
 check "a lane's lower floor (FASTLANE_MIN_FREE_GB=30) lets the same launch start" '[ "$rc" = 0 ]' "rc $rc: $out"
 
 # --- panel seats and grok availability ---------------------------------------------------------
+printf 'fixture | - | /fixture/exit | 2099-01-01T00:00Z\n' > "$WORK/waits"
+cp "$WORK/waits" "$WORK/waits.before"
 if python3 -I "$HERE/review-fixtures.py" "$HERE" "$WORK"; then
   ok "external review mode and the captured internal commands"
 else
   bad "external review mode and the captured internal commands"
 fi
+check "captured review and decision launches leave the outer wait record alone" \
+  'cmp -s "$WORK/waits.before" "$WORK/waits" && [ ! -e "$WORK/waits.lock" ]' "$(cat "$WORK/waits")"
+rm -f "$WORK/waits" "$WORK/waits.lock"
 
 new_fix
 echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
@@ -397,9 +434,14 @@ check "neon named on the command line seats it (the proof's opus neon review)" \
 # agy's workspace is the worktree and --add-dir folders: neon gets the brief's lane folder, else its folder.
 for where in i3 i3/deep elsewhere; do
   new_fix
-  echo good > "$FIX/probe-mode"; mkdir -p "$FIX/lane/$where" "$FIX/elsewhere"
-  brief=$FIX/lane/$where/review-brief.md want=$FIX/lane
-  if [ "$where" = elsewhere ]; then brief=$FIX/elsewhere/review-brief.md want=$FIX/elsewhere; fi
+  echo good > "$FIX/probe-mode"
+  if [ "$where" = elsewhere ]; then
+    OUTSIDE_BRIEF=$(outside_scratch "$WORK") || exit 1
+    brief=$OUTSIDE_BRIEF/review-brief.md want=$OUTSIDE_BRIEF
+  else
+    mkdir -p "$FIX/lane/$where"
+    brief=$FIX/lane/$where/review-brief.md want=$FIX/lane
+  fi
   echo brief > "$brief"
   "$HERE/review.sh" "$FIX/lane" "$brief" "$FIX/lane/review" reach neon > "$FIX/review.out" 2>&1; rc=$?
   check "a brief in $where gives neon --add-dir $want, never a folder above it" \
@@ -650,13 +692,24 @@ for engine in claude-opus CLAUDE codex2; do
   check "an unknown implementer engine ($engine) is refused and starts nothing" \
     '[ "$rc" = 2 ] && grep -q "FASTLANE_IMPL_ENGINE must be codex or claude" "$FIX/launch.out" && [ "$(wc -l < "$FIX/runs")" = "$runs_before" ] && [ ! -e "$FIX/lane/i1/impl-$engine" ]' "rc $rc: $(cat "$FIX/launch.out")"
 done
-(cd "$FIX/lane" && env FASTLANE_IMPL_ENGINE=claude FASTLANE_TESTS=on "$HERE/implement.sh" "$FIX/lane" i1/task.md i1/impl-claude fl-i1-claude 900) > "$FIX/launch.out" 2>&1; rc=$?
+mkdir -p "$WORK/codex-path"
+(cd "$FIX/lane" && env PATH="$WORK/codex-path:$PATH" FASTLANE_ARGV_LOG="$FIX/claude-argv" \
+  FASTLANE_IMPL_ENGINE=claude FASTLANE_TESTS=on "$HERE/implement.sh" "$FIX/lane" i1/task.md i1/impl-claude fl-i1-claude 900) > "$FIX/launch.out" 2>&1; rc=$?
 CLAUDE_RUN=$(tail -n 1 "$FIX/runs")
 check "FASTLANE_IMPL_ENGINE=claude runs Opus at effort high in the same capped unit" \
   '[ "$rc" = 0 ] && [[ "$CLAUDE_RUN" == *"--unit=fl-i1-claude "*"--working-directory=$FIX/lane "*"MemoryMax=16G -p MemorySwapMax=0 -p OOMPolicy=continue -p StandardInput=null -p StandardOutput=file:$FIX/lane/i1/impl-claude/answer.md -p StandardError=file:$FIX/lane/i1/impl-claude/err"* ]] &&
    [[ "$CLAUDE_RUN" == *" -u CLAUDE_CODE_AUTO_COMPACT_WINDOW BASH_MAX_TIMEOUT_MS=3600000 "*"timeout 900 "*"claude -p Read the task file $FIX/lane/i1/task.md"*" --model claude-opus-5-5 --effort high --dangerously-skip-permissions --strict-mcp-config --mcp-config"* ]]' "rc $rc: $CLAUDE_RUN"
-check "the Claude implementer keeps its transcript and the long-session cache" \
-  '[[ "$CLAUDE_RUN" != *"--no-session-persistence"* && "$CLAUDE_RUN" != *"CLAUDE_CODE_PROMPT_CACHE_TTL"* && "$CLAUDE_RUN" != *"codex"* ]]' "$CLAUDE_RUN"
+claude_command=
+if [[ -s "$FIX/claude-argv" ]] && mapfile -d '' -t launch_argv < "$FIX/claude-argv"; then
+  for ((arg = 0; arg + 2 < ${#launch_argv[@]}; arg++)); do
+    if [[ ${launch_argv[arg]} == */timeout && ${launch_argv[arg + 1]} == 900 ]]; then
+      claude_command=${launch_argv[arg + 2]}
+      break
+    fi
+  done
+fi
+check "the Claude implementer uses Claude with a codex-named PATH entry and keeps its transcript and long-session cache" \
+  '[[ "${claude_command##*/}" == claude && "$CLAUDE_RUN" != *"--no-session-persistence"* && "$CLAUDE_RUN" != *"CLAUDE_CODE_PROMPT_CACHE_TTL"* ]]' "$CLAUDE_RUN"
 check "the Claude implementer gets the same prompt, tests-back line included" \
   '[[ "$CLAUDE_RUN" == *"Tests are back: run, fix, edit or add tests only as the task file says."*"Leave something undone only for a named obstacle"* ]]' "$CLAUDE_RUN"
 check "the Claude implementer is told to follow the project's AGENTS.md, which codex reads itself" \

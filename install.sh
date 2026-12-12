@@ -352,6 +352,48 @@ if $uninstall; then
   exit 0
 fi
 
+# Review launch markers live in the machine's temporary directory so installs and
+# reviewers using different homes can see each other. Probe locks without waiting.
+warn_if_review_launching() {
+  [[ ${DOUGLAZ_INSTALL_REVIEW_WARNED:-0} != 1 ]] || return 0
+  if python3 -I - "${CFASTLANE_REVIEW_MARKER_DIR:-/tmp}" 2>/dev/null <<'PY'
+import fcntl
+import os
+import stat
+import sys
+
+
+def open_marker(path, flags):
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+try:
+    with os.scandir(sys.argv[1]) as markers:
+        for marker in markers:
+            if not marker.name.startswith('cfastlane-review.'):
+                continue
+            try:
+                with open(marker.path, 'rb', opener=open_marker) as handle:
+                    if stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                        try:
+                            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            sys.exit(0)
+            except OSError:
+                pass  # A marker may be missing or unreadable.
+except OSError:
+    pass
+sys.exit(1)
+PY
+  then
+    # Keep a closed warning pipe from signaling the installer itself.
+    (printf '%s\n' 'WARNING: A cfastlane review is being launched. Its record may name the wrong launcher version.' >&2) || true
+    export DOUGLAZ_INSTALL_REVIEW_WARNED=1
+  fi
+}
+
+warn_if_review_launching
+
 # Clone or update. The process re-execed just below inherits a one-shot skip: the first
 # process already completed this mutable network step, so repeating it could fail after a
 # successful update or advance the script again while the reexec guard suppresses a retry.
@@ -388,6 +430,9 @@ if [[ ${DOUGLAZ_INSTALL_REEXECED:-0} != 1 && -f "$INSTALLED_SCRIPT" ]]; then
     fi
   fi
 fi
+
+# A launch may have started during the update or installer re-exec.
+warn_if_review_launching
 
 # Determine which skills to install
 if [[ ${#skills[@]} -eq 0 ]]; then
