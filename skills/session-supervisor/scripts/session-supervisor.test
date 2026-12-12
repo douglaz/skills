@@ -1246,11 +1246,15 @@ plan = plan.replace("Next milestone: The two equipment", "Next milestone: PLAN_M
 plan = plan.replace("Publish the first inventory,", "PLAN_GOAL_BODY Publish the first inventory,")
 assert all(mark in plan for mark in ("PLAN_GOAL Every", "PLAN_MILESTONE", "PLAN_GOAL_BODY"))
 plan = plan.replace("Check that the two equipment lists agree on shared items.", "PLAN_CURRENT reconcile lists.")
-plan = plan.replace("Ask the workshop leads to confirm the reconciled inventory.",
-                    "PLAN_NEXT " + "x" * 100 + " CLIPMAILPREFIX@example.invalid " + "x" * 40 + " PLAN_PAST_WIDTH")
+template_next = ("The workshop owner confirms the inventory once the lists agree.\n"
+                 "The owner decision in `decisions/first-inventory.md` authorizes confirmation and ends at recorded sign-off.")
+next_action = "PLAN_NEXT " + "x" * 100 + " CLIPMAILPREFIX@example.invalid " + "x" * 40 + " PLAN_PAST_WIDTH"
+assert plan.count(template_next) == 1
+plan = plan.replace(template_next, next_action, 1)
 plan = plan.replace("Gather equipment lists", "PLAN_STAGE stage@example.invalid")
-plan = plan.replace("| Confirm the inventory | not started | | Confirm who can sign off |",
-                    "| Confirm the inventory | not started | PLAN_BLOCKED | PLAN_OWNER |")
+template_owner = "| Confirm the inventory | not started | | Workshop owner confirms the inventory |"
+assert plan.count(template_owner) == 1
+plan = plan.replace(template_owner, "| Confirm the inventory | not started | PLAN_BLOCKED | PLAN_OWNER |", 1)
 plan = plan.replace("Equipment moves between rooms and some lists may be out of date.", "PLAN_RISK")
 fixture = work / "PLAN.md"
 fixture.write_text(plan, encoding="utf-8")
@@ -1278,7 +1282,7 @@ def expect_row(name, path, expected, *, fds=()):
     return line
 
 
-stats = "done=1 in_progress=1 not_started=1 blocked=0 owner_items=1"
+stats = "done=1 in_progress=1 not_started=1 blocked=1 owner_items=1"
 no_stats = "target=unknown days_left=- updated_age=- done=- in_progress=- not_started=- blocked=- owner_items=-"
 tmp = "TMP " if fixture.is_relative_to("/var/tmp") else ""
 examples = []
@@ -1337,10 +1341,6 @@ if tmp:
             os.close(directory)
 
 variant = work / "variant.md"
-variant.write_text(dated.replace("not started", "in progress", 1), encoding="utf-8")
-expect_row("dated-started", variant, f"target={soon} commitment days_left=2 updated_age=0d "
-           f"done=1 in_progress=2 not_started=0 blocked=0 owner_items=1 {tmp.strip() or 'OK'}")
-
 malformed = {
     "missing-title": ("# Project plan", "Missing a title"),
     "missing-updated": (f"Updated: {today}", ""),
@@ -1402,7 +1402,7 @@ bad_openings = {
     "vision-121": f"{vision_121}\n{milestone}",
     "milestone-121": f"{vision}\n{milestone_120}x",
 }
-milestone_examples = []
+flag_examples = []
 example_target = dt.date(2099, 4, 19)
 example_days = (example_target - today).days
 clean_fields = f"target=none days_left=- updated_age=0d {stats}"
@@ -1420,7 +1420,63 @@ cases = {
 }
 cases.update((name, (plan.replace(opening, replacement, 1), f"{clean_fields} NOMILESTONE"))
              for name, replacement in bad_openings.items())
-with os.fdopen(os.memfd_create("supervisor-milestone-fixture"), "w+b") as data:
+blocked = dated.replace("| in progress |", "| done |", 1).replace("| not started |", "| done |", 1)
+finished = blocked.replace("| blocked |", "| done |", 1)
+started = blocked.replace("| blocked |", "| in progress |", 1)
+near_fields = f"target={soon} commitment days_left=2 updated_age=0d"
+stale = plan.replace(f"Updated: {today}", f"Updated: {old}", 1)
+stale_fields = f"target=none days_left=- updated_age=4d {stats}"
+current_action = "PLAN_CURRENT reconcile lists."
+hold_line = f"Owner hold: {today - dt.timedelta(days=8)}"
+cases.update({
+    "blocked-near-date": (blocked, f"{near_fields} done=3 in_progress=0 not_started=0 blocked=1 owner_items=1 DATE"),
+    "started-near-date": (started, f"{near_fields} done=3 in_progress=1 not_started=0 blocked=0 owner_items=1 DATE"),
+    "done-near-date": (finished, f"{near_fields} done=4 in_progress=0 not_started=0 blocked=0 owner_items=1 OK"),
+    "placeholder-milestone": (
+        plan.replace(milestone, "Next milestone: none set: the owner picks after the pilot", 1),
+        f"{clean_fields} NOMILESTONE"),
+    "placeholder-milestone-padded": (
+        plan.replace(milestone, "Next milestone:  none set: the owner picks after the pilot", 1),
+        f"{clean_fields} NOMILESTONE"),
+    "placeholder-milestone-ascii-dash": (
+        plan.replace(milestone, "Next milestone: none set yet -- the owner picks after the pilot", 1),
+        f"{clean_fields} NOMILESTONE"),
+    "placeholder-milestone-parenthetical-colon": (
+        plan.replace(milestone, "Next milestone: none set (yet): the owner picks after the pilot", 1),
+        f"{clean_fields} NOMILESTONE"),
+    "placeholder-milestone-parenthetical-date": (
+        plan.replace(milestone, "Next milestone: None set (the owner picks after the pilot), no date.", 1),
+        f"{clean_fields} NOMILESTONE"),
+    "real-milestone": (plan.replace(milestone, "Next milestone: None of the tools remain uncataloged", 1),
+                       f"{clean_fields} OK"),
+    "real-milestone-with-qualifier": (
+        plan.replace(milestone, "Next milestone: Pending (uncataloged) tools entered in the inventory, no date.", 1),
+        f"{clean_fields} OK"),
+    "owner-hold": (stale.replace(current_action, f"{hold_line}\n{current_action}", 1), f"{stale_fields} HELD=8d"),
+    "owner-hold-outside-current-task": (stale.replace(next_action, f"{hold_line}\n{next_action}", 1),
+                                        f"{stale_fields} STALE"),
+    "owner-hold-in-prose": (stale.replace(current_action, f"Example: {hold_line}\n{current_action}", 1),
+                            f"{stale_fields} STALE"),
+    "owner-hold-future-date": (stale.replace(current_action, f"Owner hold: {soon}\n{current_action}", 1),
+                               f"{stale_fields} STALE"),
+    "owner-hold-after-prose": (stale.replace(current_action, f"{current_action}\n\n{hold_line}", 1),
+                               f"{stale_fields} STALE"),
+    "owner-hold-in-indented-code": (stale.replace(current_action, f"    {hold_line}\n\n{current_action}", 1),
+                                    f"{stale_fields} STALE"),
+    "next-unset": (plan.replace(next_action, "Not set", 1), f"{clean_fields} NONEXT"),
+    "next-unset-ellipsis": (plan.replace(next_action, "Not set...", 1), f"{clean_fields} NONEXT"),
+    "next-owner-picks": (plan.replace(next_action, "The owner picks — after the pilot", 1), f"{clean_fields} NONEXT"),
+    "next-unset-with-explanation": (plan.replace(next_action, "The owner picks (after the pilot).", 1),
+                                    f"{clean_fields} NONEXT"),
+    "next-unset-parenthetical-then-punctuation": (
+        plan.replace(next_action, "Not set (the owner picks after the pilot); revisit later.", 1),
+        f"{clean_fields} NONEXT"),
+    "next-real-owner-action": (plan.replace(next_action, "The owner picks a cabinet once the lists agree.", 1),
+                               f"{clean_fields} OK"),
+    "next-real-owner-action-with-qualifier": (
+        plan.replace(next_action, "The owner picks (after the pilot) a supplier.", 1), f"{clean_fields} OK"),
+})
+with os.fdopen(os.memfd_create("supervisor-plan-flags"), "w+b") as data:
     fd = data.fileno()
     path = f"/proc/self/fd/{fd}"
     for name, (content, expected) in cases.items():
@@ -1429,7 +1485,7 @@ with os.fdopen(os.memfd_create("supervisor-milestone-fixture"), "w+b") as data:
         data.write(content.encode())
         data.flush()
         row = expect_row(name, path, expected, fds=(fd,))
-        milestone_examples.append(row)
+        flag_examples.append(row)
         if name == "dated-only-nomilestone":
             overview = check(entry(name, path), "--overview", fds=(fd,))
             expected_details = [
@@ -1440,17 +1496,18 @@ with os.fdopen(os.memfd_create("supervisor-milestone-fixture"), "w+b") as data:
                 "      PLAN_STAGE <email>: done",
                 "      Reconcile the lists: in progress",
                 "      Confirm the inventory: not started",
+                "      Publish the inventory: blocked",
             ]
             assert (overview.returncode, overview.stdout.splitlines(), overview.stderr) == (
                 0, [row.rstrip("\n"), *expected_details], ""), (name, overview)
 
 combined = dated.replace(f"Updated: {today}", f"Updated: {old}", 1).replace(opening, milestone, 1)
 variant.write_text(combined, encoding="utf-8")
-milestone_examples.append(expect_row("combined-flags", variant,
+flag_examples.append(expect_row("combined-flags", variant,
     f"target={soon} commitment days_left=2 updated_age=4d {stats} {tmp}STALE DATE NOMILESTONE"))
 variant.write_text(combined.replace(f"Updated: {old}", f"Updated: {soon}", 1), encoding="utf-8")
-milestone_examples.append(expect_row("unreadable-opening", variant, f"{no_stats} {tmp}UNREADABLE"))
-print("".join(milestone_examples), end="")
+flag_examples.append(expect_row("unreadable-opening", variant, f"{no_stats} {tmp}UNREADABLE"))
+print("".join(flag_examples), end="")
 PY
 then
   pass 'plan rows count stages and owner items, distinguish flags and reject malformed plans and registry rows'
