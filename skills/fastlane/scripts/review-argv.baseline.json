@@ -152,7 +152,7 @@
       "--sandbox",
       "read-only",
       "-m",
-      "gpt-6.2-astra",
+      "gpt-6.3-astra",
       "-c",
       "model_reasoning_effort=high",
       "-o",
