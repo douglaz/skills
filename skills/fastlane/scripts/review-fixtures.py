@@ -610,24 +610,21 @@ skills = scripts.parent.parent
 loop = (skills / "multi-reviewer-loop/SKILL.md").read_text()
 panel = (skills / "multi-reviewer-loop/references/reviewer-panel.md").read_text()
 pr = (skills / "pr-with-codex-bot-review/SKILL.md").read_text()
-old_codex = '''codex review --base "$DIFF_BASE" \\
-    -c 'model="gpt-6.2-sol"' -c 'model_reasoning_effort="high"' '''
-assert " ".join(old_codex.split()) in " ".join(loop.split())
-assert " ".join(old_codex.split()) in " ".join(panel.split())
-assert 'codex exec --sandbox read-only "${CODEX_CONTEXT_FLAGS[@]}"' in panel.split(
-    "## The inverted (skeptical) audit prompt", 1
-)[0]
+assert '"$FASTLANE_SCRIPTS/review.sh"' in loop
+assert 'env FASTLANE_REVIEW_BASE="$REVIEW_BASE" "$FASTLANE_SCRIPTS/review.sh"' in panel
+loop_panel = panel.split("## Running a pass\n", 1)[1]
+for command in ("codex review --base", "claude -p"):
+    assert command not in loop and command not in loop_panel, command
+description = loop.split("description: >-\n", 1)[1].split("\nargument-hint:", 1)[0]
+assert "Suggest it proactively" not in description
+assert "## Proactive suggestion" not in loop
+assert 'There is no "too small to need this."' not in loop
+assert '#the-inverted-skeptical-audit-brief' in loop
 assert 'CODEX_CONTEXT_FLAGS=(-C / --skip-git-repo-check -c project_doc_max_bytes=0)' in panel
 assert ('env "FASTLANE_REVIEW_MODE=${FASTLANE_REVIEW_MODE:-}" '
         '"$FASTLANE_SCRIPTS/review-mode.sh" "$PWD" "$DIFF_BASE"') in panel, (
             "the mode block forwards the validated shell setting to the detector"
         )
-retry = " ".join(loop.split("  reviewer unavailable.", 1)[1].split("\n- ", 1)[0].split())
-assert "If a reviewer rejects any of these options, report it unavailable for the pass." in retry
-for flag in ("--safe-mode", "--strict-mcp-config", "--mcp-config",
-             "-C /", "-c project_doc_max_bytes=0", "--sandbox read-only"):
-    assert f"`{flag}`" in retry, flag
-assert "For any other unrecognized flag, retry without that flag" in retry
 assert 'printf \'review mode: %s\\n\' "$REVIEW_MODE"' in panel
 assert '"$FASTLANE_SCRIPTS/review-context.sh" "$PWD" "$DIFF_BASE" "$REVIEW_DIR/trusted-rules"' in panel
 assert "CLAUDE_REVIEW_FLAGS=()" in panel
@@ -635,26 +632,17 @@ safe_flags = '--safe-mode --strict-mcp-config --mcp-config \'{"mcpServers":{}}\'
 assert f"CLAUDE_REVIEW_FLAGS=({safe_flags})" in panel
 assert f"PROBE_REVIEW_FLAGS=({safe_flags})" in panel
 claude_flags = '"${CLAUDE_REVIEW_FLAGS[@]+"${CLAUDE_REVIEW_FLAGS[@]}"}"'
-for document, prompt in (
-    (panel, '$CLAUDE_PROMPT_FILE'),
-    (panel, '$REVIEW_DIR/claude-consistency-prompt.txt'),
-    (pr, '$RD/prompt.txt'),
-):
-    command = document.split(f'claude -p "$(cat "{prompt}")"', 1)[1].split("</dev/null", 1)[0]
-    assert '--effort high' in command and '--output-format json' in command
-    assert '--tools "Bash,Read,Glob,Grep"' in command
-    assert '--allowedTools "Bash,Read,Glob,Grep"' in command
-    assert '--disallowedTools "Edit,Write,NotebookEdit"' in command
-    assert claude_flags in command
-    assert f'"$REVIEW_CONTEXT" >>"{prompt}"' in document
-assert '#preparing-review-mode' in loop and '#preparing-review-mode' in pr
+command = pr.split('claude -p "$(cat "$RD/prompt.txt")"', 1)[1].split("</dev/null", 1)[0]
+assert '--effort high' in command and '--output-format json' in command
+assert '--tools "Bash,Read,Glob,Grep"' in command
+assert '--allowedTools "Bash,Read,Glob,Grep"' in command
+assert '--disallowedTools "Edit,Write,NotebookEdit"' in command
+assert claude_flags in command
+assert '"$REVIEW_CONTEXT" >>"$RD/prompt.txt"' in pr
+assert '#preparing-review-mode' in pr
 assert 'env REVIEW_MODE="$REVIEW_MODE" bash probe.sh' in pr
-assert '"$REVIEW_CONTEXT" >>"$REVIEW_DIR/claude-audit-prompt.txt"' in panel
-audit = panel.split("## The inverted (skeptical) audit prompt", 1)[1].split("\n## ", 1)[0]
-assert 'codex exec --sandbox read-only "${CODEX_CONTEXT_FLAGS[@]}"' in audit
-assert '#the-inverted-skeptical-audit-prompt' in loop
 assert 'env FASTLANE_REVIEW_BASE=<base> scripts/review.sh' in (scripts.parent / "SKILL.md").read_text()
 assert not any(line.startswith("DIFF_BASE=origin/") for line in pr.splitlines()), (
     "pre-review overwrites the resolved fork base"
 )
-print("  skill commands: internal flags and external panel, consistency, probe and pre-review flags")
+print("  skill commands: review.sh loop and retained PR pre-review mode, probe and flags")

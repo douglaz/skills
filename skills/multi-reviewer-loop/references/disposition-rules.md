@@ -2,9 +2,8 @@
 
 Load this file when classifying findings during the fix-and-validate phase.
 
-Classify the **merged** findings, one disposition per real defect. If both
-reviewers raised the same defect, that is one finding with one disposition, not
-two.
+Classify the **merged** findings, one disposition per real defect. If several
+seats raised the same defect, give it one finding and one disposition.
 
 ## Classification
 
@@ -56,24 +55,18 @@ the brief unmet, send work back. Classify each finding as `FIX`, `FILE`, `DEFER`
 
 ## Cross-reviewer signals
 
-Each merged finding carries a source tag: `BOTH`, `CODEX`, `CLAUDE`, or
-`CONFLICT`. The tag changes *ordering and attention*, never the evidence bar.
+Each merged finding lists its source seats (for example `opus+sol`), or carries
+the `CONFLICT` tag. The source changes *ordering and attention*, never the
+evidence bar.
 
-It names the **slot**, not the model that filled it. A mid-run fallback must not
-split one slot's findings across two tag names: `BOTH` would then be reachable from
-a single slot reviewed twice, and the one thing the tag is for — two *independent*
-reads agreeing — is exactly what that would not be.
-
-- **`BOTH`** — two independent reads found the same defect. Among P0/P1 repairs, fix these first.
+- **Two or more seats** — independent reads found the same defect. Among P0/P1 repairs, fix these first.
   Agreement raises confidence that the defect is real; it says nothing about
   whether the proposed remedy is right, so the over-specification test still
   applies. Two reviewers can both talk you into building something no
   requirement needs.
-- **`CODEX` / `CLAUDE` only** — normal disposition, normal evidence bar. The
-  reviewers have different visibility: `codex review` sees the diff against the
-  base, while the Claude reviewer reads out into the repo. Each one routinely
-  catches things the other structurally cannot see. A single-source P1 is still
-  a P1.
+- **One seat** — normal disposition, normal evidence bar. Seats read the same
+  diff and brief but differ in model and tools, so each routinely catches
+  what another misses. A single-source P1 is still a P1.
 - **`CONFLICT`** — one reviewer asserts a defect the other explicitly calls
   correct. Resolve by reading the code yourself and citing `file:line`. Do not
   split the difference, do not defer to the more alarming read, and do not defer
@@ -81,14 +74,13 @@ reads agreeing — is exactly what that would not be.
   reviewer that is confidently wrong about the changed code is worth knowing
   about for the rest of the loop.
 
-**Silence is not counter-evidence.** "The other reviewer didn't flag it" is not
-on the REJECT evidence list below and never becomes one. One reviewer missing a
-defect is the expected case — it is why there are two.
+**Silence is not counter-evidence.** "Another seat didn't flag it" is not on
+the REJECT evidence list below and never becomes one. Expect seats to miss
+some defects that others find.
 
-**Agreement is not validation either.** Both reviewers reading the same diff can
-share the same wrong assumption about code neither opened. When a `BOTH` finding
-rests on a claim about behavior outside the diff, verify that claim before
-fixing, exactly as you would for a single-source finding.
+**Agreement is not validation either.** Seats reading the same diff can share
+the same wrong assumption about code they did not open. Verify a claim about
+behavior outside the diff before fixing, regardless of how many seats raised it.
 
 ## REJECT evidence bar
 
