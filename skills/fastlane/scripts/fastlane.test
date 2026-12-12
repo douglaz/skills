@@ -559,9 +559,15 @@ check "only opus gets its lens and every reader gets the decision brief" \
   '[ "$(grep -c -- "decision brief $OUT/brief.md" "$FIX/runs")" = 5 ] && [ "$(grep -c -- "opus.lens.md" "$FIX/runs")" = 1 ] &&
    grep -q -- "fastlane-decide-opus.*opus.lens.md" "$FIX/runs" && cmp -s "$FIX/question/opus.lens.md" "$OUT/opus.lens.md"' "$(cat "$FIX/runs")"
 NOCOPY="Never copy or quote ballot lines from the question, another reader or an earlier round, your own included: the tally can take the first such lines in your answer as your vote."
-check "the decision brief ends with one warning not to copy ballot lines, the ballot format and its four labels" \
+check "the decision brief warns against copying ballots and requests five fields with anonymous evidence" \
   '[ "$(grep -cxF -- "$NOCOPY" "$OUT/brief.md")" = 1 ] &&
-   [ "$(grep -A 1000 -xF -- "$NOCOPY" "$OUT/brief.md")" = "$(printf "%s\nReturn exactly four plain-text lines, with these labels and no other text or code fences:\n\nPICK: <one option ID>\nRANKING: <all option IDs, best first, separated by spaces>\nCAN LIVE WITH: <acceptable option IDs separated by spaces, or - if none>\nARGUMENT: <your strongest argument for the pick, on one line>" "$NOCOPY")" ]' "$(cat "$OUT/brief.md")"
+   [ "$(grep -A 1000 -xF -- "$NOCOPY" "$OUT/brief.md")" = "$(printf "%s\n%s\n%s\n\n%s\n%s\n%s\n%s\n%s" \
+     "$NOCOPY" "Return exactly five plain-text lines, with these labels and no other text or code fences." \
+     "Keep EVIDENCE anonymous. Give facts and file:line citations without saying which option you pick, rank first or prefer." \
+     "PICK: <one option ID>" "RANKING: <all option IDs, best first, separated by spaces>" \
+     "CAN LIVE WITH: <acceptable option IDs separated by spaces, or - if none>" \
+     "ARGUMENT: <your strongest argument for the pick, on one line>" \
+     "EVIDENCE: <the facts and file:line citations your reasoning rests on, on one line>")" ]' "$(cat "$OUT/brief.md")"
 check "decision readers can use read-only commands to read their brief and lens" \
   '[ "$(grep -c -- "Use commands only to read files" "$FIX/runs")" = 5 ]' "$(cat "$FIX/runs")"
 check "shared launcher uses the worktree, null stdin and 5400 second seat timeout" \
@@ -601,7 +607,134 @@ for seat in opus sol grok neon; do
 done
 "$HERE/decision-panel.py" collect 0 "$OUT" > "$FIX/collect.out" 2>&1; rc=$?
 check "a default panel's tally reports astra not seated and keeps the vote rule" \
-  '[ "$rc" = 0 ] && [ "$(tail -n 3 "$FIX/collect.out")" = "$(printf "Not seated: astra\nCounts (4 answering): A=4 B=0\nVERDICT: A accepted under the owner'"'"'s 2026-11-05 panel rule")" ]' "rc $rc: $(cat "$FIX/collect.out")"
+  '[ "$rc" = 0 ] && [ "$(tail -n 3 "$FIX/collect.out")" = "$(printf "Not seated: astra\nCounts (4 answering): A=4 B=0\nVERDICT: A accepted under the owner'"'"'s 2026-11-05 panel rule (first round)")" ]' "rc $rc: $(cat "$FIX/collect.out")"
+"$HERE/decision-panel.py" evidence-round "$OUT" "$FIX/lane/refused" refused > "$FIX/evidence.out" 2>&1; rc=$?
+check "an accepted first round cannot launch an evidence round" \
+  '[ "$rc" = 2 ] && grep -q "first-round verdict does not call for an evidence round" "$FIX/evidence.out" &&
+   [ ! -e "$FIX/lane/refused" ] && ! grep -q "fastlane-refused-" "$FIX/runs"' "rc $rc: $(cat "$FIX/evidence.out")"
+
+new_fix
+echo good > "$FIX/probe-mode"
+mkdir "$FIX/question"
+printf 'Ship Green or Blue?\n\nThe inspection is tomorrow.\n' > "$FIX/question/question.md"
+printf 'Green\nBlue\n' > "$FIX/question/options"
+echo 'Consider maintenance.' > "$FIX/question/opus.lens.md"
+FIRST="$FIX/lane/first"
+SECOND="$FIX/lane/second"
+env FASTLANE_SEATS="opus sol grok" "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" \
+  "$FIRST" first --fable > "$FIX/decision.out" 2>&1; rc=$?
+check "the first round with a custom roster launches through the shared seats" \
+  '[ "$rc" = 0 ] && [ "$(cat "$FIRST/seats")" = "opus sol grok fable" ] &&
+   [ -f "$FIRST/launch-complete" ]' "rc $rc: $(cat "$FIX/decision.out")"
+"$HERE/decision-panel.py" evidence-round "$FIRST" "$SECOND" second > "$FIX/evidence.out" 2>&1; rc=$?
+check "an uncollected first round cannot launch an evidence round" \
+  '[ "$rc" = 2 ] && grep -q "first round has not finished collecting" "$FIX/evidence.out" &&
+   [ ! -e "$SECOND" ] && ! grep -q "fastlane-second-" "$FIX/runs"' "rc $rc: $(cat "$FIX/evidence.out")"
+
+printf 'PICK: Blue\nRANKING: Blue Green\nCAN LIVE WITH: Blue\nARGUMENT: private reasoning one\nEVIDENCE: z.md:3 records zero interruptions.\n' > "$FIRST/opus/answer.md"
+printf 'PICK: Green\nRANKING: Green Blue\nCAN LIVE WITH: Green\nARGUMENT: private reasoning two\nEVIDENCE: a.md:7 lists the hours.\n' > "$FIRST/sol/answer.md"
+printf 'PICK: Green\nRANKING: Green Blue\nCAN LIVE WITH: Green Blue\nARGUMENT: private reasoning three\nEVIDENCE: m.md:2 records the inspection.\n' > "$FIRST/grok/answer.md"
+for seat in opus sol grok; do
+  echo 'success exited 0' > "$FIRST/$seat/exit"
+done
+"$HERE/decision-panel.py" collect 0 "$FIRST" > "$FIX/collect.out" 2>&1; rc=$?
+check "the first-round split against opus publishes an evidence-round verdict" \
+  '[ "$rc" = 0 ] && grep -qx "Counts (3 answering): Green=2 Blue=1" "$FIX/collect.out" &&
+   grep -qx "VERDICT: EVIDENCE_ROUND (first round)" "$FIX/collect.out"' "rc $rc: $(cat "$FIX/collect.out")"
+
+env FASTLANE_SEATS="opus sol grok" "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" \
+  "$FIRST/evidence-launched" nested > "$FIX/decision.out" 2>&1; rc=$?
+check "a separate panel can launch inside the first round directory" \
+  '[ "$rc" = 0 ] && [ -f "$FIRST/evidence-launched/launch-complete" ]' "rc $rc: $(cat "$FIX/decision.out")"
+
+printf 'PICK: Green\nRANKING: Green Blue\nCAN LIVE WITH: Green\nARGUMENT: late reasoning\nEVIDENCE: late.md:1 missed collection.\n' > "$FIRST/fable/answer.md"
+echo 'success exited 0' > "$FIRST/fable/exit"
+{
+  cat "$FIX/question/question.md"
+  printf '\n%s\n\n%s\n%s\n%s\n\n%s\n\n' '## First-round evidence' \
+    '- a.md:7 lists the hours.' '- m.md:2 records the inspection.' '- z.md:3 records zero interruptions.' \
+    'Use this evidence and cast a fresh ballot. Do not open earlier round outputs or quote earlier ballots.'
+  sed -n '/^## Ballot$/,$p' "$FIRST/brief.md"
+} > "$FIX/expected-brief.md"
+mv "$FIX/question/options" "$FIX/original-options"
+mv "$FIX/question/opus.lens.md" "$FIX/original-lens.md"
+echo 'A different question.' > "$FIX/question/question.md"
+printf 'A\nB\n' > "$FIX/question/options"
+echo 'A different lens.' > "$FIX/question/opus.lens.md"
+"$HERE/decision-panel.py" evidence-round "$FIRST" "$SECOND" first > "$FIX/evidence.out" 2>&1; rc=$?
+check "the evidence round requires a fresh tag" \
+  '[ "$rc" = 2 ] && grep -q "use a fresh tag" "$FIX/evidence.out" && [ ! -e "$SECOND" ]' \
+  "rc $rc: $(cat "$FIX/evidence.out")"
+chmod a-w "$FIRST/launch-complete"
+"$HERE/decision-panel.py" evidence-round "$FIRST" "$FIX/lane/unwritable-evidence" unwritable \
+  > "$FIX/evidence.out" 2>&1; rc=$?
+chmod u+w "$FIRST/launch-complete"
+check "an unwritable source launch record stops the evidence round before readers start" \
+  '[ "$rc" = 2 ] && grep -q "Permission denied.*launch-complete" "$FIX/evidence.out" &&
+   [ ! -e "$FIX/lane/unwritable-evidence/launch-complete" ] && ! grep -q "fastlane-unwritable-" "$FIX/runs"' \
+  "rc $rc: $(cat "$FIX/evidence.out")"
+env FASTLANE_REVIEW_MODE=invalid "$HERE/decision-panel.py" evidence-round "$FIRST" \
+  "$FIX/lane/failed-evidence" failed > "$FIX/evidence.out" 2>&1; rc=$?
+check "a failed evidence launch leaves the first round eligible for a retry" \
+  '[ "$rc" = 2 ] && grep -q FASTLANE_REVIEW_MODE "$FIX/evidence.out" &&
+   [ ! -e "$FIX/lane/failed-evidence/launch-complete" ] && ! grep -q "fastlane-failed-" "$FIX/runs"' \
+  "rc $rc: $(cat "$FIX/evidence.out")"
+env FASTLANE_SEATS="opus astra sol grok neon" "$HERE/decision-panel.py" evidence-round "$FIRST" \
+  "$SECOND" second > "$FIX/evidence.out" 2>&1; rc=$?
+check "the evidence round launches the saved seats with their saved lens in the same worktree" \
+  '[ "$rc" = 0 ] && cmp -s "$FIRST/seats" "$SECOND/seats" && cmp -s "$FIX/original-lens.md" "$SECOND/opus.lens.md" &&
+   [ "$(grep -c -- "fastlane-second-.*decision brief $SECOND/brief.md" "$FIX/runs")" = 4 ] &&
+   grep -q -- "fastlane-second-opus.*--working-directory=$FIX/lane.*$SECOND/opus.lens.md" "$FIX/runs" &&
+   ! grep -Eq -- "fastlane-second-(astra|neon)" "$FIX/runs"' "rc $rc: $(cat "$FIX/evidence.out")"
+check "the evidence brief has the saved question and options and only anonymous evidence from the published tally" \
+  'cmp -s "$FIX/original-options" "$SECOND/options" && cmp -s "$FIX/expected-brief.md" "$SECOND/brief.md"' \
+  "$(diff -u "$FIX/expected-brief.md" "$SECOND/brief.md")"
+for seat in opus sol grok; do
+  printf 'PICK: Green\nRANKING: Green Blue\nCAN LIVE WITH: Green\nARGUMENT: final reasoning\n' > "$SECOND/$seat/answer.md"
+  echo 'success exited 0' > "$SECOND/$seat/exit"
+done
+"$HERE/decision-panel.py" collect 0 "$SECOND" > "$FIX/collect.out" 2>&1; rc=$?
+check "a launched evidence round can collect an accepted pick" \
+  '[ "$rc" = 0 ] && grep -qx "VERDICT: Green accepted under the owner'"'"'s 2026-11-05 panel rule (evidence round)" "$FIX/collect.out" &&
+   grep -qx "# Decision panel (evidence round)" "$SECOND/synthesis.md"' "rc $rc: $(cat "$FIX/collect.out")"
+"$HERE/decision-panel.py" evidence-round "$SECOND" "$FIX/lane/third" third > "$FIX/evidence.out" 2>&1; rc=$?
+check "an evidence round cannot launch a third round" \
+  '[ "$rc" = 2 ] && grep -q "an evidence round cannot be followed by another round" "$FIX/evidence.out" &&
+   [ ! -e "$FIX/lane/third" ] && ! grep -q "fastlane-third-" "$FIX/runs"' "rc $rc: $(cat "$FIX/evidence.out")"
+"$HERE/decision-panel.py" evidence-round "$FIRST" "$FIX/lane/repeated" repeated > "$FIX/evidence.out" 2>&1; rc=$?
+check "a collected first round with a nested panel cannot launch evidence twice" \
+  '[ "$rc" = 2 ] && grep -q "an evidence round has already launched" "$FIX/evidence.out" &&
+   [ ! -e "$FIX/lane/repeated" ] && ! grep -q "fastlane-repeated-" "$FIX/runs"' "rc $rc: $(cat "$FIX/evidence.out")"
+
+new_fix
+echo good > "$FIX/probe-mode"
+FIRST="$FIX/lane/legacy"
+SECOND="$FIRST/evidence-output"
+mkdir "$FIRST"
+printf 'Ship Green or Blue?\n\nThe inspection is tomorrow.\n' > "$FIX/legacy-question.md"
+{
+  cat "$FIX/legacy-question.md"
+  printf '\n## Ballot\n\nUse only these option IDs: Green, Blue.\n'
+} > "$FIRST/brief.md"
+printf 'Green\nBlue\n' > "$FIRST/options"
+printf 'opus sol grok\n' > "$FIRST/seats"
+touch "$FIRST/launch-complete"
+"$HERE/decision-panel.py" collect 0 "$FIRST" > "$FIX/collect.out" 2>&1; rc=$?
+check "collection of an older launch with no pick still calls for evidence" \
+  '[ "$rc" = 0 ] && grep -qx "VERDICT: EVIDENCE_ROUND (first round)" "$FIX/collect.out"' \
+  "rc $rc: $(cat "$FIX/collect.out")"
+
+"$HERE/decision-panel.py" evidence-round "$FIRST" "$SECOND" recovered --worktree "$FIX/lane" \
+  > "$FIX/evidence.out" 2>&1; rc=$?
+check "an older launch can start the evidence round with its original worktree" \
+  '[ "$rc" = 0 ] && cmp -s "$FIX/legacy-question.md" "$SECOND/question.md" && cmp -s "$FIRST/options" "$SECOND/options" &&
+   cmp -s "$FIRST/seats" "$SECOND/seats" && grep -Fxq "No evidence lines were submitted." "$SECOND/brief.md" &&
+   grep -q -- "fastlane-recovered-opus.*--working-directory=$FIX/lane" "$FIX/runs"' "rc $rc: $(cat "$FIX/evidence.out")"
+"$HERE/decision-panel.py" evidence-round "$FIRST" "$FIX/lane/legacy-repeated" legacy-repeated --worktree "$FIX/lane" \
+  > "$FIX/evidence.out" 2>&1; rc=$?
+check "the older launch also permits only one successful evidence round" \
+  '[ "$rc" = 2 ] && grep -q "an evidence round has already launched" "$FIX/evidence.out" &&
+   [ ! -e "$FIX/lane/legacy-repeated" ] && ! grep -q "fastlane-legacy-repeated-" "$FIX/runs"' "rc $rc: $(cat "$FIX/evidence.out")"
 
 new_fix
 echo good > "$FIX/probe-mode"
@@ -619,7 +752,7 @@ for seat in opus sol grok; do
 done
 "$HERE/decision-panel.py" collect 0 "$OUT" > "$FIX/collect.out" 2>&1; rc=$?
 check "collect waits on the seated readers only and reports astra as not seated" \
-  '[ "$rc" = 0 ] && [ "$(tail -n 3 "$FIX/collect.out")" = "$(printf "Not seated: astra\nCounts (3 answering): A=3 B=0\nVERDICT: A accepted under the owner'"'"'s 2026-11-05 panel rule")" ] &&
+  '[ "$rc" = 0 ] && [ "$(tail -n 3 "$FIX/collect.out")" = "$(printf "Not seated: astra\nCounts (3 answering): A=3 B=0\nVERDICT: A accepted under the owner'"'"'s 2026-11-05 panel rule (first round)")" ] &&
    grep -qx -- "- astra was not seated." "$OUT/synthesis.md"' "rc $rc: $(cat "$FIX/collect.out")"
 for seats in 'opus astra grok' 'opus sol' 'opus astra sol' 'opus grok'; do
   new_fix

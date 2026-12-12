@@ -369,21 +369,43 @@ the fable seat, seated only when named. Run `collect` after `launch` succeeds. C
 required seats only. Its deadline is in seconds, capped at 3300. Exit 124 means the wait expired.
 Run `collect` again on the same directory to resume. If systemd could not confirm a required seat
 stopped, collection returns 2. Retry when systemd is reachable. Exit 0 means the tally is ready,
-including when the decision goes to the owner. Later collections return the published verdict.
+including when no pick was accepted. Later collections return the published verdict.
 
 Each ballot gives a pick, a full ranking, the options the reader can live with, and its strongest
-argument. The tally counts picks from valid, completed ballots, including fable if ready when collected.
-A ballot starts at the first run of the four consecutive ballot labels within the first ten non-empty
-lines, and the tally ignores surrounding text apart from additional `PICK:` lines. A completed answer
-is unparsed and sends the question to the owner if it has labels without a valid ballot, any `PICK:`
+argument, followed by an anonymous `EVIDENCE:` line with facts and file:line citations. Readers leave
+their picks, rankings and preferences out of that line. A valid ballot without evidence still counts.
+The tally counts picks from valid, completed ballots, including fable if ready when collected.
+A ballot starts at the first run of the four consecutive vote and argument labels within the first ten non-empty
+lines. A completed answer blocks acceptance as unparsed if it has ballot labels without a valid ballot, any `PICK:`
 whose trimmed value differs from the selected pick, or label-free text beyond a short notice of at
 most three non-empty lines and 400 characters.
 The counts line names each unparsed seat so you can open that seat's answer.
 A limit line, a failed unit or a missing answer contributes no vote. A unanimous nonempty panel is
 accepted; without astra (the default seats), only when opus is in it and at least two answered. A split of 2 of 3, 3 of 4 or 4 of 5 is accepted only when opus picked the majority option.
-Other splits and an empty panel go to the owner. Collect prints the counts and verdict and writes
-`OUT_DIR/synthesis.md` with each pick and argument. When recording an accepted pick, name any narrowing
-or widening of an earlier owner pick.
+If the first round accepts no pick, collect returns `EVIDENCE_ROUND`. Start the evidence round from
+the collected first-round directory with a fresh output directory and tag.
+
+```sh
+scripts/decision-panel.py evidence-round /tmp/deploy-panel /tmp/deploy-evidence deploy-2
+scripts/decision-panel.py collect 1200 /tmp/deploy-evidence
+```
+
+The evidence round uses the saved question, options, seats and lenses. Its brief shares the
+evidence lines saved at collection, sorted by their text and without seat attribution. Prior ballots,
+vote counts, verdict and synthesis stay in the first-round output. The command refuses an accepted or
+uncollected first round and refuses an evidence round as its source. Once the evidence round
+launches successfully, the first round cannot launch another. Retry a failed launch with a fresh
+output directory and tag.
+After an interrupted launch, collect from the existing output if the launch completed, or take the
+unresolved question to the owner.
+
+For a first round launched by an older version that did not save its worktree, pass
+`--worktree /path/to/original/worktree`. The evidence launch recovers the question from the saved brief.
+
+The same vote rule applies to both rounds. If the evidence round accepts no pick, collect returns
+`OWNER_DECISION` and the question goes to the owner. Collect prints the counts and verdict and writes
+`OUT_DIR/synthesis.md` with each pick and argument. The verdict and synthesis name the round.
+When recording an accepted pick, name any narrowing or widening of an earlier owner pick.
 
 ## Don'ts
 

@@ -308,7 +308,9 @@ on shows up. `references/live-test-template.md` is where each project defines wh
 means. `scripts/fastlane.test`, run by `./check.sh`, covers the record, the busy check and the floor.
 
 `scripts/decision-panel.py` uses the same readers for owner questions with a set of options. It
-records ballots, applies the owner's 2026-11-05 vote rule and writes a synthesis. See the
+records ballots, applies the owner's 2026-11-05 vote rule and writes a synthesis. If the first round
+accepts no pick, run one evidence round. Readers see the first round's anonymous evidence and vote
+again under the same rule. The owner decides if that round accepts no pick. See the
 [decision panel instructions](skills/fastlane/SKILL.md#owner-decision-panels).
 
 ### cfastlane

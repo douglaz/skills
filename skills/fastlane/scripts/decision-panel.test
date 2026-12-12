@@ -19,12 +19,15 @@ write_ballot() {
 }
 
 check_tally() {
-  local name=$1 counts=$2 expected=$3
+  local name=$1 counts=$2 expected=$3 round=${PANEL_ROUND:-first round}
   shift 3
   # PANEL_SEATS, when set, is the launch's seats file; states then follow its seats in order.
   local seats=(${PANEL_SEATS:-opus astra sol grok fable}) seat state index=0 rc prefix= lines=2 unparsed= preface i
   rm -rf "$WORK/panel"
   mkdir "$WORK/panel"
+  if [ "$round" = "evidence round" ]; then
+    printf '{"round":"evidence round"}\n' > "$WORK/panel/launch.json"
+  fi
   printf '%s\n' ${PANEL_OPTIONS:-A B C} > "$WORK/panel/options"
   if [ -n "${PANEL_SEATS:-}" ]; then
     echo "$PANEL_SEATS" > "$WORK/panel/seats"
@@ -35,6 +38,9 @@ check_tally() {
     seat=${seats[index++]}
     case $state in
       A|B|C) write_ballot "$seat" "$state" ;;
+      evidence)
+        write_ballot "$seat" A
+        printf 'EVIDENCE: docs.md:14 records the timing.\n' >> "$WORK/panel/$seat/answer.md" ;;
       preamble) write_ballot "$seat" B; sed -i '1i I read the brief.\n' "$WORK/panel/$seat/answer.md" ;;
       prose) write_ballot "$seat" A
         sed -i '1i I read the brief.\n' "$WORK/panel/$seat/answer.md"
@@ -105,13 +111,14 @@ check_tally() {
     esac
   done
   "$HERE/decision-panel.py" collect 0 "$WORK/panel" > "$WORK/actual"; rc=$?
-  if [ "$expected" != OWNER_DECISION ]; then
+  if [ "$expected" != EVIDENCE_ROUND ] && [ "$expected" != OWNER_DECISION ]; then
     expected="$expected accepted under the owner's 2026-11-05 panel rule"
   fi
   if [ -n "${PANEL_UNPARSED:-}" ]; then unparsed=", $PANEL_UNPARSED"; fi
-  printf '%sCounts (%s answering%s): %s\nVERDICT: %s\n' \
-    "$prefix" "${counts%% *}" "$unparsed" "${counts#* }" "$expected" > "$WORK/expected"
+  printf '%sCounts (%s answering%s): %s\nVERDICT: %s (%s)\n' \
+    "$prefix" "${counts%% *}" "$unparsed" "${counts#* }" "$expected" "$round" > "$WORK/expected"
   if [ "$rc" = 0 ] && cmp -s "$WORK/actual" "$WORK/expected" &&
+     [ "$(head -n 1 "$WORK/panel/synthesis.md")" = "# Decision panel ($round)" ] &&
      tail -n "$lines" "$WORK/panel/synthesis.md" | cmp -s - "$WORK/expected"; then
     PASS=$((PASS+1)); printf '  ok   %s\n' "$name"
     if [ "${PANEL_SHOW_TALLY:-}" = 1 ]; then cat "$WORK/actual"; fi
@@ -122,7 +129,7 @@ check_tally() {
 }
 
 PANEL_OPTIONS='A B' PANEL_ACCEPTABLE=B PANEL_SEATS='opus sol grok neon' PANEL_SHOW_TALLY=1 \
-  check_tally 'a preamble cannot turn a 2–2 tie into an accept' '4 A=2 B=2' OWNER_DECISION A preamble A B
+  check_tally 'a preamble cannot turn a 2–2 tie into an accept' '4 A=2 B=2' EVIDENCE_ROUND A preamble A B
 PANEL_SEATS='opus sol grok neon' PANEL_SHOW_TALLY=1 \
   check_tally 'surrounding prose leaves both agreeing votes counted' '2 A=2 B=0 C=0' A A prose
 if grep -qx -- '- sol picked A. A gives the best result.' "$WORK/panel/synthesis.md" &&
@@ -139,44 +146,51 @@ check_tally 'trailing spaces are tolerated' '2 A=2 B=0 C=0' A A spaces
 check_tally 'a ballot can start on the tenth non-empty line' '2 A=2 B=0 C=0' A A window-edge
 
 PANEL_SEATS='opus sol grok neon' PANEL_UNPARSED='1 unparsed: sol' PANEL_SHOW_TALLY=1 \
-  check_tally 'conflicting picks: unparsed sol blocks a 2 of 3 accept' '3 A=2 B=1 C=0' OWNER_DECISION A conflict A B
+  check_tally 'conflicting picks: unparsed sol blocks a 2 of 3 accept' '3 A=2 B=1 C=0' EVIDENCE_ROUND A conflict A B
 PANEL_OPTIONS='A B' PANEL_ACCEPTABLE=B PANEL_SEATS='opus sol grok neon' \
   PANEL_UNPARSED='1 unparsed: sol' PANEL_SHOW_TALLY=1 \
   check_tally 'quoted ballot conflicts with the reader’s ballot starting on line 11' \
-    '3 A=2 B=1' OWNER_DECISION A quoted-conflict A B
+    '3 A=2 B=1' EVIDENCE_ROUND A quoted-conflict A B
 PANEL_OPTIONS='A B' PANEL_ACCEPTABLE=B PANEL_SEATS='opus sol grok neon' \
   check_tally 'a later ballot with the same pick still counts once' '2 A=2 B=0' A A quoted-agreement
 for state in quoted-dash quoted-bold quoted-italic-dash quoted-italic-option quoted-dash-inside-italics; do
   PANEL_OPTIONS='A B' PANEL_ACCEPTABLE=B PANEL_SEATS='opus sol grok neon' PANEL_UNPARSED='1 unparsed: sol' \
-    check_tally "$state: Sol's later conflicting pick makes the quote unparsed" '3 A=2 B=1' OWNER_DECISION A "$state" A B
+    check_tally "$state: Sol's later conflicting pick makes the quote unparsed" '3 A=2 B=1' EVIDENCE_ROUND A "$state" A B
 done
 for state in revised-pick punctuated-pick late-pick code-pick italic-pick bracketed-pick quoted-pick prefixed-pick \
   annotation-mentions-another lowercase-pick empty-pick order gap invalid-pick wrong-lead short-rank malformed \
   unknown duplicate-acceptable invalid-utf8 below-window long-lines long-chars problem-gap; do
   PANEL_SEATS='opus sol grok neon' PANEL_UNPARSED='1 unparsed: sol' \
-    check_tally "$state: unparsed sol blocks a 2 of 3 accept" '3 A=2 B=1 C=0' OWNER_DECISION A "$state" A B
+    check_tally "$state: unparsed sol blocks a 2 of 3 accept" '3 A=2 B=1 C=0' EVIDENCE_ROUND A "$state" A B
 done
 for state in limit empty notice-edge failed pending unseated; do
   PANEL_SEATS='opus sol grok neon' \
     check_tally "$state: a missing ballot leaves the unanimous votes accepted" '2 A=2 B=0 C=0' A A "$state" A
 done
 
-check_tally 'zero answers go to the owner' '0 A=0 B=0 C=0' OWNER_DECISION
+check_tally 'zero answers call for the evidence round' '0 A=0 B=0 C=0' EVIDENCE_ROUND
 check_tally 'one answering reader is unanimous even without opus' '1 A=0 B=1 C=0' B - B
 check_tally 'two answering readers may agree without opus' '2 A=0 B=0 C=2' C - C C
 check_tally 'all five readers agree' '5 A=5 B=0 C=0' A A A A A A
+check_tally 'a legacy ballot without evidence counts alongside a ballot with evidence' \
+  '2 A=2 B=0 C=0' A A evidence
 check_tally '2 of 3 including opus' '3 A=2 B=1 C=0' A A B A
-check_tally '2 of 3 with opus in the minority' '3 A=2 B=1 C=0' OWNER_DECISION B A A
-check_tally '2 of 3 with opus missing' '3 A=2 B=1 C=0' OWNER_DECISION - A A B
+check_tally 'a first-round majority against opus calls for the evidence round' \
+  '3 A=2 B=1 C=0' EVIDENCE_ROUND B A A
+PANEL_ROUND='evidence round' check_tally 'an evidence-round majority with opus accepts' \
+  '3 A=2 B=1 C=0' A A B A
+PANEL_ROUND='evidence round' check_tally 'an evidence-round majority against opus goes to the owner' \
+  '3 A=2 B=1 C=0' OWNER_DECISION B A A
+check_tally '2 of 3 with opus missing' '3 A=2 B=1 C=0' EVIDENCE_ROUND - A A B
 check_tally '3 of 4 including opus' '4 A=3 B=1 C=0' A A A B A
-check_tally '3 of 4 with opus in the minority' '4 A=3 B=1 C=0' OWNER_DECISION B A A A
-check_tally '3 of 4 with opus missing' '4 A=3 B=1 C=0' OWNER_DECISION - A A B A
+check_tally '3 of 4 with opus in the minority' '4 A=3 B=1 C=0' EVIDENCE_ROUND B A A A
+check_tally '3 of 4 with opus missing' '4 A=3 B=1 C=0' EVIDENCE_ROUND - A A B A
 check_tally '4 of 5 including opus' '5 A=4 B=1 C=0' A A A A B A
-check_tally '4 of 5 with opus in the minority' '5 A=4 B=1 C=0' OWNER_DECISION B A A A A
-check_tally '3 of 5 including opus still goes to the owner' '5 A=3 B=2 C=0' OWNER_DECISION A A A B B
-check_tally 'a two-way tie goes to the owner' '4 A=2 B=2 C=0' OWNER_DECISION A B A B
-check_tally 'a three-way split goes to the owner' '3 A=1 B=1 C=1' OWNER_DECISION A B C
-check_tally 'a tie for first with five votes goes to the owner' '5 A=2 B=2 C=1' OWNER_DECISION A B A B C
+check_tally '4 of 5 with opus in the minority' '5 A=4 B=1 C=0' EVIDENCE_ROUND B A A A A
+check_tally '3 of 5 including opus still calls for the evidence round' '5 A=3 B=2 C=0' EVIDENCE_ROUND A A A B B
+check_tally 'a two-way tie calls for the evidence round' '4 A=2 B=2 C=0' EVIDENCE_ROUND A B A B
+check_tally 'a three-way split calls for the evidence round' '3 A=1 B=1 C=1' EVIDENCE_ROUND A B C
+check_tally 'a tie for first with five votes calls for the evidence round' '5 A=2 B=2 C=1' EVIDENCE_ROUND A B A B C
 check_tally 'fable limit line leaves 3 of 4' '4 A=3 B=1 C=0' A A A B A limit
 check_tally 'unfinished fable answer leaves 2 of 3' '3 A=2 B=1 C=0' A A A B - pending
 before=$(cat "$WORK/panel/synthesis.md")
@@ -191,7 +205,7 @@ fi
 
 PANEL_UNPARSED='2 unparsed: sol grok' \
   check_tally 'failed answers are missing and malformed answers block acceptance' '1 A=1 B=0 C=0' \
-    OWNER_DECISION A failed malformed unknown launch-failed
+    EVIDENCE_ROUND A failed malformed unknown launch-failed
 if grep -qx -- '- opus picked A. A gives the best result.' "$WORK/panel/synthesis.md" &&
    grep -qx -- '- sol had an answer that did not parse as a ballot.' "$WORK/panel/synthesis.md" &&
    grep -qx -- '- astra had no valid completed ballot.' "$WORK/panel/synthesis.md"; then
@@ -259,19 +273,19 @@ fi
 
 PANEL_SEATS="opus astra sol grok"
 check_tally 'a full seats file keeps the full panel rule' '4 A=3 B=1 C=0' A A A B A
-check_tally 'a full seats file still sends 3 of 4 against opus to the owner' '4 A=3 B=1 C=0' OWNER_DECISION B A A A
+check_tally 'a full seats file still calls for the evidence round with 3 of 4 against opus' '4 A=3 B=1 C=0' EVIDENCE_ROUND B A A A
 PANEL_SEATS="opus sol grok fable"
 check_tally 'astra unseated: 3 of 3 accept' '3 A=3 B=0 C=0' A A A A
 check_tally 'astra unseated: 2 of 3 with opus accept' '3 A=2 B=1 C=0' A A B A
-check_tally 'astra unseated: 2 of 3 with opus in the minority go to the owner' '3 A=2 B=1 C=0' OWNER_DECISION B A A
+check_tally 'astra unseated: 2 of 3 with opus in the minority call for the evidence round' '3 A=2 B=1 C=0' EVIDENCE_ROUND B A A
 check_tally 'astra unseated: 3 of 4 with grok seated and opus accept' '4 A=3 B=1 C=0' A A A B A
-check_tally 'astra unseated: 3 of 4 with opus in the minority go to the owner' '4 A=3 B=1 C=0' OWNER_DECISION B A A A
-check_tally 'astra unseated: 2 of 4 go to the owner' '4 A=2 B=2 C=0' OWNER_DECISION A A B B
+check_tally 'astra unseated: 3 of 4 with opus in the minority call for the evidence round' '4 A=3 B=1 C=0' EVIDENCE_ROUND B A A A
+check_tally 'astra unseated: 2 of 4 call for the evidence round' '4 A=2 B=2 C=0' EVIDENCE_ROUND A A B B
 check_tally 'astra unseated: 2 of 2 with opus accept' '2 A=2 B=0 C=0' A A A
-check_tally 'astra unseated: opus alone goes to the owner' '1 A=1 B=0 C=0' OWNER_DECISION A failed
-check_tally 'astra unseated: 2 of 2 without opus go to the owner' '2 A=2 B=0 C=0' OWNER_DECISION failed A A
-check_tally 'astra unseated: 3 of 3 without opus go to the owner' '3 A=3 B=0 C=0' OWNER_DECISION - A A A
-check_tally 'astra unseated: 2 of 3 with opus missing go to the owner' '3 A=2 B=1 C=0' OWNER_DECISION failed A A B
+check_tally 'astra unseated: opus alone calls for the evidence round' '1 A=1 B=0 C=0' EVIDENCE_ROUND A failed
+check_tally 'astra unseated: 2 of 2 without opus call for the evidence round' '2 A=2 B=0 C=0' EVIDENCE_ROUND failed A A
+check_tally 'astra unseated: 3 of 3 without opus call for the evidence round' '3 A=3 B=0 C=0' EVIDENCE_ROUND - A A A
+check_tally 'astra unseated: 2 of 3 with opus missing call for the evidence round' '3 A=2 B=1 C=0' EVIDENCE_ROUND failed A A B
 if grep -qx -- '- astra was not seated.' "$WORK/panel/synthesis.md" &&
    grep -qx -- '- opus had no valid completed ballot.' "$WORK/panel/synthesis.md"; then
   PASS=$((PASS+1)); printf '  ok   an unseated astra is not seated, a failed opus is missing\n'
@@ -283,8 +297,8 @@ fi
 PANEL_SEATS="opus astra sol grok neon"
 check_tally 'neon seated: all five agree' '5 A=5 B=0 C=0' A A A A A A
 check_tally 'neon seated: 4 of 5 with opus accept' '5 A=4 B=1 C=0' A A A A A B
-check_tally 'neon seated: 4 of 5 with opus in the minority go to the owner' '5 A=4 B=1 C=0' OWNER_DECISION B A A A A
-check_tally 'neon seated: 3 of 5 with opus go to the owner' '5 A=3 B=2 C=0' OWNER_DECISION A A A B B
+check_tally 'neon seated: 4 of 5 with opus in the minority call for the evidence round' '5 A=4 B=1 C=0' EVIDENCE_ROUND B A A A A
+check_tally 'neon seated: 3 of 5 with opus call for the evidence round' '5 A=3 B=2 C=0' EVIDENCE_ROUND A A A B B
 check_tally 'neon seated, grok missing: 3 of 4 with opus accept' '4 A=3 B=1 C=0' A A A B - A
 check_tally 'neon seated, neon failed: 3 of 4 with opus accept' '4 A=3 B=1 C=0' A A A B A failed
 if grep -qx -- '- neon had no valid completed ballot.' "$WORK/panel/synthesis.md"; then
@@ -294,10 +308,10 @@ else
 fi
 PANEL_SEATS="opus sol grok neon"
 check_tally 'astra unseated, neon seated: 3 of 4 with opus accept' '4 A=3 B=1 C=0' A A A B A
-check_tally 'astra unseated, neon seated: 2 of 4 go to the owner' '4 A=2 B=2 C=0' OWNER_DECISION A A B B
+check_tally 'astra unseated, neon seated: 2 of 4 call for the evidence round' '4 A=2 B=2 C=0' EVIDENCE_ROUND A A B B
 PANEL_SEATS="opus astra sol grok neon fable"
 check_tally 'neon and fable seated: six agree' '6 A=6 B=0 C=0' A A A A A A A
-check_tally 'neon and fable seated: 5 of 6 has no owner ratio and goes to the owner' '6 A=5 B=1 C=0' OWNER_DECISION A A A A A B
+check_tally 'neon and fable seated: 5 of 6 has no accepting ratio and calls for the evidence round' '6 A=5 B=1 C=0' EVIDENCE_ROUND A A A A A B
 unset PANEL_SEATS
 check_tally 'without a seats file neon is not a seat' '5 A=5 B=0 C=0' A A A A A A
 if ! grep -q neon "$WORK/panel/synthesis.md"; then
