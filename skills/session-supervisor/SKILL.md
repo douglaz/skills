@@ -97,7 +97,7 @@ Run these each round, in one batch where they don't depend on each other:
 1. **ListAgents.** It shows which sessions are `running` or `idle`. Many rows are `offline` duplicates of an
    earlier run of the same name; ignore those. The live row is the one to message.
 2. **`scripts/scan-round.sh > <scratch>/round.out`**, then read it, or grep it for
-   `^#####|DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|MISSING|TMP|STALE|DATE|UNREADABLE|NOMILESTONE|daily owner summary|^\s+> |✻|●`. Redirect to a file: the output is long, and
+   `^#####|DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|MISSING|TMP|STALE|HELD|DATE|UNREADABLE|NOMILESTONE|NONEXT|daily owner summary|^\s+> |✻|●`. Redirect to a file: the output is long, and
    a pipe through `tail` hides failures. Check the scan exit before filtering its output. Per machine it gives:
    - **panes:** the last status lines of each Claude Code or Codex pane. `DIALOG` means a permission prompt or picker is open.
      `STALL` means the visible tail shows a limit retry.
@@ -114,18 +114,19 @@ Run these each round, in one batch where they don't depend on each other:
    `ssh <target> "python3 -I - .claude/projects <id>" < scripts/last-message.py`, with the id in parentheses from
    the `[ASKS]` row. Use `python3 -I scripts/last-message.py ~/.claude/projects <id>` locally. Or capture more
    pane: `tmux capture-pane -p -J -t %N -S -200`.
-4. **Sort every session into one bucket:**
+4. **Sort every session into one bucket.** Report the Next task advisory alongside the assigned bucket.
 
-| Bucket | Signs | What you do this round |
+| Bucket or advisory | Signs | What you do this round |
 |---|---|---|
-| Needs the owner | an `[ASKS]` line, "waiting on your decision", "may I", a merge or deploy go, a sign-in, or `DATE` while the session drains a backlog or works on no stage | Raise it even if you raised it before and it is still open |
+| Needs the owner | an `[ASKS]` line, "waiting on your decision", "may I", a merge or deploy go, a sign-in, or `DATE` on a project without an owner hold while the session drains a backlog or works on no stage | Raise it even if you raised it before and it is still open |
 | Permission prompt | `DIALOG`, "Do you want to proceed", a numbered picker | Tell the owner which session and what it asks. Don't answer it (see Permission prompts) |
 | Failure or stall | "failed", exit codes other than 0 on real work, an expired wait with no re-arm, "Usage limit reached", a stalled sessions row or `STALL` | Route transcript stalls to the owning session and handle a pane retry as described below. For other failures, check that the session has seen it and tell the owner if it has yet to see it or can't recover |
-| Plan needs attention | `MISSING`, `TMP`, `STALE`, `UNREADABLE` or `NOMILESTONE` | Ask the owning session to write or refresh the plan using the template. For `NOMILESTONE`, ask it to open Big goal with the template's two lines |
-| Idle, next step approved | the plan has an approved stage left, or the session finished a packet and its lane continues | Tell it to proceed (Relaying) and report that in one line |
+| Plan needs attention | `MISSING`, `TMP`, `STALE`, `UNREADABLE` or `NOMILESTONE` | Ask the owning session to write or refresh the plan using the template. For `NOMILESTONE`, ask for both Big goal opening lines with a concrete `Next milestone:` |
+| Idle, next step approved | the plan has an approved next stage for the session, or the session finished a packet and its approved lane continues. The next step's start condition is met and the project is free to proceed | Tell it to proceed (Relaying) and report that in one line |
 | Idle, nothing approved | done, and no next step anyone authorised | Ask the owner what it should do next, with a recommendation |
-| Idle by the owner's choice | the owner put it on hold, or its next step is the owner's own action (test on a phone, a sign-in) | Report once. Repeat only if it becomes stale or blocks something |
+| Idle by the owner's choice | `HELD` with the hold's age, another explicit owner hold, or the owner's own next action (test on a phone, a sign-in) | Report once. A held project stays held. Repeat only if the item becomes stale or blocks something |
 | Working | `running`, a spinner, a live wait | Nothing. Report only real progress milestones |
+| Next task advisory | `NONEXT` | Mention it alongside the session's bucket in the round report. The flag starts no work, triggers no question and overrides no decision |
 
    For a flagged headless session or subagent, find the owning session from the working directory or parent id.
    Ask it to "stop it and resume it from its transcript". The supervisor never stops or restarts another session's process.
@@ -165,12 +166,18 @@ Run these each round, in one batch where they don't depend on each other:
   check time. Verify time-sensitive counts and dates before relaying them as current.
 - Check each peer report ends with a plan line naming the stage it serves (or `none`), the target, and days
   left if dated. Ask for the plan line when it is absent.
-- Tell an idle session with approved steps left to proceed with its next stage. When `DATE` appears and the
-  session is draining a backlog or working on no stage, ask the owner which work should take priority.
+- Tell an idle session with an approved next stage to proceed when its start condition is met and the project
+  is free to proceed. An authorized build can proceed while an unrelated switch-on waits. Give owner-only
+  steps their own stage rows and say which blockers affect the build or only the switch-on. A one-cycle
+  approval ends at its stated stopping point. A held project stays held until the owner lifts the hold.
+- Prepare the next owner question when the last approved step starts. Ask it then only if the answer does
+  not depend on that step's result. When `DATE` appears on a project without an owner hold and the session
+  is draining a backlog or working on no stage, ask the owner which work should take priority.
 - For `MISSING`, `TMP`, `STALE` or `UNREADABLE`, ask the owning session to write or refresh its own plan. Point
   it to the four opening sections in [the plan template](references/plan-template.md). For `NOMILESTONE`, ask
-  it to open Big goal with the template's `Vision:` and `Next milestone:` lines. The owning session makes all
-  plan edits and keeps the plan linked from its brief and memory.
+  it to open Big goal with the template's `Vision:` and `Next milestone:` lines and name a concrete milestone.
+  The owning session makes all plan edits and keeps the plan linked from its brief and memory. Have its Next
+  task opening name the successor, start condition, authorizing decision from that project, and stopping point.
 - At the first round after 00:00 UTC, look for `daily owner summary is due`. The notice stays pending
   until a round collects the complete overview for the current UTC date. A failed plan round keeps any
   previous complete overview. Send the summary only when the notice is present and the `Plans checked`
@@ -267,7 +274,7 @@ owner and the session that owns the fix. Anything outside what the owner approve
 | `scripts/scan-round.sh [FLEET] [HOURS]` | Reports pane tails, masked question lines, stalled sessions and plan counts per machine. Writes the private plan overview and local `last-round` heartbeat |
 | `scripts/idle-questions.py PROJECTS_DIR [HOURS]` | Last-message age and question lines for each interactive Claude Code session (`entrypoint` cli). Prints no tool output |
 | `scripts/stalled-sessions.py PROJECTS_DIR [MINUTES] [HOURS]` | Reports routing details for headless Claude Code sessions and subagents in limit retry or waiting on a model request. Defaults to 20 minutes quiet and a 12-hour lookback |
-| `scripts/plan-status.py [--overview] [--stale-days N] [--date-days N]` | Reads registry rows for one machine on stdin. Uses Linux `/proc/self/fd` to check the opened plan's location. Flags plans older than 3 days and dated targets within 7 days or past with a stage still to start. The overview mode includes short masked text for the private overview file |
+| `scripts/plan-status.py [--overview] [--stale-days N] [--date-days N]` | Reads registry rows for one machine on stdin. Uses Linux `/proc/self/fd` to check the opened plan's location. Flags updates older than 3 days as `STALE`, or reports `HELD` with the age of an explicit owner hold. Flags dated targets within 7 days or past with any unfinished stage as `DATE`, invalid goal openings or unset milestones as `NOMILESTONE`, and unset next tasks as advisory `NONEXT`. The overview mode includes short masked text for the private overview file |
 | `scripts/last-message.py PROJECTS_DIR ID` | The full last assistant message of one session |
 | `scripts/relay.sh TARGET %N "TEXT"` | Types text into a Claude Code pane after the dialog and composer checks. Base64 preserves quoting in transit |
 | `scripts/watchdog.sh [--once\|--check]` | Checks round age and pane state. Uses the relay's composer checks for a round request, rechecks an expired question dialog before Escape, and can push standby heartbeats. `--check` only prints the current state and round age |

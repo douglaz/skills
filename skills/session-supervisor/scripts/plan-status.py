@@ -18,6 +18,11 @@ STATUSES = ("done", "in progress", "not started", "blocked")
 HEADINGS = ("## About", "## Big goal", "## Current task", "## Next task")
 HEADING = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
 DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+OWNER_HOLD = re.compile(rf"Owner hold: ({DATE})")
+UNSET = r"none(?: set(?: yet)?| yet)?|not (?:yet )?(?:set|decided)(?: yet)?|pending|to be decided|tbd"
+PLACEHOLDER_END = r"(?=(?:\s*\([^()]*\))?(?:$|\s*[:;!?–—]|\s*(?:[.-]+|,)(?:\s|$)))"
+MILESTONE_PLACEHOLDER = re.compile(rf"(?:{UNSET}){PLACEHOLDER_END}", re.IGNORECASE)
+NEXT_PLACEHOLDER = re.compile(rf"(?:{UNSET}|(?:the )?owner (?:picks|decides|to decide)){PLACEHOLDER_END}", re.IGNORECASE)
 TEMP = Path("/var/tmp")
 DETAIL_WIDTH = 120
 
@@ -29,6 +34,7 @@ class Plan:
     current: str
     stages: dict[str, tuple[str, bool]]
     opening: tuple[list[str], ...]
+    held_since: dt.date | None
 
 
 def registry(lines):
@@ -85,11 +91,11 @@ def parse(text, today):
         elif line and not line.isprintable():
             raise ValueError
         elif line or sections[-1]:
-            sections[-1].append(line)
+            sections[-1].append(raw)
 
     if len(sections) != 5 or not all(sections):
         raise ValueError
-    header, about, goal, current, next_task = sections
+    header, about, goal, current, next_task = ([line.strip() for line in section] for section in sections)
     header = [line for line in header if line]
     if (len(header) != 2 or not header[0].startswith("# ")
             or not (updated_line := re.fullmatch(rf"Updated: ({DATE})", header[1]))):
@@ -114,8 +120,13 @@ def parse(text, today):
     current_text = trim_blank_lines(current_text + current_end)
     if not current_text or (stage != "none" and stage not in stages) or not any(goal_text):
         raise ValueError
-    return Plan(updated, target, stage, stages,
-                (about, goal_text, current_text, next_task))
+    held_since = None
+    if match := OWNER_HOLD.fullmatch(sections[3][0].rstrip()):
+        with suppress(ValueError):
+            date = dt.date.fromisoformat(match[1])
+            if date <= today:
+                held_since = date
+    return Plan(updated, target, stage, stages, (about, goal_text, current_text, next_task), held_since)
 
 
 def trim_blank_lines(lines):
@@ -168,7 +179,10 @@ def report(project, path, today, args, mask):
         target = "none"
         age_days = (today - plan.updated).days
         age = f"{age_days}d"
-        if age_days > args.stale_days:
+        _, goal, _, next_task = plan.opening
+        if plan.held_since is not None:
+            flags.append(f"HELD={(today - plan.held_since).days}d")
+        elif age_days > args.stale_days:
             flags.append("STALE")
         status_counts = Counter(status for status, _ in plan.stages.values())
         counts = [status_counts[status] for status in STATUSES]
@@ -177,14 +191,18 @@ def report(project, path, today, args, mask):
             date, kind = plan.target
             target = f"{date} {kind}"
             days_left = (date - today).days
-            if days_left <= args.date_days and status_counts["not started"]:
+            if days_left <= args.date_days and len(plan.stages) > status_counts["done"]:
                 flags.append("DATE")
-        goal_opening = plan.opening[1][:2]
+        goal_opening = goal[:2]
         prefixes = ("Vision: ", "Next milestone: ")
-        if len(goal_opening) != len(prefixes) or any(
-                not line.startswith(prefix) or not (len(prefix) < len(line) <= DETAIL_WIDTH)
-                for line, prefix in zip(goal_opening, prefixes)):
+        valid_opening = len(goal_opening) == len(prefixes) and all(
+            line.startswith(prefix) and len(prefix) < len(line) <= DETAIL_WIDTH
+            for line, prefix in zip(goal_opening, prefixes)
+        )
+        if not valid_opening or MILESTONE_PLACEHOLDER.match(goal_opening[1].removeprefix(prefixes[1]).lstrip()):
             flags.append("NOMILESTONE")
+        if NEXT_PLACEHOLDER.match(next_task[0]):
+            flags.append("NONEXT")
     name = json.dumps(mask(project), ensure_ascii=False)
     stages = " ".join(f"{status.replace(' ', '_')}={count}" for status, count in zip(STATUSES, counts))
     print(f"  {name} target={target} days_left={days_left} updated_age={age} "
