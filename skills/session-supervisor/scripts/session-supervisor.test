@@ -213,16 +213,19 @@ def question_rows(kind):
                  "         Second sample", "  3. [ ] Sample C", "         Third sample",
                  "  4. [ ] Type something", "     Submit" if kind == "multi-submit" else "     Next"]
         chat = "  5. Chat about this"
-    elif kind == "long":
-        for number in range(1, 5):
+    elif kind in {"long", "long-highlight"}:
+        # At 54x28 the live capture put the selected option on the first row.
+        description_rows = (5, 5, 4, 4) if kind == "long-highlight" else (7, 7, 7, 7)
+        for number, length in enumerate(description_rows, 1):
             rows += [f"{'❯' if number == 1 else ' '} {number}. Sample {number}"]
-            rows += ["     This sentence describes the sample."] * 7
+            rows += ["     This sentence describes the sample."] * length
         rows += ["  5. Type something."]
         chat = "  6. Chat about this"
     else:
         rows += ["❯ 1. Sample A", "     First sample", "  2. Sample B",
                  "     Second sample", "  3. Type something."]
-    rows += [rule, chat, " ↑ 22 more lines" if kind == "long" else " ↑ 2 more lines" if clipped else ""]
+    overflow = {"long": " ↑ 22 more lines", "long-highlight": " ↑ 16 more lines"}
+    rows += [rule, chat, overflow.get(kind, " ↑ 2 more lines" if clipped else "")]
     if kind == "split":
         return rows + textwrap.wrap(help_text.removesuffix("Esc to cancel"), size.columns) + ["Esc to can", "cel"]
     return rows + textwrap.wrap(help_text, size.columns)
@@ -252,6 +255,13 @@ if state.startswith("question-"):
         rows = question_rows("tabbed")
         rows[rows.index("  4. Chat about this")] = "❯ 4. Chat about this"
         frame([rule, "❯ Draft with a quoted dialog", *rows])
+    elif kind == "partial-composer-long-highlight":
+        rows = question_rows("long-highlight")
+        first = rows.index("❯ 1. Sample 1")
+        # Make space for the opening and status. The longer footer forces
+        # question recognition to check the opening independently.
+        frame([rule[:-12] + " Draft " + "─" * 5, "❯ 1. Draft with a quoted dialog",
+               *rows[first + 3:], "  ⏵⏵ auto mode on"])
     elif kind in {"partial-composer-clipped", "partial-composer-prompt", "partial-composer-numbered",
                   "partial-composer-numbered-suffix"}:
         rows = question_rows("multi-clipped")
@@ -474,6 +484,7 @@ expect_question single 54 28 'Enter to select · ↑/↓ to navigate · Esc to c
 for fixture in tabbed tab-2 tab-3 tab-4 multi long; do
   expect_question "$fixture" 54 28 'cancel'
 done
+expect_question long-highlight 54 28 '❯ 1. Sample 1'
 expect_question preview 54 28 'Tab to switch questions · Esc to cancel'
 expect_question multi-clipped 54 16 'cancel'
 expect_question multi-submit-clipped 54 16 'cancel'
@@ -505,6 +516,7 @@ expect_other_dialog composer 'fixture footer'
 expect_other_dialog partial-composer 'cancel'
 expect_other_dialog partial-composer-review '  2. Cancel'
 expect_other_dialog partial-composer-chat 'cancel'
+expect_other_dialog partial-composer-long-highlight '  ⏵⏵ auto mode on'
 expect_other_dialog partial-composer-clipped 'cancel'
 expect_other_dialog partial-composer-prompt '❯ Draft with a quoted dialog' 54 14
 expect_other_dialog partial-composer-numbered '❯ 1. Draft with a quoted dialog' 54 14

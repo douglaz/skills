@@ -35,7 +35,7 @@ question_help = re.compile(
 )
 chat_option = re.compile(r"❯?(?:[1-9][0-9]*\.)?Chataboutthis")
 question_overflow = re.compile(r"↑[1-9][0-9]*morelines?")
-numbered_option = re.compile(r"^(?:  |❯ )([1-9][0-9]*)\.")
+numbered_option = re.compile(r"^(?:  |❯ )([1-9][0-9]*)\.(?: +(\[[ xX]\])(?= |$))?")
 selected_option = re.compile(r"^❯ [1-9][0-9]*\.")
 selected_action = re.compile(r" *❯ +(?:Next|Submit)")
 mode_status = re.compile(
@@ -198,16 +198,15 @@ def question_body(lines, width):
         # still visible when a tall question's heading has scrolled out.
         opening = 0
         body = lines[:divider]
-        # Without any body above it, a numbered highlight can also be the
-        # visible composer prompt followed by the rest of a quoted menu.
         first_row = next((row for row in body if row), "")
-        if prompt.match(first_row) and not first_row.startswith("     "):
+        if (prompt.match(first_row) and not first_row.startswith("     ") and
+                not selected_option.match(first_row)):
             return None
     else:
         return None
 
-    numbers = [match[1] for row in body if (match := numbered_option.match(row))]
-    if not numbers:
+    options = [match for row in body if (match := numbered_option.match(row))]
+    if not options:
         return None
     highlighted = sum(selected_option.match(row) is not None for row in body) + chat[0].startswith("❯")
     last_index = next(index for index in reversed(range(len(body))) if body[index])
@@ -221,6 +220,12 @@ def question_body(lines, width):
         if any(prompt.match(row) and not row.startswith("     ") and not selected_option.match(row)
                and not (action_at_end and index == last_index) for index, row in enumerate(body)):
             return None
+        # A leading numbered draft can precede a quoted multi-select menu.
+        # The selected option in that menu also carries a checkbox.
+        if (selected_option.match(first_row) and not options[0][2] and len(options) > 1 and
+                all(option[2] for option in options[1:])):
+            return None
+        numbers = [option[1] for option in options]
         if highlighted > 1 or numbers != sorted(set(numbers), key=lambda number: (len(number), number)):
             return None
     elif not highlighted and not action_at_end:
