@@ -32,21 +32,22 @@ them — it is copied everywhere, so bloat gets the whole thing ignored.
 
 ### multi-reviewer-loop
 
-Runs an iterative multi-reviewer review/fix/re-review loop on your current branch. Detects a review base, runs two reviewers in parallel — `codex review` (`gpt-6.2-sol` at `high`) and a Claude reviewer at high effort — merges and dedupes their findings, treats findings as credible until disproven, fixes introduced or brief-blocking P0/P1, files P2/P3 and older P0/P1 outside the brief as follow-ups, validates the changed code, and repeats until no introduced or brief-blocking P0/P1 remains open on the current diff with both reviewers healthy. A final consistency pass then reads the changed files — plus the untouched docs that describe them — as one artifact and asks whether they still agree — the class of defect a diff-scoped loop structurally cannot see, such as a summary table that no longer matches the behaviour it describes, or a rule in one file that forbids what another file requires. `CLEAN` requires both.
+Reviews the current branch with fastlane's `review.sh` panel. Opus and sol are
+required by default, with grok and neon when available. Each seat runs in a
+capped `systemd-run --user` unit and reads the same diff and brief.
+
+Merge and verify findings, fix introduced or brief-blocking P0/P1, and file
+P2/P3 and older P0/P1 outside the brief as follow-ups. Validate repairs and
+re-review until no introduced or brief-blocking P0/P1 remains open. When the
+change documents behaviour, run a consistency pass on the changed files and
+their documentation before reporting `CLEAN`.
 
 ```
-/multi-reviewer-loop              # up to 6 passes (default), both reviewers
+/multi-reviewer-loop              # up to 6 passes (default panel)
 /multi-reviewer-loop 3            # up to 3 passes
 /multi-reviewer-loop 5 focus on error handling  # 5 passes, focused review
-/multi-reviewer-loop --reviewers codex          # pin a single reviewer
+/multi-reviewer-loop --reviewers opus           # pin a single seat
 ```
-
-Two reviewers with different scopes — codex sees the diff, the Claude reviewer reads out into the repo — catch more than either alone, and their disagreements are the highest-signal moments in the loop. P0/P1 repairs both raise get fixed first; a finding only one raises still gets the full evidence bar, because the other reviewer's silence is not counter-evidence. If one reviewer is unavailable the loop runs degraded and says so; it never reports a one-reviewer pass as clean.
-
-The Claude slot is a role, not a model: a bounded probe picks the first reachable model down a ladder (by default `opus` alone; fable runs only when a caller names it) before the first pass, because a model you cannot reach *hangs* rather than erroring — the bounded probe had to kill it at 90 seconds, and an unbounded call in the same state was still running eight minutes later — and discovering that inside a real pass costs the whole 25-minute reviewer timeout. A pin replaces the ladder rather than heading it, so a model you name by hand fails rather than being silently substituted. A fallback is a full panel with a substitute, not a degraded one, and every report names the model that actually ran.
-
-Best fit: Claude Code explicit invocation. This skill shells out to both `codex`
-and `claude` and is most natural when run as a slash command from Claude Code.
 
 Renamed from `codex-review-loop` when the second reviewer landed. Rerun
 `install.sh` to drop the stale symlink.
@@ -526,18 +527,11 @@ directories created by `--migrate-existing`.
 
 - [Claude Code](https://claude.com/claude-code) for Claude installation targets
 - [OpenAI Codex CLI](https://github.com/openai/codex) for Codex installation targets
-- `codex` on `PATH` for the `multi-reviewer-loop` panel
-- `claude` on `PATH` for the Claude reviewer in `multi-reviewer-loop` and
-  `pr-with-codex-bot-review`.
-  When both reviewers are requested, either CLI alone runs the loops degraded;
-  with both missing they stop. An explicitly pinned reviewer produces
-  `PINNED PANEL` when healthy and `BLOCKED` when it fails.
-- `jq` on `PATH` to unwrap Claude reviewer JSON in `multi-reviewer-loop` and
+- `claude` and `jq` on `PATH` for the optional local pre-review in
   `pr-with-codex-bot-review`
 - `git` and `jq` on `PATH` for `beads-jsonl-path`'s native JSONL commands
 - GNU `timeout` with `--kill-after` support (named `timeout`, or `gtimeout` from
-  Homebrew coreutils) to bound each reviewer in `multi-reviewer-loop` — both CLIs can
-  hang with no output and no exit, and a backgrounded one has nothing to reap it
+  Homebrew coreutils) for the optional local pre-review in `pr-with-codex-bot-review`
 - `br` on `PATH` (tested with 0.7.4 and requiring the `br.vcs-export-status.v2`
   schema for `vcs-status --json`) and a repository with a tracked Beads export for
   `beads-jsonl-path` and fastlane's Beads follow-up filing
@@ -556,7 +550,11 @@ directories created by `--migrate-existing`.
   `ebook-convert` for `pdf-to-kindle-epub`; ImageMagick's `magick` is optional
   and shrinks images. Its offline test in `./check.sh` needs only `python3`
 - `codex` and `claude` on `PATH`, `systemd-run --user`, GNU `timeout`, `date`
-  and `df`, and `flock` for `fastlane` and `cfastlane`
+  and `df`, and `flock` for `fastlane`, `cfastlane` and `multi-reviewer-loop`.
+  `multi-reviewer-loop` also needs the installed `fastlane` skill. A smaller
+  panel requested with `--reviewers` is reported as pinned. Losing a required
+  seat after its relaunch degrades the pass. A missing grok or neon is reported
+  as an unavailable extra.
 - `tmux`, `ssh` to the fleet machines, and `python3` for `session-supervisor`.
   The watchdog and standby also use `flock`, `curl` for alerts, and `systemd-run --user`
   when started through the launcher.

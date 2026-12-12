@@ -110,9 +110,8 @@ finding precisely enough for someone else to act on, which by itself kills the v
   - `git status --porcelain -z`, NUL-delimited. Porcelain quotes paths that need it, so a
     `cut`-based parse hands back a literal `"caf\303\251.py"` that does not exist. This
     is also what restores **intent-to-add** entries (` A `) afterwards:
-    [the owning skill's § 1.6](../multi-reviewer-loop/SKILL.md#1-preflight) `git add
-    -N` runs only before the first pass, so a file demoted to `??` during a rollback drops
-    out of every later `codex review --base`.
+    [the owning skill's § 1.6](../multi-reviewer-loop/SKILL.md#1-preflight) leaves the
+    user's existing entries in place, so rolling one back to `??` changes the user's index.
   - a **byte copy of every pre-existing untracked path in scope** — no patch contains
     them. Clear each destination before copying and again before restoring: `cp -pR` into
     an existing directory nests rather than replaces, and exits 0 either way.
@@ -160,8 +159,8 @@ finding precisely enough for someone else to act on, which by itself kills the v
   5. re-run `git add -N` for every path the status snapshot recorded as `" A "` — a leading
      space, then `A`; `"A "` is an ordinary staged addition and must not be re-added
 
-  **`git stash create` cannot replace any of this.** It fails outright on the tree
-  [the owning skill's § 1.6](../multi-reviewer-loop/SKILL.md#1-preflight) builds:
+  **`git stash create` cannot replace any of this.** It fails outright on a tree holding
+  intent-to-add entries, which [the owning skill's § 1.6](../multi-reviewer-loop/SKILL.md#1-preflight) leaves in place:
 
   ```console
   $ git stash create
