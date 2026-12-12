@@ -1,16 +1,10 @@
 ---
 name: delegate-to-manager
 description: >-
-  Act as the owner's assistant: the director of a project's delegated work. The assistant
-  understands what is happening, plans the tasks, chooses what to hand off to a "manager" subagent
-  or another delegate (grilling, triage, panels, spec edits, reviews and PRs),
-  supervises the delegates and works hands-on when that is quicker. It relays in both directions,
-  filters noise and mechanical detail, watches long jobs, and starts a new manager only at a task
-  or milestone boundary, never for context size. The owner keeps every real decision.
-  Use this whenever the owner says "be my assistant", "launch the manager", "delegate this", "spawn a
-  manager", or "run the next bead through a manager". Also use it when they want work driven "without
-  filling my context" or say their workflow is too repetitive to steer by hand, and when resuming a
-  delegation that is already running.
+  Direct or resume a project's delegated work. Use for "be my assistant", "launch the manager",
+  "delegate this", "spawn a manager", "run the next bead through a manager" or getting work done
+  "without filling my context". Supervise delegates and relay owner decisions. Use fastlane or
+  cfastlane for the live-test workflow.
 argument-hint: "[first task, e.g. 'triage the next bead']"
 ---
 

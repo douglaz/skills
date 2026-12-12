@@ -1,14 +1,10 @@
 ---
 name: cfastlane
 description: >-
-  Run fastlane for one bounded change with one combined session that plans, codes, builds and
-  writes the handoff, resumed for repairs. All fastlane rules apply except the five listed role,
-  commit, review ownership, token and scope differences. The session calls opus and sol before the script
-  commits, with grok and neon when available and astra and fable only when named; then the live test decides. Task-required
-  checks run in full. Other tests stay suspended until the live test passes. Use for "cfastlane", "combined fast lane", "single manager/implementer",
-  "one sol session for both", "no separate manager" or "manager-less fast lane", and when manager
-  turns cost more than the bounded work they coordinate. Use fastlane for several managers or an
-  open-ended lane.
+  Use "cfastlane" or "combined fast lane" for one bounded change that one session plans and
+  implements. Applies to "single manager/implementer", "one sol session for both", "no separate
+  manager", "manager-less fast lane" or when manager turns cost more than the change. Use fastlane
+  for several managers or open-ended work.
 ---
 
 # Combined fast lane

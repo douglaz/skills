@@ -1,18 +1,10 @@
 ---
 name: galtland-architecture
 description: >-
-  Apply or review the galtland Rust async architecture: platform-split crate
-  organization plus channel-based actor/command concurrency (command enums
-  where every variant carries a oneshot reply, a single event loop exclusively
-  owning un-shareable state, pending-id maps that bridge callback-style APIs to
-  async/await, and per-resource daemon actors behind cloneable Client handles).
-  Use when designing or restructuring a Rust async/networked service or
-  workspace, wrapping an event-driven or !Sync API (libp2p, FFI, GUI loops,
-  device handles), deciding between actors and mutexes, or when asked to
-  review a Rust project's architecture, concurrency design, or crate layout.
-  Trigger on "design the architecture", "organize the crates", "review the
-  structure of this project", "should this be an actor", or any mention of
-  galtland-style architecture.
+  Design or review galtland-style Rust async services and workspaces. Covers crate layout,
+  platform splits, channels, event-driven or !Sync APIs and choosing actors or mutexes. Use for
+  "design the architecture", "organize the crates", "review the structure of this project" or
+  "should this be an actor". Use galtland-code-style for Rust conventions.
 ---
 
 # galtland-architecture
@@ -46,10 +38,10 @@ These are the load-bearing choices. Everything else is elaboration.
    crates can't drift versions.
 
 2. **Give un-shareable state exactly one owner.** Anything event-driven,
-   `!Sync`, or callback-based (a libp2p Swarm, an FFI handle, a GUI event loop)
-   lives in a single `loop { select! { ... } }` that nothing else touches — no
-   `Arc<Mutex<Swarm>>`, ever. Locks around event-driven state are the #1 smell
-   this architecture exists to prevent.
+   `!Sync`, or callback-based (a libp2p Swarm, an FFI handle, a GUI event loop,
+   a device handle) lives in a single `loop { select! { ... } }` that nothing
+   else touches — no `Arc<Mutex<Swarm>>`, ever. Locks around event-driven
+   state are the #1 smell this architecture exists to prevent.
 
 3. **Talk to the owner through a command enum with typed replies.** A cloneable
    `Client` struct wraps an `mpsc::Sender<Command>`; every `Command` variant

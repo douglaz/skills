@@ -1,13 +1,10 @@
 ---
 name: pr-with-codex-bot-review
 description: >-
-  Open and land a pull request through GitHub's `chatgpt-codex-connector` review
-  bot, also accounting for CodeRabbit when configured. Covers local gates and Claude
-  pre-review, structured PRs, CI, bot re-triggers, finding disposition, degraded-forge
-  evidence, squash merge, and safe branch reset. The bundled `scripts/bot-gate` owns
-  the merge admission decision: require its exit status and quote its output. Use for
-  "open a PR", "ship this", "merge it", "let the bot review", "land the change",
-  bot-silence diagnosis, or substantial code ready for review.
+  Open, review or land a GitHub PR with the Codex review bot. Use for "open a PR", "ship this",
+  "merge it", "let the bot review", "land the change", bot silence or substantial code ready for a
+  PR. Handle CodeRabbit, CI and forge incidents. Load the merge companion before landing and
+  cleanup.
 argument-hint: "[pr-number-or-branch]"
 allowed-tools:
   - Bash

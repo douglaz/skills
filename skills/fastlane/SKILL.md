@@ -1,14 +1,10 @@
 ---
 name: fastlane
 description: >-
-  Ship a change fast by iterating against a live end-to-end test.
-  A manager writes a short task file and calls codex directly to implement it. opus
-  and sol review the diff, with grok and neon when available; astra and fable join only when named. The manager commits, deploys and
-  runs the live test: the system exercised exactly the way a real user would. The loop repeats
-  until the live test is perfect. Tests stay suspended except for checks required by the task. For spec-only work
-  the lane is about writing the spec, and there is no live test. Use this whenever the owner says
-  "fastlane", "fast lane", "focus on live testing", "suspend the test suite",
-  "the manager calls codex directly", or "just get it working live".
+  Run a manager-led "fastlane" or "fast lane" with a separate implementer. Iterate on a deployed
+  end-to-end test or write a spec. Use for several managers, open-ended lanes, "focus on live
+  testing", "suspend the test suite", "the manager calls codex directly" or "just get it working
+  live". Use cfastlane for one combined packet.
 ---
 
 # Fast lane

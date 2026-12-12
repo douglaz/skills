@@ -1,14 +1,10 @@
 ---
 name: token-ledger
 description: >-
-  Measure how many tokens a project has consumed across Claude Code and Codex, and estimate what that
-  would cost at API list prices. It builds a per-call ledger from the local transcripts
-  (~/.claude/projects, ~/.codex/sessions), attributes every call to a provider, model, role (including
-  cfastlane combined sessions and reviewer seats), day, rloop Run and tracker bead, and writes CSVs
-  plus a report. Use this whenever the owner asks how much a project
-  cost, where the tokens went, whether there is "an accounting of tokens", which beads or Runs were
-  expensive, what reviewers or panels cost, or what the spend would be "if we used the API". Use it
-  too for usage comparisons between projects or periods, even when they don't say "ledger".
+  Report Claude Code and Codex project token use and estimated API list cost by period, provider,
+  model, role, bead or Run. Use for reviewer costs, expensive work, project comparisons, "an
+  accounting of tokens", "where did the tokens go?" or "if we used the API". Use cfastlane's meter
+  for one packet.
 argument-hint: "<project> [--since YYYY-MM-DD] [--until YYYY-MM-DD]"
 ---
 
@@ -19,6 +15,8 @@ an answer the owner can act on. That means totals, where the tokens went, and an
 with the gaps stated.
 
 ## Run it
+
+The default transcript sources are `.claude/projects` and `.codex/sessions` under the home directory.
 
 ```bash
 python3 -I <skill-dir>/scripts/token_ledger.py --project NAME            # whole history
