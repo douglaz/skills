@@ -352,6 +352,42 @@ if $uninstall; then
   exit 0
 fi
 
+# A review holds its own marker lock while launching. Match only this user's
+# markers and probe the locks without waiting.
+warn_if_review_launching() {
+  $review_warned && return 0
+  if python3 -I - "${CFASTLANE_REVIEW_MARKER_DIR:-/tmp}" 2>/dev/null <<'PY'
+import fcntl
+import os
+import stat
+import sys
+from pathlib import Path
+
+
+uid = os.geteuid()
+for marker in Path(sys.argv[1]).glob(f'cfastlane-review.{uid}.*'):
+    try:
+        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != uid or not stat.S_ISREG(info.st_mode):
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                sys.exit(0)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+sys.exit(1)
+PY
+  then
+    (printf '%s\n' 'WARNING: A cfastlane review launch overlapped this install. Its record may name the wrong launcher version.' >&2) || :
+    review_warned=true
+  fi
+}
+
 # Clone or update. The process re-execed just below inherits a one-shot skip: the first
 # process already completed this mutable network step, so repeating it could fail after a
 # successful update or advance the script again while the reexec guard suppresses a retry.
@@ -359,13 +395,20 @@ if [[ ${DOUGLAZ_INSTALL_SKIP_UPDATE_ONCE:-0} == 1 ]]; then
   echo "Using the clone already updated by the previous installer process ..."
   unset DOUGLAZ_INSTALL_SKIP_UPDATE_ONCE
 else
+  review_warned=false
+  warn_if_review_launching
+  update_status=0
   if [[ -d "$install_dir/.git" ]]; then
     echo "Updating existing install at $install_dir ..."
-    git -C "$install_dir" pull --ff-only
+    git -C "$install_dir" pull --ff-only || update_status=$?
   else
     echo "Cloning $REPO_URL to $install_dir ..."
     mkdir -p "$(dirname "$install_dir")"
-    git clone "$REPO_URL" "$install_dir"
+    git clone "$REPO_URL" "$install_dir" || update_status=$?
+  fi
+  warn_if_review_launching
+  if [[ $update_status != 0 ]]; then
+    exit "$update_status"
   fi
 fi
 

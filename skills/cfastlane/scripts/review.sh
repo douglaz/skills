@@ -44,6 +44,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -60,17 +61,31 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-if prepare == 'no':
-    cfastlane_path = cfastlane_entry.resolve(strict=True)
-    cfastlane_sha = sha(cfastlane_path.read_bytes())
-    source = (fastlane / '../references/prompts.md').read_text()
-    brief_bytes = brief_path.read_bytes()
-    brief = brief_bytes.decode().replace('\r\n', '\n').replace('\r', '\n')
-    template = source.split('## Review brief (', 1)[1].split('```markdown\n', 1)[1].split('\n```', 1)[0]
-    instructions = template.split('\n\n', 2)[1]
-    report = '\n## Report\n' + template.split('\n## Report\n', 1)[1]
-    if instructions not in brief or not brief.rstrip().endswith(report.rstrip()):
-        sys.exit('review brief reworded: keep fixed reviewer instructions and Report section unchanged')
+@contextmanager
+def launch_marker():
+    # Publish only after taking the lock. The lock dies with this process even if the
+    # file survives, and each concurrent launch gets its own marker.
+    fd = marker = None
+    try:
+        directory = os.environ.get('CFASTLANE_REVIEW_MARKER_DIR') or '/tmp'
+        fd, name = tempfile.mkstemp(dir=directory, prefix=f'.cfastlane-review.{os.geteuid()}.')
+        marker = Path(name)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        destination = marker.with_name(marker.name.removeprefix('.'))
+        marker.rename(destination)
+        marker = destination
+    except (OSError, RuntimeError):
+        pass  # The install warning is best effort.
+    try:
+        yield
+    finally:
+        if marker is not None:
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+        if fd is not None:
+            os.close(fd)
 
 
 def kept_bytes(path, digest, label):
@@ -203,7 +218,19 @@ def launch_readers(launch, log_path, requested_mode, base, kept_brief, launch_re
 
 
 # Serialize launch records so a second review cannot change the delta's predecessor mid-launch.
-with (packet / 'review-launches.lock').open('a') as lock:
+marker_context = launch_marker() if prepare == 'no' else nullcontext()
+with marker_context, (packet / 'review-launches.lock').open('a') as lock:
+    if prepare == 'no':
+        cfastlane_path = cfastlane_entry.resolve(strict=True)
+        cfastlane_sha = sha(cfastlane_path.read_bytes())
+        source = (fastlane / '../references/prompts.md').read_text()
+        brief_bytes = brief_path.read_bytes()
+        brief = brief_bytes.decode().replace('\r\n', '\n').replace('\r', '\n')
+        template = source.split('## Review brief (', 1)[1].split('```markdown\n', 1)[1].split('\n```', 1)[0]
+        instructions = template.split('\n\n', 2)[1]
+        report = '\n## Report\n' + template.split('\n## Report\n', 1)[1]
+        if instructions not in brief or not brief.rstrip().endswith(report.rstrip()):
+            sys.exit('review brief reworded: keep fixed reviewer instructions and Report section unchanged')
     fcntl.flock(lock, fcntl.LOCK_EX)
     if out.exists():
         sys.exit(f'{out} exists: use a fresh --out and --tag for a retry or re-review')

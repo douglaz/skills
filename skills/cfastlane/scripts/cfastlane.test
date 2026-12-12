@@ -16,8 +16,9 @@ ok() { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
-mkdir -p "$WORK/bin" "$WORK/fl" "$WORK/home"
+mkdir -p "$WORK/bin" "$WORK/fl" "$WORK/home" "$WORK/review-markers"
 export HOME="$WORK/home"
+export CFASTLANE_REVIEW_MARKER_DIR="$WORK/review-markers"
 CFASTLANE_TEST_DATE=$(command -v date)
 export CFASTLANE_TEST_DATE
 cat > "$WORK/bin/date" <<'STUB'
@@ -1662,21 +1663,101 @@ check "a successful seat-only retry of a partial launch asks for a full panel fo
 
 review_fixture
 review_brief
-mkfifo "$FIX/release"
+mkdir -p "$FIX/clone/.git" "$FIX/clone/skills/sample" "$FIX/install-bin"
+echo stub > "$FIX/clone/skills/sample/SKILL.md"
+cp "$HERE/../../../install.sh" "$FIX/clone/install.sh"
+echo '# Different installer revision.' >> "$FIX/clone/install.sh"
+cat > "$FIX/install-bin/git" <<'STUB'
+#!/bin/sh
+[ "$1" = -C ] && [ "$3 $4" = "pull --ff-only" ] || exit 99
+if [ -n "${INSTALL_CHECK_FIRST:-}" ] && grep -Fxq "$INSTALL_CHECK_FIRST" "$FIX/install.err"; then
+  touch "$FIX/warned-before-pull"
+fi
+if [ "${INSTALL_HOLD_PULL:-0}" = 1 ]; then
+  touch "$FIX/pull-started"
+  read -r release < "$FIX/pull-release" || exit $?
+fi
+STUB
+chmod +x "$FIX/install-bin/git"
+install_during_review() {
+  HOME="$FIX/install-home" PATH="$FIX/install-bin:$PATH" timeout 15 bash "$HERE/../../../install.sh" \
+    --dir "$FIX/clone" --target claude sample
+}
+warning='WARNING: A cfastlane review launch overlapped this install. Its record may name the wrong launcher version.'
+mkfifo "$FIX/release" || exit 1
+# Keep both ends open across the hold so release cannot race the child's open.
+exec {review_release}<>"$FIX/release" || exit 1
 REVIEW_STUB_OUTCOME=hold sh "$HERE/review.sh" "$FIX/pkt" opus sol > "$FIX/review.out" &
 launcher=$!
 for _ in {1..100}; do
+  [ -s "$FIX/review.out" ] &&
   grep -Fq "started stub -> $FIX/pkt/review/opus" "$FIX/review.out" && break
   sleep 0.05
 done
 check "a confirmed reader is recorded while the launcher is still starting later seats" \
   'kill -0 "$launcher" && grep -Fq "started stub -> $FIX/pkt/review/opus" "$FIX/review.out" &&
    grep -Fq "\"number\": 1" "$FIX/pkt/review-launches.jsonl"'
-# Open both ends so a failed launcher cannot leave the fixture waiting for a reader.
-exec {release}<>"$FIX/release"
-printf 'release\n' >&"$release"
-wait "$launcher"
-exec {release}>&-
+INSTALL_CHECK_FIRST="$warning" install_during_review > "$FIX/install.out" 2> "$FIX/install.err"; RC=$?
+check "the install finishes successfully while the review launch is held" \
+  '[ "$RC" = 0 ] && [ -L "$FIX/install-home/.claude/skills/sample" ] && kill -0 "$launcher"'
+check "the pre-update check warns once across installer re-exec" \
+  '[ -e "$FIX/warned-before-pull" ] && grep -q "re-executing the clone" "$FIX/install.out" &&
+   [ "$(grep -Fxc "$warning" "$FIX/install.err")" = 1 ]'
+printf 'release\n' >&"$review_release"
+wait "$launcher"; RC=$?
+install_during_review > "$FIX/install.out" 2> "$FIX/install.err"; rc=$?
+markers=$CFASTLANE_REVIEW_MARKER_DIR
+check "a finished review removes its marker and the next installer stays quiet" \
+  '[ "$RC" = 0 ] && [ "$rc" = 0 ] && [ -z "$(ls -A "$markers")" ] && [ ! -s "$FIX/install.err" ]'
+
+mkfifo "$FIX/pull-release" || exit 1
+exec {pull_release}<>"$FIX/pull-release" || exit 1
+INSTALL_HOLD_PULL=1 install_during_review > "$FIX/install.out" 2> "$FIX/install.err" &
+installer=$!
+for _ in {1..100}; do
+  [ -e "$FIX/pull-started" ] && break
+  sleep 0.05
+done
+REVIEW_STUB_OUTCOME=hold sh "$HERE/review.sh" "$FIX/pkt" --out "$FIX/pkt/review-during-pull" \
+  --tag during-pull opus sol > "$FIX/review-during-pull.out" &
+launcher=$!
+for _ in {1..100}; do
+  [ -s "$FIX/review-during-pull.out" ] &&
+  grep -Fq "started stub -> $FIX/pkt/review-during-pull/opus" "$FIX/review-during-pull.out" && break
+  sleep 0.05
+done
+check "the second review reaches startup after the first probe and while the pull is held" \
+  '[ -e "$FIX/pull-started" ] && [ ! -s "$FIX/install.err" ] &&
+   grep -Fq "started stub -> $FIX/pkt/review-during-pull/opus" "$FIX/review-during-pull.out"'
+printf 'release\n' >&"$pull_release"
+wait "$installer"; RC=$?
+exec {pull_release}>&-
+check "the post-update check warns once and the install finishes while the review is held" \
+  '[ "$RC" = 0 ] && kill -0 "$launcher" && grep -q "re-executing the clone" "$FIX/install.out" &&
+   [ "$(grep -Fxc "$warning" "$FIX/install.err")" = 1 ]'
+printf 'release\n' >&"$review_release"
+wait "$launcher" || exit 1
+exec {review_release}>&-
+
+prefix="$markers/cfastlane-review.$(id -u)"
+touch "$prefix.stale"
+mkfifo "$prefix.fifo"
+exec {foreign_lock}>"$markers/cfastlane-review.foreign" || exit 1
+flock -x "$foreign_lock" || exit 1
+ln -s "$markers/cfastlane-review.foreign" "$prefix.link"
+install_during_review > "$FIX/install.out" 2> "$FIX/install.err"; RC=$?
+check "unlocked, nonregular and foreign markers leave the installer quiet" \
+  '[ "$RC" = 0 ] && [ ! -s "$FIX/install.err" ]'
+exec {foreign_lock}>&-
+unreadable="$prefix.unreadable"
+exec {unreadable_lock}>"$unreadable" || exit 1
+flock -x "$unreadable_lock" && chmod 000 "$unreadable" || exit 1
+if [[ ! -r "$unreadable" ]]; then
+  install_during_review > "$FIX/install.out" 2> "$FIX/install.err"; RC=$?
+  check "the installer ignores a locked marker it cannot read" \
+    '[ "$RC" = 0 ] && [ ! -s "$FIX/install.err" ]'
+fi
+exec {unreadable_lock}>&-
 
 review_fixture
 git init -q "$FIX/wt/src/nested"
