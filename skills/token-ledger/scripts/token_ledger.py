@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """token_ledger.py: measure one project's token spend from local Claude Code and Codex transcripts.
 
-Reads (never writes) ~/.claude/projects, ~/.codex/sessions and, when present, <repo>/.rloop/runs.
+Reads (never writes) local transcripts and, when present, rloop and cfastlane records.
 Writes one row per model call to <out>/ledger.csv, breakdowns by provider/model, role, day, Run
 and bead, and <out>/report.md with an API list-price estimate from prices.json.
 
@@ -15,6 +15,7 @@ import glob
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -36,8 +37,11 @@ HEADLESS_ENTRY = {'sdk-cli'}      # claude -p: Run seats, panel readers, probes
 RUN_ROLES = {'rloop Manager', 'rloop Implementer', 'rloop Reviewer', 'rloop adviser', 'probe', 'other (repo cwd)'}
 COLS = ['provider', 'model', 'role', 'seat', 'run', 'bead', 'attribution', 'day', 'ts', 'session',
         'input_uncached', 'cache_write_5m', 'cache_write_1h', 'cache_write_untiered', 'cache_read', 'output',
-        'reasoning_in_output', 'fast', 'web_searches', 'long_context', 'weight', 'usd']
+        'reasoning_in_output', 'fast', 'web_searches', 'long_context', 'weight', 'usd', 'effort']
 NUM = COLS[10:17] + ['web_searches', 'weight', 'usd']
+REVIEW_PROMPT = re.compile(r'^You are a code reviewer in a fast lane\. Read the review brief (.+?) in full first and follow it\.')
+SESSION_ID = re.compile(r'^session id: *([A-Za-z0-9-]+)\s*$')
+REVIEW_SEATS = ('opus', 'fable', 'sol', 'astra', 'grok', 'neon')
 
 
 def default_out(project):
@@ -57,6 +61,8 @@ def parse_args(argv):
     a.add_argument('--prices', default=str(HERE / 'prices.json'))
     a.add_argument('--claude-root', default='~/.claude/projects')
     a.add_argument('--codex-root', default='~/.codex/sessions')
+    a.add_argument('--cfastlane-root', type=Path, action='append', default=[], metavar='DIR',
+                   help='search this manager directory for packet-* records (repeatable, replaces default search)')
     a.add_argument('--mixed-dir', action='append',
                    help='Claude project dir holding sessions of many projects (default: the encoded $HOME)')
     a.add_argument('--assistant-share', type=float, default=0.5,
@@ -100,6 +106,155 @@ def parse_ts(s):
     except (AttributeError, TypeError, ValueError):
         return None
     return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def transcript_paths(paths):
+    """Keep pathname aliases for session IDs, with a direct pathname first where possible."""
+    selected = {}
+    for path in map(Path, paths):
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        key = (info.st_dev, info.st_ino)
+        aliases = selected.setdefault(key, [])
+        if aliases and aliases[0].resolve() != aliases[0].absolute() and path.resolve() == path.absolute():
+            aliases.insert(0, path)
+        else:
+            aliases.append(path)
+    return selected.values()
+
+
+def reasoning_effort(*sources):
+    for source in sources:
+        for key in ('effort', 'reasoning_effort'):
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        output_config = source.get('output_config')
+        if isinstance(output_config, dict) and isinstance(output_config.get('effort'), str):
+            return output_config['effort']
+    return ''
+
+
+# ---------- cfastlane packets ----------
+
+def packet_configs(o):
+    if o.cfastlane_root:
+        roots = o.cfastlane_root
+    else:
+        roots = [root for base in (VAR_TMP, VAR_TMP / 'compressed', VAR_TMP / 'fast')
+                 for root in base.glob('*-manager') if o.key in root.name.lower()]
+    return sorted({path for root in roots for path in root.glob('packet-*/config.json')})
+
+
+def session_id(log):
+    try:
+        with log.open(encoding='utf-8', errors='replace') as stream:
+            return next((m[1] for line in stream if (m := SESSION_ID.match(line))), '')
+    except OSError:
+        return ''
+
+
+def review_launches(packet):
+    """Find the recorded output and prompt snapshot for each launch, including retries."""
+    default_brief = packet / 'review-brief.md'
+    try:
+        default_prompt = default_brief.resolve()
+    except (OSError, RuntimeError):
+        default_prompt = default_brief
+    outputs = {path.resolve(): default_prompt for path in (packet / 'review', *packet.glob('review-*'))
+               if path.is_dir() and path.resolve().is_relative_to(packet)}
+    try:
+        lines = (packet / 'review-launches.jsonl').read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+            output = Path(row['out']).resolve()
+            brief = Path(row.get('verified_brief') or default_brief)
+            if brief.parent.resolve() == packet:
+                outputs[output] = brief.resolve()
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError):
+            continue
+    return sorted(outputs.items())
+
+
+class LaneRecords:
+    def __init__(self, o):
+        self.sessions = collections.defaultdict(set)
+        self.briefs = collections.defaultdict(lambda: collections.defaultdict(list))
+        self.neon = {}
+        for config in packet_configs(o):
+            try:
+                worktree = json.loads(config.read_text(encoding='utf-8'))['worktree']
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if not isinstance(worktree, str) or o.key not in worktree.lower():
+                continue
+            packet = config.parent.resolve()
+            for log in packet.glob('turns/*/session/err'):
+                if sid := session_id(log):
+                    self.sessions[sid].add(('cfastlane combined session', ''))
+            for output, brief in review_launches(packet):
+                for seat in REVIEW_SEATS:
+                    folder = output / seat
+                    try:
+                        unit = (folder / 'unit').stat()
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(unit.st_mode):
+                        continue
+                    if sid := session_id(folder / 'err'):
+                        self.sessions[sid].add(('cfastlane reviewer', seat))
+                    try:
+                        ended = (folder / 'exit').stat().st_mtime
+                    except OSError:
+                        ended = float('inf')
+                    self.briefs[brief][seat].append((sid, unit.st_mtime, ended))
+                answer = output / 'neon' / 'answer.md'
+                try:
+                    info = answer.stat()
+                except OSError:
+                    continue
+                day = dt.datetime.fromtimestamp(info.st_mtime, dt.timezone.utc).date().isoformat()
+                if stat.S_ISREG(info.st_mode) and (not o.since or day >= o.since) and (not o.until or day <= o.until):
+                    self.neon[answer] = (day, info.st_size)
+
+    def reviewer_from_prompt(self, prompt, model, provider, started):
+        match = REVIEW_PROMPT.match(prompt.lstrip())
+        if not match:
+            return ''
+        path = Path(match[1])
+        seats = self.briefs.get(path)
+        if seats is None:
+            try:
+                seats = self.briefs.get(path.resolve(), {})
+            except (OSError, ValueError, RuntimeError):
+                return ''
+        provider_seats = ('opus', 'fable') if provider == 'claude' else ('sol', 'astra')
+        compatible = [seat for seat in provider_seats if seat in seats]
+        seat = compatible[0] if len(compatible) == 1 else seat_of(model)
+        launches = seats[seat] if seat in compatible else []
+        if len(launches) > 1:
+            # Older launchers reused review-brief.md for retries. Match the transcript to its launch.
+            start = parse_ts(started)
+            if start is None:
+                return ''
+            stamp = start.timestamp()
+            launches = [launch for launch in launches if launch[1] <= stamp <= launch[2]]
+        return seat if len(launches) == 1 and not launches[0][0] else ''
+
+    def role(self, sessions, prompt, model, provider, started):
+        for sid in sessions:
+            roles = self.sessions.get(sid)
+            if roles:
+                return next(iter(roles)) if len(roles) == 1 else ('', '')
+        seat = self.reviewer_from_prompt(prompt, model, provider, started)
+        return ('cfastlane reviewer', seat) if seat else ('', '')
 
 
 # ---------- rloop Runs ----------
@@ -213,59 +368,80 @@ def seat_of(model):
 
 # ---------- Claude ----------
 
-def scan_claude(o):
+def claude_session(path, root):
+    parts = path.relative_to(root).parts
+    return parts[1] if 'subagents' in parts else path.stem
+
+
+def scan_claude(o, lanes):
     roots = os.listdir(o.claude_root) if o.claude_root.is_dir() else []  # a Codex-only machine has none
     dirs = [d for d in roots if o.dir_key in d.lower() and d not in o.mixed_dir]
     mixed = [d for d in o.mixed_dir if (o.claude_root / d).is_dir()]
-    files, msgs = {}, {}
-    for d in dirs + mixed:
-        for f in sorted(glob.glob(f'{o.claude_root}/{d}/**/*.jsonl', recursive=True)):
-            rel = os.path.relpath(f, o.claude_root)
-            parts = rel.split('/')
-            sub = 'subagents' in parts
-            tools_seen = set()
-            meta = dict(rel=rel, dir=d, mixed=d in mixed, sub=sub, session=parts[1] if sub else parts[1][:-6],
-                        entry='', first=None, queued=None, refs_key=0, refs_any=0, prompts_key=0, cwds=set(), start='', end='')
-            with open(f, encoding='utf-8', errors='replace') as fh:
-                for line in fh:
-                    try:
-                        r = json.loads(line)
-                    except ValueError:
-                        continue
-                    ty, ts, m = r.get('type'), r.get('timestamp', ''), r.get('message') or {}
-                    if ts:
-                        meta['start'] = meta['start'] or ts
-                        meta['end'] = ts
-                    if r.get('cwd'):
-                        meta['cwds'].add(r['cwd'])
-                    meta['entry'] = meta['entry'] or r.get('entrypoint', '')
-                    if ty == 'queue-operation' and r.get('operation') == 'enqueue' and meta['queued'] is None:
-                        meta['queued'] = r.get('content') if isinstance(r.get('content'), str) else None
-                    if ty == 'user' and not r.get('isMeta') and not r.get('toolUseResult'):
-                        t = text_of(m.get('content', ''))
-                        if t.strip() and not t.lstrip().startswith(SKIP_PROMPT):
-                            meta['first'] = t if meta['first'] is None else meta['first']
-                            meta['prompts_key'] += o.key in t.lower()
-                    elif ty == 'assistant' and m.get('id') and m.get('usage'):
-                        for n, c in enumerate(m.get('content') or []):
-                            if isinstance(c, dict) and c.get('type') == 'tool_use':
-                                tool = c.get('id') or (m['id'], n)  # a repeated record repeats its tool calls
-                                if tool in tools_seen:
-                                    continue
-                                tools_seen.add(tool)
-                                for name in set(o.ref_re.findall(json.dumps(c.get('input', '')))):
-                                    meta['refs_any'] += 1
-                                    meta['refs_key'] += name.lower().startswith(o.key)
-                        rels = msgs[m['id']][0] if m['id'] in msgs else []
-                        rels = rels if rel in rels else rels + [rel]  # a forked session repeats ids in another file
-                        msgs[m['id']] = (rels, ts, m.get('model', ''), r.get('cwd', ''), m['usage'])  # last usage wins
-            meta['first'] = meta['first'] or meta['queued'] or ''
-            files[rel] = meta
+    files, msgs, mains_by_path = {}, {}, {}
+    paths = (f for d in dirs + mixed for f in sorted(glob.glob(f'{o.claude_root}/{d}/**/*.jsonl', recursive=True)))
+    for aliases in transcript_paths(paths):
+        f = aliases[0]
+        identities = {p: claude_session(p, o.claude_root) for p in aliases}
+        session_ids = set(identities.values())
+        recorded = session_ids & lanes.sessions.keys()
+        if len(recorded) == 1 and identities[f] not in recorded:
+            f = next(path for path, sid in identities.items() if sid in recorded)
+        rel = os.path.relpath(f, o.claude_root)
+        parts = rel.split('/')
+        d, sub = parts[0], 'subagents' in parts
+        tools_seen = set()
+        meta = dict(rel=rel, dir=d, mixed=d in mixed, sub=sub, session=identities[f],
+                    excluded=not session_ids.isdisjoint(o.exclude_session), included=not session_ids.isdisjoint(o.include_session),
+                    entry='', first=None, queued=None, refs_key=0, refs_any=0, prompts_key=0, cwds=set(), start='', end='')
+        with f.open(encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                ty, ts, m = r.get('type'), r.get('timestamp', ''), r.get('message') or {}
+                if ts:
+                    meta['start'] = meta['start'] or ts
+                    meta['end'] = ts
+                if r.get('cwd'):
+                    meta['cwds'].add(r['cwd'])
+                meta['entry'] = meta['entry'] or r.get('entrypoint', '')
+                if ty == 'queue-operation' and r.get('operation') == 'enqueue' and meta['queued'] is None:
+                    meta['queued'] = r.get('content') if isinstance(r.get('content'), str) else None
+                if ty == 'user' and not r.get('isMeta') and not r.get('toolUseResult'):
+                    t = text_of(m.get('content', ''))
+                    if t.strip() and not t.lstrip().startswith(SKIP_PROMPT):
+                        meta['first'] = t if meta['first'] is None else meta['first']
+                        meta['prompts_key'] += o.key in t.lower()
+                elif ty == 'assistant' and m.get('id') and m.get('usage'):
+                    for n, c in enumerate(m.get('content') or []):
+                        if isinstance(c, dict) and c.get('type') == 'tool_use':
+                            tool = c.get('id') or (m['id'], n)  # a repeated record repeats its tool calls
+                            if tool in tools_seen:
+                                continue
+                            tools_seen.add(tool)
+                            for name in set(o.ref_re.findall(json.dumps(c.get('input', '')))):
+                                meta['refs_any'] += 1
+                                meta['refs_key'] += name.lower().startswith(o.key)
+                    previous = msgs.get(m['id'])
+                    rels = previous[0] if previous else []
+                    rels = rels if rel in rels else rels + [rel]  # a forked session repeats ids in another file
+                    effort = reasoning_effort(m, r, m['usage']) or (previous[-1] if previous else '')
+                    # last usage wins, preserving any explicit effort from an earlier record of the same message
+                    msgs[m['id']] = (rels, ts, m.get('model') or '', r.get('cwd', ''), m['usage'], effort)
+        meta['first'] = meta['first'] or meta['queued'] or ''
+        files[rel] = meta
+        if not sub:
+            mains_by_path.update((os.path.relpath(path, o.claude_root), meta) for path in aliases)
+    for f in files.values():
+        if f['sub'] and (parent := mains_by_path.get(f"{f['dir']}/{f['session']}.jsonl")) is not None:
+            f['parent'] = parent
+            f['excluded'] |= parent['excluded']
     return files, msgs
 
 
-def claude_usage_rows(usage, model):
-    """Yield (model, kind, counts) for the message and each advisor iteration (not in the top-level usage)."""
+def claude_usage_rows(usage, model, effort):
+    """Yield a row for the message and each advisor iteration outside the top-level usage."""
     def counts(u):
         parts = [i for i in u.get('iterations') or [] if i.get('type') == 'message'] or [u]
         w5 = sum((i.get('cache_creation') or {}).get('ephemeral_5m_input_tokens') or 0 for i in parts)
@@ -276,43 +452,35 @@ def claude_usage_rows(usage, model):
                     cache_write_untiered=max(total_w - tiered, 0), cache_read=u.get('cache_read_input_tokens', 0) or 0,
                     output=u.get('output_tokens', 0) or 0, reasoning_in_output=0,
                     web_searches=(u.get('server_tool_use') or {}).get('web_search_requests', 0) or 0)
-    yield model, 'main', counts(usage), usage.get('speed') == 'fast'
+    yield model, 'main', counts(usage), usage.get('speed') == 'fast', effort
     for it in usage.get('iterations') or []:
         if it.get('type') == 'advisor_message':
-            yield it.get('model', model), 'advisor', counts(it), False
+            yield it.get('model', model), 'advisor', counts(it), False, reasoning_effort(it)
 
 
 # ---------- Codex ----------
 
-def scan_codex(o):
+def scan_codex(o, lanes):
     sessions, calls, maybe, seen = {}, [], [], set()
-    for f in sorted(glob.glob(f'{o.codex_root}/**/rollout-*.jsonl', recursive=True)):
-        with open(f, encoding='utf-8', errors='replace') as fh:
+    for aliases in transcript_paths(sorted(glob.glob(f'{o.codex_root}/**/rollout-*.jsonl', recursive=True))):
+        f = aliases[0]
+        with f.open(encoding='utf-8', errors='replace') as fh:
             try:
                 meta = json.loads(fh.readline())['payload']
             except (ValueError, KeyError, TypeError):
                 continue
             cwd, sid = meta.get('cwd') or '', meta.get('id') or meta.get('session_id') or Path(f).stem
-            ours = o.key in cwd.lower()
-            prompt, model, records, totals, has_records = None, '', [], [], False
+            start = meta.get('timestamp') or ''
+            ours = o.key in cwd.lower() or bool(lanes.sessions.get(sid))
+            prompt, model, effort = None, meta.get('model') or '', ''
+            records, totals, has_records = [], [], False
             # codex exec (Run seats, panels, sol managers) says originator codex_exec; a subagent's source is a dict
             interactive = meta.get('originator') not in (None, 'codex_exec')
             src = meta.get('source')  # a string ('exec', 'cli'), or a dict whose 'subagent' may be a string too
             sub = src.get('subagent') if isinstance(src, dict) else None
             spawn = sub.get('thread_spawn') if isinstance(sub, dict) else None
             for line in fh:
-                if not ours:  # peek at the first real prompt only, to list possible strays
-                    if '"user"' not in line:
-                        continue
-                    try:
-                        p = json.loads(line).get('payload', {})
-                    except ValueError:
-                        continue
-                    t = codex_user_text(p)
-                    if t is not None:
-                        if o.key in t.lower():
-                            maybe.append([sid, cwd, f, t[:200].replace('\n', ' ')])
-                        break
+                if not ours and '"user"' not in line and '"turn_context"' not in line:
                     continue
                 try:
                     d = json.loads(line)
@@ -321,8 +489,15 @@ def scan_codex(o):
                 ty, p, ts = d.get('type'), d.get('payload') or {}, d.get('timestamp', '')
                 if ty == 'turn_context':
                     model = p.get('model') or model
+                    effort = reasoning_effort(p)
                 elif ty == 'response_item' and prompt is None:
                     prompt = codex_user_text(p)
+                    if not ours and prompt is not None:
+                        ours = not interactive and bool(lanes.reviewer_from_prompt(prompt, model, 'codex', start))
+                        if not ours:
+                            if o.key in prompt.lower():
+                                maybe.append([sid, cwd, f, prompt[:200].replace('\n', ' ')])
+                            break
                 elif ty == 'token_usage_record':
                     has_records = True  # even when every record is a duplicate, this is no legacy file
                     if sid in o.exclude_session:
@@ -332,30 +507,29 @@ def scan_codex(o):
                         if rid in seen:
                             continue
                         seen.add(rid)
-                    records.append((ts, model, p.get('usage') or {}))
+                    records.append((ts, p.get('model') or model, reasoning_effort(p) or effort, p.get('usage') or {}))
                 elif ty == 'event_msg' and p.get('type') == 'token_count' and p.get('info'):
-                    totals.append((ts, model, p['info'].get('total_token_usage') or {}))
+                    totals.append((ts, model, effort, p['info'].get('total_token_usage') or {}))
         if not ours:
             continue
         if not has_records and sid not in o.exclude_session:  # older rollouts: per-call usage = growth of the running total
             prev = {}
-            for ts, m, tot in totals:
+            for ts, m, e, tot in totals:
                 total = tot.get('total_tokens', 0)
                 if total == prev.get('total_tokens', 0):
                     continue  # the same total repeated
                 base = prev if total > prev.get('total_tokens', 0) else {}  # a drop: the total restarted at this call
                 if (sid, ts, total) not in seen:  # a copied legacy file counts once
                     seen.add((sid, ts, total))
-                    records.append((ts, m, {k: tot.get(k, 0) - base.get(k, 0) for k in tot}))
+                    records.append((ts, m, e, {k: tot.get(k, 0) - base.get(k, 0) for k in tot}))
                 prev = tot
-        start = meta.get('timestamp') or ''
         s = sessions.setdefault(sid, dict(cwd=cwd, start=start, first=prompt or '', files=0,
                                           interactive=interactive,
                                           parent=spawn.get('parent_thread_id') if isinstance(spawn, dict) else None))
         if start < s['start'] or not s['first']:  # role comes from the earliest rollout
             s.update(start=start, first=prompt or s['first'])
         s['files'] += 1
-        calls += [(sid, ts, m, u) for ts, m, u in records]
+        calls += [(sid, ts, m, e, u) for ts, m, e, u in records]
     return sessions, calls, maybe
 
 
@@ -404,10 +578,10 @@ def weight(c):
 
 # ---------- ledger ----------
 
-def build(o):
+def build(o, lanes):
     prices = json.load(open(o.prices, encoding='utf-8'))
-    files, msgs = scan_claude(o)
-    sessions, calls, maybe = scan_codex(o)
+    files, msgs = scan_claude(o, lanes)
+    sessions, calls, maybe = scan_codex(o, lanes)
     cwds = {c for f in files.values() if not f['mixed'] for c in f['cwds']} | {s['cwd'] for s in sessions.values()}
     repos, bead_dirs = discover(o, cwds)
     known = tracker_ids(bead_dirs)
@@ -472,10 +646,12 @@ def build(o):
     mains = {f['session']: f for f in files.values() if f['mixed'] and not f['sub']}
     counted = set(o.include_session)
     for s, f in mains.items():
-        if f['refs_any'] and f['refs_key'] / f['refs_any'] >= o.assistant_share:
+        if f['excluded']:
+            counted.discard(s)
+        elif f['included'] or (f['refs_any'] and f['refs_key'] / f['refs_any'] >= o.assistant_share):
             counted.add(s)
     counted -= set(o.exclude_session)
-    for mid, (rels, ts, model, cwd, usage) in msgs.items():
+    for rels, ts, model, cwd, usage, effort in msgs.values():
         if parse_ts(ts) is None:
             notes['calls with a missing or malformed timestamp (left out)'] += 1
             continue
@@ -483,17 +659,21 @@ def build(o):
             continue
         # an id in several files (a forked session): take the first file whose session counts
         mapped = True  # an unmapped entrypoint keeps explicit Run evidence but never the time window
-        f = files[next((r for r in rels if files[r]['session'] not in o.exclude_session
+        f = files[next((r for r in rels if not files[r]['excluded']
                         and (not files[r]['mixed'] or files[r]['session'] in counted)), rels[-1])]
-        if f['session'] in o.exclude_session:
+        if f['excluded']:
             continue
-        if f['mixed']:
+        parent = f.get('parent', f)
+        role, seat = lanes.role([parent['session']], parent['first'] if parent['entry'] not in INTERACTIVE_ENTRY else '',
+                                model, 'claude', parent['start'])
+        if role:
+            f = parent
+        elif f['mixed']:
             if f['session'] not in counted:
                 continue
             role = ('delegate manager' if prompt_role(f['first']) == 'delegate manager' else 'assistant subagent') \
                 if f['sub'] else 'assistant'
         else:
-            parent = files.get(f"{f['dir']}/{f['session']}.jsonl", f) if f['sub'] else f
             if parent['entry'] in INTERACTIVE_ENTRY:  # an interactive session started in a project dir
                 role = 'assistant (in project dir)' if not f['sub'] else (
                     'delegate manager' if prompt_role(f['first']) == 'delegate manager' else 'assistant subagent')
@@ -509,22 +689,22 @@ def build(o):
         # an assistant session spans many beads, so its first prompt names none of them reliably
         bead = runs[run]['bead'] if run else '' if role.startswith('assistant (') or role == 'assistant' else bead_from(f['first'], f['dir'])
         how = how if run else ('id in prompt or dir name' if bead else how)
-        for m2, kind, c, fast in claude_usage_rows(usage, model):
+        for m2, kind, c, fast, row_effort in claude_usage_rows(usage, model, effort):
             if not any(c[k] for k in ('input_uncached', 'cache_write_5m', 'cache_write_1h', 'cache_write_untiered', 'cache_read', 'output')):
                 continue
             name = m2 + (' [advisor]' if kind == 'advisor' else '')
             usd = price_claude(lookup(prices['claude'], m2), c, fast)
-            notes['unpriced claude ' + m2] += usd is None
             notes['claude cache writes without a tier (priced at 1h)'] += c['cache_write_untiered']
             notes['claude fast-mode calls'] += fast
             notes['claude web searches (unpriced unless prices.json sets web_search_per_request)'] += c['web_searches']
             notes['home ' + home_of(cwd)] += bool(home_of(cwd))
-            ledger.append(dict(provider='claude', model=name, role=role, seat=seat_of(m2) if 'rloop' in role or role == 'panel reader' else '',
+            ledger.append(dict(provider='claude', model=name, role=role,
+                               seat=seat or (seat_of(m2) if 'rloop' in role or role == 'panel reader' else ''),
                                run=run, bead=bead or 'unattributed', attribution=how, day=utc_day(ts), ts=ts, session=f['session'],
-                               **c, fast=int(fast), long_context=0, weight=weight(c), usd=usd))
+                               **c, fast=int(fast), long_context=0, weight=weight(c), usd=usd, effort=row_effort))
 
     # Codex
-    for sid, ts, model, u in calls:
+    for sid, ts, model, effort, u in calls:
         if parse_ts(ts) is None:
             notes['calls with a missing or malformed timestamp (left out)'] += 1
             continue
@@ -537,12 +717,14 @@ def build(o):
         while root.get('parent') in sessions and root['parent'] not in chain:
             chain.append(root['parent'])
             root = sessions[root['parent']]
-        if root['interactive']:  # a child whose parent rollout is missing still knows it was spawned
-            role = 'assistant (codex)' if root is s and not s['parent'] else 'assistant subagent (codex)'
-        elif any(c in by_mgr for c in chain):
-            role = 'rloop Manager'
-        else:
-            role = prompt_role(root['first'], in_repo(root['cwd'])) or ('other (repo cwd)' if in_repo(root['cwd']) else 'panel reader')
+        role, seat = lanes.role(chain, root['first'] if not root['interactive'] else '', model, 'codex', root['start'])
+        if not role:
+            if root['interactive']:  # a child whose parent rollout is missing still knows it was spawned
+                role = 'assistant (codex)' if root is s and not s['parent'] else 'assistant subagent (codex)'
+            elif any(c in by_mgr for c in chain):
+                role = 'rloop Manager'
+            else:
+                role = prompt_role(root['first'], in_repo(root['cwd'])) or ('other (repo cwd)' if in_repo(root['cwd']) else 'panel reader')
         run, how = attribute(role, chain, root['first'] + '\n' + s['first'], '', ts, s['cwd'])
         bead = runs[run]['bead'] if run else '' if role == 'assistant (codex)' else \
             bead_from(s['first'], s['cwd']) if role == 'assistant subagent (codex)' else bead_from(s['first'], root['first'], s['cwd'])
@@ -553,11 +735,11 @@ def build(o):
                  output=u.get('output_tokens', 0) or 0, reasoning_in_output=u.get('reasoning_output_tokens', 0) or 0,
                  web_searches=0)
         usd, long = price_codex(lookup(prices['codex'], model), c, i)
-        notes['unpriced codex ' + model] += usd is None
         notes['home ' + home_of(s['cwd'])] += bool(home_of(s['cwd']))
-        ledger.append(dict(provider='codex', model=model, role=role, seat=seat_of(model) if 'rloop' in role or role == 'panel reader' else '',
+        ledger.append(dict(provider='codex', model=model, role=role,
+                           seat=seat or (seat_of(model) if 'rloop' in role or role == 'panel reader' else ''),
                            run=run, bead=bead or 'unattributed', attribution=how, day=utc_day(ts), ts=ts, session=sid,
-                           **c, fast=0, long_context=int(long), weight=weight(c), usd=usd))
+                           **c, fast=0, long_context=int(long), weight=weight(c), usd=usd, effort=effort))
     return ledger, runs, mains, counted, maybe, notes, prices
 
 
@@ -583,11 +765,44 @@ def money(x):
     return f'${x:,.0f}' if x >= 10 else f'${x:,.2f}'
 
 
+def cost(group):
+    if not group['unpriced_calls']:
+        return money(group['usd'])
+    return 'unpriced' if group['unpriced_calls'] == group['calls'] else f"{money(group['usd'])} priced subtotal"
+
+
 def tokens(x):
     return f'{x / 1e6:,.1f}M' if x >= 1e5 else f'{x:,}'
 
 
-def report(o, ledger, runs, mains, counted, maybe, notes, prices):
+def neon_sizes(neon):
+    if not neon:
+        return []
+    return ['', '## Neon review answers', '', 'File sizes in bytes. No token or cost figures are available here.', '',
+            '| Answer file | UTC day | Bytes |', '|---|---|---:|',
+            *(f'| `{answer}` | {day} | {size:,} |' for answer, (day, size) in sorted(neon.items()))]
+
+
+def usage_gaps(ledger):
+    lines = []
+    for title, rows, key in (
+        ('Unmatched roles', (r for r in ledger if r['role'] in ('other (repo cwd)', 'unclassified session')), 'role'),
+        ('Unpriced models', (r for r in ledger if r['usd'] is None), 'model'),
+    ):
+        groups = sorted(aggregate(rows, lambda r: (r['provider'], r[key] or '(unknown)')))
+        if not groups:
+            continue
+        lines += ['', f'### {title}', '',
+                  '| Provider | Name | Calls | Uncached input tokens | Cache write tokens | Cache read tokens | Output tokens |',
+                  '|---|---|---:|---:|---:|---:|---:|']
+        for (provider, name), v in groups:
+            cw = v['cache_write_5m'] + v['cache_write_1h'] + v['cache_write_untiered']
+            lines.append(f"| {provider} | {name} | {v['calls']:,} | {v['input_uncached']:,} | {cw:,} | "
+                         f"{v['cache_read']:,} | {v['output']:,} |")
+    return lines
+
+
+def report(o, ledger, runs, mains, counted, maybe, notes, prices, neon):
     o.out.mkdir(parents=True, exist_ok=True)
     write_csv(o.out / 'ledger.csv', COLS, [[L[k] if L[k] is not None else '' for k in COLS] for L in ledger])
     views = {'by_provider_model.csv': (['provider', 'model'], lambda L: (L['provider'], L['model'])),
@@ -608,25 +823,26 @@ def report(o, ledger, runs, mains, counted, maybe, notes, prices):
     write_csv(o.out / 'codex_maybe.csv', ['session', 'cwd', 'file', 'first_prompt'], maybe)
 
     if not ledger:
-        (o.out / 'report.md').write_text(f'# Token ledger: {o.project}\n\nNo calls found.\n', encoding='utf-8')
-        return
+        out = [f'# Token ledger: {o.project}', '', 'No calls found.', *neon_sizes(neon)]
+        (o.out / 'report.md').write_text('\n'.join(out) + '\n', encoding='utf-8')
+        return money(0)
     tsr = sorted(L['ts'] for L in ledger)
     out = [f'# Token ledger: {o.project}', '',
            f'Coverage {tsr[0][:16]}Z to {tsr[-1][:16]}Z; {len(ledger):,} calls. Prices: {prices.get("as_of", "?")} '
            f'list rates ({prices.get("unit", "USD per million tokens")}). The weight is a price-free ratio; never add '
            'weights across providers.', '',
            f"Run repos: {', '.join(o.repos) or 'none found'}. Tracker id prefixes: {', '.join(o.prefixes)}.", '']
-    priced = sum(L['usd'] or 0 for L in ledger)
-    out += [f'**Estimated API cost: {money(priced)}**', '', '## By provider', '',
+    total = cost(aggregate(ledger, lambda L: ())[0][1])
+    out += [f'**Estimated API cost: {total}**', '', 'Only priced calls contribute to cost totals.', '', '## By provider', '',
             '| Provider | Uncached in | Cache write | Cache read | Output | Weight | API cost |', '|---|---|---|---|---|---|---|']
     for (prov,), v in aggregate(ledger, lambda L: (L['provider'],)):
         cw = v['cache_write_5m'] + v['cache_write_1h'] + v['cache_write_untiered']
         out.append(f"| {prov} | {tokens(v['input_uncached'])} | {tokens(cw)} | {tokens(v['cache_read'])} | "
-                   f"{tokens(v['output'])} | {tokens(v['weight'])} | {money(v['usd'])} |")
+                   f"{tokens(v['output'])} | {tokens(v['weight'])} | {cost(v)} |")
     for title, key, n in (('By model', lambda L: (L['provider'], L['model']), 20),
                           ('By role', lambda L: (L['provider'], L['role'] + (f" ({L['seat']})" if L['seat'] else '')), 30)):
         out += ['', f'## {title}', '', '| Provider | Name | Calls | Weight | API cost |', '|---|---|---|---|---|']
-        out += [f"| {k[0]} | {k[1]} | {v['calls']:,} | {tokens(v['weight'])} | {money(v['usd'])} |"
+        out += [f"| {k[0]} | {k[1] or '(unknown)'} | {v['calls']:,} | {tokens(v['weight'])} | {cost(v)} |"
                 for k, v in aggregate(ledger, key)[:n]]
     beads = aggregate(ledger, lambda L: (L['bead'],))
     per = collections.defaultdict(collections.Counter)
@@ -647,7 +863,7 @@ def report(o, ledger, runs, mains, counted, maybe, notes, prices):
     out += [f"| {w} | {money(c['claude'])} | {money(c['codex'])} |" for w, c in sorted(weeks.items())]
     att = aggregate(ledger, lambda L: (L['attribution'] or 'unattributed',))
     out += ['', '## How calls were attributed', '']
-    out += [f"- {k[0]}: {money(v['usd'])} ({v['calls']:,} calls)" for k, v in att]
+    out += [f"- {k[0]}: {cost(v)} ({v['calls']:,} calls)" for k, v in att]
     gaps = [f'- {k}: {v:,}' for k, v in sorted(notes.items()) if v and not k.startswith('home ')]
     homes = ', '.join(sorted(k[5:] for k, v in notes.items() if k.startswith('home ') and v))
     if homes:
@@ -656,20 +872,21 @@ def report(o, ledger, runs, mains, counted, maybe, notes, prices):
     out += ['', '## Gaps and caveats', '',
             f'- Mixed-dir sessions counted: {len(counted & set(mains))}; left out though they mention {o.project}: '
             f'{len(left)} (assistant_sessions.csv). Rule: at least {o.assistant_share:.0%} of a session\'s project-path tool refs.',
-            f'- Codex sessions outside the project cwd whose first prompt mentions it: {len(maybe)} (codex_maybe.csv), not counted.',
+            f'- Other Codex sessions outside the project cwd whose first prompt mentions it: {len(maybe)} (codex_maybe.csv), not counted.',
             '- Tools without local token records (for example grok) are not in this ledger.',
             '- rloop prints "tokens used N" as uncached input plus output only; it understates real volume.',
             f"- Prices are list rates from prices.json as of {prices.get('as_of', '?')}, applied to all history (a price "
             'cut since then makes older work look cheaper than it was billed). Check the date and its `assumed` list before quoting.'] + gaps
-    (o.out / 'report.md').write_text('\n'.join(out) + '\n', encoding='utf-8')
+    (o.out / 'report.md').write_text('\n'.join(out + usage_gaps(ledger) + neon_sizes(neon)) + '\n', encoding='utf-8')
+    return total
 
 
 def main(argv=None):
     o = parse_args(sys.argv[1:] if argv is None else argv)
-    ledger, runs, mains, counted, maybe, notes, prices = build(o)
-    report(o, ledger, runs, mains, counted, maybe, notes, prices)
-    total = sum(L['usd'] or 0 for L in ledger)
-    print(f'{len(ledger):,} calls; estimated API cost {money(total)}; report: {o.out / "report.md"}')
+    lanes = LaneRecords(o)
+    ledger, runs, mains, counted, maybe, notes, prices = build(o, lanes)
+    total = report(o, ledger, runs, mains, counted, maybe, notes, prices, lanes.neon)
+    print(f'{len(ledger):,} calls; estimated API cost {total}; report: {o.out / "report.md"}')
 
 
 if __name__ == '__main__':

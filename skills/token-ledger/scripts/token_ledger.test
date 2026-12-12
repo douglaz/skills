@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """token_ledger.test: offline checks for token_ledger.py on a synthetic transcript tree.
 
-Builds fake ~/.claude/projects, ~/.codex/sessions and an rloop Run, then checks deduping, advisor rows,
-cache-write tiers, role and Run attribution, mixed-dir session selection, Codex long-context pricing and
-the unpriced-model path. Usage: ./skills/token-ledger/scripts/token_ledger.test (exits 0 if all pass)
+Builds synthetic transcripts, rloop Runs and cfastlane records. Checks accounting, role attribution,
+recorded effort and report gaps. Usage: ./skills/token-ledger/scripts/token_ledger.test (exits 0 if all pass)
 """
 import csv
 import json
@@ -115,7 +114,7 @@ with tempfile.TemporaryDirectory() as t:
         user('You are one of five independent Reviewers of an rloop Round', '2026-10-20T23:29:00-02:00', rcwd),
         asst('tz1', '2026-10-20T23:30:00-02:00', rcwd, 'claude-opus-5-5', small)])
     # Codex: the Implementer (attributed by time window) with one long-context call, and the sol Reviewer (by .err id)
-    meta = lambda sid, cwd: dict(type='session_meta', payload=dict(id=sid, cwd=cwd, timestamp='2026-10-20T10:01:00Z'))
+    meta = lambda sid, cwd, ts='2026-10-20T10:01:00Z': dict(type='session_meta', payload=dict(id=sid, cwd=cwd, timestamp=ts))
     prompt = lambda text: dict(type='response_item', payload=dict(type='message', role='user', content=[dict(type='input_text', text=text)]))
     rec = lambda rid, ts, i, c, o: dict(type='token_usage_record', timestamp=ts, payload=dict(
         response_id=rid, usage=dict(input_tokens=i, cached_input_tokens=c, output_tokens=o, reasoning_output_tokens=0)))
@@ -189,8 +188,9 @@ with tempfile.TemporaryDirectory() as t:
             threshold=272000, input=4, cached_input=0.2, cache_write=5, output=15))})))
     # an ASCII locale with UTF-8 mode off, so any output written without an explicit encoding fails here
     env = dict(os.environ, LC_ALL='C', LANG='C')
+    fake_manager = ['--cfastlane-root', str(t / 'demo-manager')]
     cmd = [sys.executable, '-I', '-X', 'utf8=0', str(HERE / 'token_ledger.py'), '--project', 'demo', '--out', str(out), '--prices', str(prices),
-           '--claude-root', str(claude), '--codex-root', str(codex), '--mixed-dir=-home-u']
+           '--claude-root', str(claude), '--codex-root', str(codex), '--mixed-dir=-home-u', *fake_manager]
     p = subprocess.run(cmd, capture_output=True, text=True, env=env)
     check('script exits 0', p.returncode == 0)
     if p.returncode:
@@ -275,7 +275,8 @@ with tempfile.TemporaryDirectory() as t:
     check('but it is listed in codex_maybe.csv, its non-ASCII prompt intact',
           [m['session'] for m in maybe] == ['cx-x'] and '— ação ✓' in maybe[0]['first_prompt'])
     rep = (out / 'report.md').read_text(encoding='utf-8')
-    check('report.md states the total and the unpriced model', 'Estimated API cost' in rep and 'unpriced claude claude-mystery-9' in rep)
+    check('report.md states the total and the unpriced model', 'Estimated API cost' in rep and '### Unpriced models' in rep
+          and '| claude | claude-mystery-9 | 1 | 1,000,000 | 0 | 0 | 0 |' in rep)
 
     p2 = subprocess.run(cmd[:cmd.index('--claude-root') + 1] + [str(t / 'no-such-root')] + cmd[cmd.index('--claude-root') + 2:]
                         + ['--out', str(t / 'out2')], capture_output=True, text=True, env=env)
@@ -317,7 +318,7 @@ with tempfile.TemporaryDirectory() as t:
         asst('s2', '2026-10-21T10:00:01Z', '/var/tmp/solo-manager', 'claude-opus-5-5', small)])
     p3 = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--project', 'solo', '--out', str(t / 'out3'),
                          '--prices', str(prices), '--claude-root', str(t / 'claude3'), '--codex-root', str(t / 'none'),
-                         '--mixed-dir=-home-u'], capture_output=True, text=True, env=env)
+                         '--mixed-dir=-home-u', *fake_manager], capture_output=True, text=True, env=env)
     solo = list(csv.DictReader(open(t / 'out3/ledger.csv', encoding='utf-8'))) if p3.returncode == 0 else []
     check('without a tracker, a Run brief naming a dotted file does not abort the ledger',
           p3.returncode == 0 and [r['bead'] for r in solo if r['session'] == 'solo-mgr'][0].startswith('no tracker id: Fix config.toml'))
@@ -327,7 +328,7 @@ with tempfile.TemporaryDirectory() as t:
         asst('u1', '2026-10-20T10:00:02Z', '/home/u/p/my_proj', 'claude-opus-5-5', small)])
     p5 = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--project', 'my_proj', '--out', str(t / 'out5'),
                          '--prices', str(prices), '--claude-root', str(t / 'claude5'), '--codex-root', str(t / 'none'),
-                         '--mixed-dir=-home-u'], capture_output=True, text=True, env=env)
+                         '--mixed-dir=-home-u', *fake_manager], capture_output=True, text=True, env=env)
     check('a project key with an underscore matches Claude\'s dash-encoded dir',
           p5.returncode == 0 and len(list(csv.DictReader(open(t / 'out5/ledger.csv', encoding='utf-8')))) == 1)
 
@@ -341,7 +342,7 @@ with tempfile.TemporaryDirectory() as t:
         asst('w2', '2026-10-22T09:00:02Z', '/home/u', 'claude-opus-5-5', small, 'cli', 'ls /var/tmp/demo-old /var/tmp/fast/other-db', 'tw2')])
     p7 = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--project', 'demo', '--out', str(t / 'out7'),
                          '--prices', str(prices), '--claude-root', str(t / 'claude7'), '--codex-root', str(t / 'none'),
-                         '--mixed-dir=-home-u'], capture_output=True, text=True, env=env)
+                         '--mixed-dir=-home-u', *fake_manager], capture_output=True, text=True, env=env)
     sess7 = {r['session']: r for r in csv.DictReader(open(t / 'out7/assistant_sessions.csv', encoding='utf-8'))} \
         if p7.returncode == 0 else {}
     check('paths under /var/tmp/compressed/, /var/tmp/fast/ and compressed/rloop-units/ name their project folder',
@@ -351,6 +352,154 @@ with tempfile.TemporaryDirectory() as t:
     check('a session working in other projects\' /var/tmp/compressed and /var/tmp/fast folders is left out',
           sess7.get('w1', {}).get('counted') == 'False' and sess7['w1'].get('project_refs') == '1'
           and sess7['w1'].get('all_refs') == '3')
+
+    # Current packet records name reviewers by seat, even when the rollout CWD is outside the project.
+    packet = t / 'demo-manager' / 'packet-example'
+    worktree = packet.parent / 'wt-example'
+    turn = packet / 'turns/1/session'
+    turn.mkdir(parents=True)
+    (packet / 'config.json').write_text(json.dumps(dict(name='example', worktree=str(worktree))), encoding='utf-8')
+    (turn / 'err').write_text('session id: combined\n', encoding='utf-8')
+    review = packet / 'panel-retry'
+    brief = packet / '1-example-review-brief.md'
+    packet_alias = t / 'packet-alias'
+    packet_alias.symlink_to(packet, target_is_directory=True)
+    external_review = t / 'review-output'
+    external_brief = packet / '2-example-review-brief.md'
+    archived_brief = t / 'archived-review-brief.md'
+    archived_brief.write_text('Review the archived snapshot.\n', encoding='utf-8')
+    external_brief.symlink_to(archived_brief)
+    legacy_review, legacy_retry = packet / 'review', packet / 'review-retry'
+    legacy_brief = packet / 'review-brief.md'
+    jl(packet / 'review-launches.jsonl', [dict(out=str(review), verified_brief=str(packet_alias / brief.name)),
+        dict(out=str(external_review), verified_brief=str(external_brief)),
+        dict(out=str(legacy_review)), dict(out=str(legacy_retry))])
+    for output, minute in ((legacy_review, 20), (legacy_retry, 30)):
+        folder = output / 'sol'
+        folder.mkdir(parents=True)
+        begin = 1792454400 + (10 * 60 + minute) * 60
+        for name, content, stamp in (('unit', 'fastlane-example-sol\n', begin), ('exit', '0\n', begin + 120)):
+            (folder / name).write_text(content, encoding='utf-8')
+            os.utime(folder / name, (stamp, stamp))
+    (legacy_retry / 'sol/err').write_text('session id: legacy-sol-retry\n', encoding='utf-8')
+    for seat in ('sol', 'opus', 'fable', 'neon'):
+        folder = review / seat
+        folder.mkdir(parents=True)
+        (folder / 'unit').write_text(f'fastlane-example-{seat}\n', encoding='utf-8')
+    (review / 'sol/err').write_text('session id: reviewer-sol\n', encoding='utf-8')
+    (review / 'fable/err').write_text('session id: reviewer-fable\n', encoding='utf-8')
+    (external_review / 'astra').mkdir(parents=True)
+    (external_review / 'astra/unit').write_text('fastlane-example-astra\n', encoding='utf-8')
+    (external_review / 'astra/err').write_text('session id: reviewer-astra\n', encoding='utf-8')
+    external_neon = external_review / 'neon/answer.md'
+    external_neon.parent.mkdir()
+    external_neon.write_text('answer\n', encoding='utf-8')
+    os.utime(external_neon, (1792454400, 1792454400))
+    neon = review / 'neon/answer.md'
+    neon.write_text('réponse ✓\n', encoding='utf-8')  # 13 bytes, 10 characters
+    os.utime(neon, (1792454400, 1792454400))  # 2026-10-20 UTC
+    (review / 'neon-probe').mkdir()
+    (review / 'neon-probe/answer.md').write_text('NEON_OK\n', encoding='utf-8')
+    lanes_codex, lanes_claude, lanes_out = t / 'lanes-codex', t / 'lanes-claude', t / 'lanes-out'
+    encoded = ''.join(c if c.isascii() and c.isalnum() else '-' for c in str(worktree))
+
+    combined = lanes_codex / 'rollout-combined.jsonl'
+    jl(combined, [meta('combined', str(worktree)),
+                  dict(type='turn_context', payload=dict(model='gpt-6.1-sol', effort='high')),
+                  norid('2026-10-20T10:10:01Z'),
+                  dict(type='token_usage_record', timestamp='2026-10-20T10:10:02Z',
+                       payload=dict(effort='low', usage=dict(input_tokens=11, output_tokens=3))),
+                  ctx, norid('2026-10-20T10:10:03Z')])
+    (lanes_codex / 'rollout-alias.jsonl').symlink_to(combined)
+    (lanes_codex / 'rollout-hardlink.jsonl').hardlink_to(combined)
+    jl(lanes_codex / 'rollout-review.jsonl', [meta('reviewer-sol', '/'), ctx,
+        rec('lane-review', '2026-10-20T10:11:00Z', 59, 13, 23)])
+    jl(lanes_codex / 'rollout-external.jsonl', [meta('reviewer-astra', '/'), ctx,
+        rec('external-review', '2026-10-20T10:11:10Z', 20, 10, 20)])
+
+    def review_prompt(path):
+        return f'You are a code reviewer in a fast lane. Read the review brief {path} in full first and follow it.'
+
+    jl(lanes_codex / 'rollout-reused.jsonl', [meta('reused-brief', '/'), ctx, prompt(review_prompt(brief)),
+        rec('reused-review', '2026-10-20T10:11:20Z', 20, 10, 20)])
+    for sid, minute in (('legacy-sol', 20), ('legacy-sol-retry', 30), ('legacy-copy', 31)):
+        jl(lanes_codex / f'rollout-{sid}.jsonl', [meta(sid, '/', f'2026-10-20T10:{minute}:30Z'), ctx,
+            prompt(review_prompt(legacy_brief)), rec(sid, f'2026-10-20T10:{minute}:40Z', 20, 10, 20)])
+    jl(lanes_claude / encoded / 'reviewer-opus.jsonl', [
+        user(review_prompt(packet_alias / brief.name), '2026-10-20T10:11:00Z', str(worktree)),
+        asst('lane-opus', '2026-10-20T10:11:01Z', str(worktree), 'claude-opus-5-5', dict(pr, effort='medium'))])
+    fable = lanes_claude / encoded / 'reviewer-fable.jsonl'
+    jl(fable, [user(review_prompt(brief), '2026-10-20T10:11:02Z', str(worktree)),
+        asst('lane-fable', '2026-10-20T10:11:03Z', str(worktree), 'claude-fable-5-1', small)])
+    fable.with_name('alias-fable.jsonl').hardlink_to(fable)
+    fable_child_ts = '2026-10-20T10:11:04Z'
+    jl(fable.with_suffix('') / 'subagents/agent-example.jsonl', [
+        asst('lane-fable-child', fable_child_ts, str(worktree), 'claude-fable-5-1', small)])
+    jl(lanes_claude / encoded / 'unknown.jsonl', [user('read this note', '2026-10-20T10:12:00Z', str(worktree), 'unknown'),
+        asst('lane-unknown', '2026-10-20T10:12:01Z', str(worktree), 'claude-opus-5-5',
+             dict(input_tokens=31, cache_creation_input_tokens=2, cache_read_input_tokens=5, output_tokens=17), 'unknown')])
+    jl(lanes_codex / 'rollout-unpriced.jsonl', [meta('no-price', str(worktree)), ctx,
+        dict(type='token_usage_record', timestamp='2026-10-20T10:13:00Z', payload=dict(response_id='no-price',
+             model='gpt-unknown', usage=dict(input_tokens=97, cached_input_tokens=19, output_tokens=41)))])
+
+    lane_args = ['--project', 'demo', '--prices', str(prices), '--out', str(lanes_out), '--since', '2026-10-20',
+                 '--until', '2026-10-20', '--claude-root', str(lanes_claude), '--codex-root', str(lanes_codex)]
+    lane_cmd = [sys.executable, '-I', '-X', 'utf8=0', str(HERE / 'token_ledger.py'), *lane_args, *fake_manager]
+    p = subprocess.run(lane_cmd, capture_output=True, text=True, env=env)
+    check('the synthetic cfastlane ledger exits 0', p.returncode == 0)
+    if p.returncode:
+        print(p.stdout, p.stderr)
+        sys.exit(1)
+    rows = list(csv.DictReader(open(lanes_out / 'ledger.csv', encoding='utf-8')))
+    check('the recorded combined session gets its own role',
+          {r['role'] for r in get(session='combined')} == {'cfastlane combined session'})
+    check('the recorded Sol reviewer gets its seat even outside the project CWD',
+          [(r['role'], r['seat']) for r in get(session='reviewer-sol')] == [('cfastlane reviewer', 'sol')])
+    check('the Opus reviewer without an ID in the seat log gets its seat from the launch brief',
+          [(r['role'], r['seat']) for r in get(session='reviewer-opus')] == [('cfastlane reviewer', 'opus')])
+    check('the recorded external review with an archived brief identifies its reviewer and Neon answer',
+          [(r['role'], r['seat']) for r in get(session='reviewer-astra')] == [('cfastlane reviewer', 'astra')]
+          and f'| `{external_neon}` | 2026-10-20 | 7 |' in (lanes_out / 'report.md').read_text(encoding='utf-8'))
+    check('a reused brief cannot claim a recorded Sol session', not get(session='reused-brief'))
+    check('a legacy Sol launch without an ID keeps its usage when a retry of the same brief records an ID',
+          all([(r['role'], r['seat']) for r in get(session=sid)] == [('cfastlane reviewer', 'sol')]
+              for sid in ('legacy-sol', 'legacy-sol-retry')))
+    check('a copied legacy prompt cannot claim the ID-bound Sol retry', not get(session='legacy-copy'))
+    check('a Claude hardlink does not mask the recorded reviewer session',
+          [(r['role'], r['seat']) for r in get(session='reviewer-fable', ts='2026-10-20T10:11:03Z')]
+          == [('cfastlane reviewer', 'fable')]
+          and not get(session='alias-fable'))
+    check('a child of the hardlinked Claude session keeps its parent reviewer role',
+          [(r['role'], r['seat']) for r in get(session='reviewer-fable', ts=fable_child_ts)]
+          == [('cfastlane reviewer', 'fable')])
+    check('Codex context and call-specific efforts appear on the respective calls',
+          [r.get('effort') for r in get(session='combined')[:2]] == ['high', 'low'])
+    check('effort is empty when a new context omits it and when a transcript has no effort',
+          [r.get('effort') for r in get(session='combined', ts='2026-10-20T10:10:03Z')] == ['']
+          and [r.get('effort') for r in get(session='reviewer-sol')] == [''])
+    check('Claude records an effort when explicitly stated on the call',
+          [r.get('effort') for r in get(session='reviewer-opus')] == ['medium'])
+    check('the symlink and hardlink to a transcript add no calls without response IDs',
+          [r['input_uncached'] for r in get(session='combined')] == ['7', '11', '7'])
+    report = (lanes_out / 'report.md').read_text(encoding='utf-8')
+    check('Neon reports the recorded answer file in bytes and excludes probe files',
+          f'| `{neon}` | 2026-10-20 | 13 |' in report and 'File sizes in bytes' in report and 'neon-probe' not in report)
+    check('an unmatched call keeps its fallback role and visible token counts',
+          [r['role'] for r in get(session='unknown')] == ['unclassified session'] and '### Unmatched roles' in report
+          and '| claude | unclassified session | 1 | 31 | 2 | 5 | 17 |' in report)
+    check('a call for an unpriced model has no price and its usage stays visible',
+          [(r['model'], r['usd']) for r in get(session='no-price')] == [('gpt-unknown', '')] and '### Unpriced models' in report
+          and '| codex | gpt-unknown | 1 | 78 | 0 | 19 | 41 |' in report)
+
+    exclusion_out = t / 'lanes-exclusion'
+    p = subprocess.run(lane_cmd + ['--exclude-session', 'alias-fable', '--out', str(exclusion_out)],
+                       capture_output=True, text=True, env=env)
+    excluded = list(csv.DictReader(open(exclusion_out / 'ledger.csv', encoding='utf-8'))) if p.returncode == 0 else []
+    check('excluding a Claude session by its alternate hardlink excludes the main transcript',
+          p.returncode == 0 and any(r['session'] == 'combined' for r in excluded)
+          and not any(r['ts'] == '2026-10-20T10:11:03Z' for r in excluded))
+    check('excluding a Claude session by its alternate hardlink excludes child calls',
+          p.returncode == 0 and not any(r['ts'] == fable_child_ts for r in excluded))
 
     # the default output dir follows the laptop's /var/tmp layout, and falls back to /var/tmp elsewhere
     sys.dont_write_bytecode = True  # no __pycache__ beside the script
@@ -365,6 +514,9 @@ with tempfile.TemporaryDirectory() as t:
     check('the default --out is /var/tmp/compressed/NAME-usage when the volume exists',
           token_ledger.parse_args(['--project', 'demo']).out == t / 'vt-laptop/compressed/demo-usage')
     check('an explicit --out is kept', token_ledger.parse_args(['--project', 'demo', '--out', str(t / 'x')]).out == t / 'x')
+    token_ledger.VAR_TMP = t
+    o = token_ledger.parse_args(lane_args)
+    check('default discovery finds packet records under a project manager', packet / 'config.json' in token_ledger.packet_configs(o))
 
 print('all passed' if not fails else f'{fails} failed')
 sys.exit(1 if fails else 0)
