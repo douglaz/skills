@@ -1,14 +1,10 @@
 ---
 name: multi-reviewer-loop
 description: >-
-  Review, fix, validate, and re-review the current branch with fastlane's review panel,
-  launched through `review.sh`: opus and sol, plus grok and neon when available.
-  Verify findings, fix introduced or brief-blocking P0/P1, and file other defects as follow-ups.
-  Run a consistency pass when the change documents behaviour. Use for "review loop",
-  "multi-reviewer loop", "codex review loop", "review and fix", "review until clean",
-  "codex plus opus", "codex plus fable", "get a second reviewer", "get this PR clean",
-  or "before shipping substantial work". Stops at the pass limit, never commits or opens a PR,
-  and requires evidence to reject findings.
+  Review, fix, validate and re-review a branch with a panel. Use for "review loop",
+  "multi-reviewer loop", "codex review loop", "review and fix", "review until clean", "codex plus
+  opus", "codex plus fable", "get a second reviewer", "get this PR clean" or "before shipping
+  substantial work". Leave commits and PR creation to the caller.
 argument-hint: "[max-passes] [--reviewers <comma-separated seats>] [focus instructions]"
 allowed-tools:
   - Bash

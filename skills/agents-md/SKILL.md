@@ -1,17 +1,10 @@
 ---
 name: agents-md
 description: >-
-  Create or update a repo's AGENTS.md so agents working in it inherit the
-  discipline that keeps them honest — verified edits, unpiped gates, evidence
-  instead of assertion — plus the repo's beads workflow when it uses one. Use
-  this when setting up a new repo for agent work, when onboarding a project that
-  has no AGENTS.md, when asked to "add agent instructions", "set up AGENTS.md",
-  "document the conventions for agents", or to propagate a lesson learned on one
-  machine to every repo and every machine. Also use it when an agent has just
-  made a mistake that a standing instruction would have prevented, since the
-  point of AGENTS.md is that the fix travels with the repository instead of
-  living in one machine's local config. Not for project-specific architecture
-  notes, which belong outside the managed block and are written by a human.
+  Create, check or update AGENTS.md for onboarding, verified edits, gates and beads. Use for "set
+  up AGENTS.md", "add agent instructions" or "document the conventions for agents", and to
+  propagate lessons that prevent repeated mistakes. Leave project architecture and human text
+  outside the managed block intact.
 argument-hint: "[--check] [path to repo]"
 allowed-tools:
   - Bash
