@@ -97,7 +97,7 @@ Run these each round, in one batch where they don't depend on each other:
 1. **ListAgents.** It shows which sessions are `running` or `idle`. Many rows are `offline` duplicates of an
    earlier run of the same name; ignore those. The live row is the one to message.
 2. **`scripts/scan-round.sh > <scratch>/round.out`**, then read it, or grep it for
-   `^#####|DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|MISSING|TMP|STALE|HELD|DATE|UNREADABLE|NOMILESTONE|NONEXT|daily owner summary|^\s+> |✻|●`. Redirect to a file: the output is long, and
+   `^#####|^  BRIEF |DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|MISSING|TMP|STALE|HELD|DATE|UNREADABLE|NOMILESTONE|NONEXT|daily owner summary|^\s+> |✻|●`. Redirect to a file: the output is long, and
    a pipe through `tail` hides failures. Check the scan exit before filtering its output. Per machine it gives:
    - **panes:** the last status lines of each Claude Code or Codex pane. `DIALOG` means a permission prompt or picker is open.
      `STALL` means the visible tail shows a limit retry.
@@ -108,6 +108,9 @@ Run these each round, in one batch where they don't depend on each other:
    - **stalled sessions:** headless Claude Code sessions and subagents written within 12 hours that show a limit retry
      or have a pending model request and a transcript quiet for at least 20 minutes. Rows give routing details.
      After any usage limit, account switch or limit reset, read this section in that round and in the next one.
+   - **manager briefs** shows the path and size in bytes of each `manager-brief.md` modified in the last seven
+     days directly inside a `*-manager*` folder under `/var/tmp/compressed/` or `/var/tmp/`. Rows over
+     32768 bytes end with `BRIEF_LARGE`. The listing uses file metadata only.
    - **plans** shows project targets, days left, update age, stage counts, owner-item counts and flags. The round
      writes a private plan overview in the local state folder and reports when the daily owner summary is due.
 3. **When a line is cut off,** read the whole message:
@@ -127,6 +130,7 @@ Run these each round, in one batch where they don't depend on each other:
 | Idle by the owner's choice | `HELD` with the hold's age, another explicit owner hold, or the owner's own next action (test on a phone, a sign-in) | Report once. A held project stays held. Repeat only if the item becomes stale or blocks something |
 | Working | `running`, a spinner, a live wait | Nothing. Report only real progress milestones |
 | Next task advisory | `NONEXT` | Mention it alongside the session's bucket in the round report. The flag starts no work, triggers no question and overrides no decision |
+| Manager brief advisory | `BRIEF_LARGE` | Mention the line in the round report. The flag calls for no question or action |
 
    For a flagged headless session or subagent, find the owning session from the working directory or parent id.
    Ask it to "stop it and resume it from its transcript". The supervisor never stops or restarts another session's process.
@@ -279,7 +283,8 @@ owner and the session that owns the fix. Anything outside what the owner approve
 
 | Script | What it does |
 |---|---|
-| `scripts/scan-round.sh [FLEET] [HOURS]` | Reports pane tails, masked question lines, stalled sessions and plan counts per machine. Writes the private plan overview and local `last-round` heartbeat |
+| `scripts/scan-round.sh [FLEET] [HOURS]` | Reports pane tails, masked question lines, stalled sessions, manager brief sizes and plan counts per machine. Writes the private plan overview and local `last-round` heartbeat |
+| `python3 -I scripts/manager-brief-sizes.py /var/tmp` | Lists recent manager brief paths and sizes for the local machine using file metadata only |
 | `scripts/idle-questions.py PROJECTS_DIR [HOURS]` | Last-message age and question lines for each interactive Claude Code session (`entrypoint` cli). Prints no tool output |
 | `scripts/stalled-sessions.py PROJECTS_DIR [MINUTES] [HOURS]` | Reports routing details for headless Claude Code sessions and subagents in limit retry or waiting on a model request. Defaults to 20 minutes quiet and a 12-hour lookback |
 | `scripts/plan-status.py [--overview] [--stale-days N] [--date-days N]` | Reads registry rows for one machine on stdin. Uses Linux `/proc/self/fd` to check the opened plan's location. Flags updates older than 3 days as `STALE`, or reports `HELD` with the age of an explicit owner hold. Flags dated targets within 7 days or past with any unfinished stage as `DATE`, invalid goal openings or unset milestones as `NOMILESTONE`, and unset next tasks as advisory `NONEXT`. The overview mode includes short masked text for the private overview file |

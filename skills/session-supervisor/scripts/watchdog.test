@@ -4,6 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 real_tmux=$(command -v tmux)
+real_timeout=$(command -v timeout)
 trap 'cleanup' EXIT
 cleanup() {
   if [[ -S $work/server ]]; then
@@ -17,13 +18,14 @@ for setting in $(compgen -v SUPERVISOR_); do
   unset "$setting"
 done
 export HOME="$work/home" XDG_STATE_HOME="$work/state" TMUX_TMPDIR="$work" LC_ALL=C.UTF-8
-export FIXTURE="$work" REAL_TMUX="$real_tmux"
+export FIXTURE="$work" REAL_TMUX="$real_tmux" REAL_TIMEOUT="$real_timeout"
 export FIXTURE_NOW
 FIXTURE_NOW=$(date +%s)
 state="$XDG_STATE_HOME/session-supervisor"
 config="$HOME/.config/session-supervisor"
 remote_state="$work/remote-state/session-supervisor"
 mkdir -p "$work/bin" "$work/remote-home" "$state" "$config" "$HOME/.claude/projects"
+mkdir "$work/brief-root"
 touch "$work/"{sends,curl,ssh,systemd}
 ln -s "$(command -v python3)" "$work/bin/claude"
 
@@ -80,7 +82,14 @@ cat > "$work/bin/date" <<'STUB'
 [ "$*" = '+%s' ] || exit 99
 printf '%s\n' "$FIXTURE_NOW"
 STUB
-chmod +x "$work/bin/"{tmux,curl,ssh,systemd-run,date}
+cat > "$work/bin/timeout" <<'STUB'
+#!/bin/sh
+if [ "$#" -eq 5 ] && [ "$2 $3 $4 $5" = 'python3 -I - /var/tmp' ]; then
+  set -- "$1" "$2" "$3" "$4" "$FIXTURE/brief-root"
+fi
+exec "$REAL_TIMEOUT" "$@"
+STUB
+chmod +x "$work/bin/"{tmux,curl,ssh,systemd-run,date,timeout}
 export PATH="$work/bin:$PATH"
 
 cat > "$work/pane.py" <<'PY'

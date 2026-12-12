@@ -8,6 +8,7 @@
 #     owner something (idle-questions.py), which catches what scrolled out of the pane.
 #   - "stalled sessions": routing metadata for headless sessions and subagents in a limit retry or with a
 #     quiet pending model request (stalled-sessions.py).
+#   - "manager briefs": path and size of recent manager briefs (manager-brief-sizes.py).
 #   - "plans": project plan counts and flags (plan-status.py), with a private overview saved in local state.
 # Optional ~/.config/session-supervisor/extra-checks.sh runs first (machine-specific checks such as account
 # switchers). Emails and nostr keys are masked. The round writes only local supervisor state.
@@ -149,6 +150,10 @@ for index in "${!names[@]}"; do
   echo "##### $name: stalled sessions"
   if [ "$target" = local ]; then timeout 200 python3 -I "$here/stalled-sessions.py" "$HOME/.claude/projects" </dev/null
   else ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$target" "timeout 200 python3 -I - .claude/projects" < "$here/stalled-sessions.py"
+  fi 2>&1 | mask || failed=1
+  echo "##### $name: manager briefs"
+  if [ "$target" = local ]; then timeout 200 python3 -I - /var/tmp < "$here/manager-brief-sizes.py"
+  else ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$target" "timeout 200 python3 -I - /var/tmp" < "$here/manager-brief-sizes.py"
   fi 2>&1 | mask || failed=1
   scan_plans || plan_failed=1
 done

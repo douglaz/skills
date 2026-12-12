@@ -27,6 +27,9 @@ export XDG_STATE_HOME="$WORK/state"
 export SUPERVISOR_SOCKET="$WORK/tmux.sock"
 SUPERVISOR_TMUX=$(command -v tmux)
 export SUPERVISOR_TMUX
+export SUPERVISOR_BRIEF_FIXTURE_ROOT="$WORK/local-briefs"
+SUPERVISOR_TEST_TIMEOUT=$(command -v timeout)
+export SUPERVISOR_TEST_TIMEOUT
 fleet="$HOME/.config/session-supervisor/fleet"
 projects="$HOME/.claude/projects"
 mkdir -p "$WORK/bin" "$(dirname "$fleet")" "$projects/fixture"
@@ -69,6 +72,7 @@ if [ "$#" -lt 6 ] || [ "$1" != -o ] || [ "$2" != BatchMode=yes ] ||
 fi
 shift 4
 if [ "$1" = -- ]; then shift; fi
+export SUPERVISOR_BRIEF_FIXTURE_ROOT="$TMUX_TMPDIR/remote-briefs"
 case "$1" in
   fixture@host.invalid)
     if [ -f "$TMUX_TMPDIR/next-utc-second" ]; then
@@ -102,7 +106,15 @@ case "$1" in
   *) echo 'unexpected fixture host' >&2; exit 1 ;;
 esac
 SH
-chmod +x "$WORK/bin/tmux" "$WORK/bin/ssh"
+cat > "$WORK/bin/timeout" <<'SH'
+#!/bin/sh
+# The local and fake-SSH round both send the brief scanner over stdin.
+if [ "$#" -eq 5 ] && [ "$2 $3 $4 $5" = 'python3 -I - /var/tmp' ]; then
+  set -- "$1" "$2" "$3" "$4" "$SUPERVISOR_BRIEF_FIXTURE_ROOT"
+fi
+exec "$SUPERVISOR_TEST_TIMEOUT" "$@"
+SH
+chmod +x "$WORK/bin/tmux" "$WORK/bin/ssh" "$WORK/bin/timeout"
 
 # Run the fake app under a name scan-round recognizes as a pane command.
 ln -s "$(command -v python3)" "$WORK/bin/claude"
@@ -1186,9 +1198,122 @@ stalled_section() {
   awk -v heading="##### $1: stalled sessions" '/^##### / { section = ($0 == heading) } section'
 }
 
+brief_section() {
+  awk -v heading="##### $1: manager briefs" '/^##### / { section = ($0 == heading) } section'
+}
+
+briefs="$WORK/local-briefs"
+remote_briefs="$WORK/remote-briefs"
+small="$briefs/compressed/small-manager-copy/manager-brief.md"
+limit="$briefs/limit-manager/manager-brief.md"
+large="$remote_briefs/large-manager/manager-brief.md"
+old="$briefs/old-manager/manager-brief.md"
+ordinary="$briefs/ordinary/manager-brief.md"
+nested="$briefs/nesting-manager/subfolder/manager-brief.md"
+outside="$briefs/fast/outside-manager/manager-brief.md"
+for brief in "$small" "$limit" "$large" "$old" "$ordinary" "$nested" "$outside"; do
+  mkdir -p "$(dirname "$brief")"
+  printf 'BRIEF_CONTENT_FIXTURE\n' > "$brief"
+done
+truncate -s 32768 "$limit"
+truncate -s 32769 "$large"
+touch -d '167 hours ago' "$small"
+touch -d '169 hours ago' "$old"
+
 printf 'local\nremote stalled@host.invalid\n' > "$fleet"
 scan_rc=0
 scan=$("$HERE/scan-round.sh") || scan_rc=$?
+local_brief_rows=$(brief_section local <<< "$scan")
+remote_brief_rows=$(brief_section remote <<< "$scan")
+if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=22 \"$small\"" <<< "$local_brief_rows"; then
+  pass 'the local round lists a recent small brief under compressed with its byte size'
+else
+  fail 'the local round lists a recent small brief under compressed with its byte size' "exit $scan_rc or brief row differs"
+fi
+if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=32768 \"$limit\"" <<< "$local_brief_rows"; then
+  pass 'a brief at 32768 bytes in a legacy manager folder is listed without a flag'
+else
+  fail 'a brief at 32768 bytes in a legacy manager folder is listed without a flag' "exit $scan_rc or brief row differs"
+fi
+if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=32769 \"$large\" BRIEF_LARGE" <<< "$remote_brief_rows" &&
+   [[ $(grep -c '^  BRIEF .* BRIEF_LARGE$' <<< "$scan") -eq 1 ]]; then
+  pass 'only the oversized brief is marked and it is listed on its remote machine'
+else
+  fail 'only the oversized brief is marked and it is listed on its remote machine' "exit $scan_rc or oversized brief flag differs"
+fi
+if [[ $scan_rc -eq 0 && $local_brief_rows != *"$old"* ]]; then
+  pass 'the round omits briefs modified more than seven days ago'
+else
+  fail 'the round omits briefs modified more than seven days ago' "exit $scan_rc or old brief was listed"
+fi
+if [[ $scan_rc -eq 0 && $local_brief_rows != *"$ordinary"* &&
+      $local_brief_rows != *"$nested"* && $local_brief_rows != *"$outside"* ]]; then
+  pass 'the round omits briefs outside direct manager folders under the two roots'
+else
+  fail 'the round omits briefs outside direct manager folders under the two roots' "exit $scan_rc or out-of-scope brief was listed"
+fi
+
+race_rc=0
+race_rows=$(python3 -I - "$HERE/manager-brief-sizes.py" "$WORK/brief-races" <<'PY'
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from runpy import run_path
+import sys
+from unittest.mock import patch
+
+scan = run_path(sys.argv[1])["main"]
+sandbox = Path(sys.argv[2])
+root = sandbox / "root"
+compressed = root / "compressed"
+swapped = root / "swapped-manager"
+retained = root / "retained-manager"
+outside = sandbox / "outside"
+outside_manager = outside / "outside-root-manager"
+for directory in (compressed, swapped, retained, outside_manager):
+    directory.mkdir(parents=True)
+for directory in (retained, outside, outside_manager):
+    (directory / "manager-brief.md").write_text("x")
+
+
+class SwapAfterDirectoryCheck:
+    def __init__(self, entry):
+        self.entry = entry
+
+    def __getattr__(self, name):
+        return getattr(self.entry, name)
+
+    def is_dir(self, *, follow_symlinks):
+        is_directory = self.entry.is_dir(follow_symlinks=follow_symlinks)
+        if is_directory and self.entry.name == swapped.name:
+            swapped.rename(root / "moved-folder")
+            swapped.symlink_to(outside, target_is_directory=True)
+        return is_directory
+
+
+scandir = os.scandir
+
+
+@contextmanager
+def swap_before_listing(path):
+    if not compressed.is_symlink():
+        compressed.rename(root / "moved-root")
+        compressed.symlink_to(outside, target_is_directory=True)
+    with scandir(path) as entries:
+        yield (SwapAfterDirectoryCheck(entry) for entry in entries)
+
+
+with patch.object(os, "scandir", swap_before_listing):
+    sys.exit(scan(str(root)))
+PY
+) || race_rc=$?
+if [[ $race_rc -eq 0 && $race_rows == *'/retained-manager/manager-brief.md'* &&
+      $race_rows != *'/swapped-manager/manager-brief.md'* && $race_rows != *'/outside-root-manager/manager-brief.md'* ]]; then
+  pass 'brief discovery stays in scope when a root or manager folder is replaced by a symlink'
+else
+  fail 'brief discovery stays in scope when a root or manager folder is replaced by a symlink' "exit $race_rc or unexpected rows: $race_rows"
+fi
+
 for machine in local remote; do
   section=$(stalled_section "$machine" <<< "$scan")
   if [[ $scan_rc -eq 0 && "$section" == *"##### $machine: stalled sessions"* &&
