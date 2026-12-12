@@ -1,0 +1,21 @@
+# Changed path<TAB>Additional test paths or prefixes<TAB>Reason
+# Each skill also selects its own scripts/*.test files. A trailing slash matches a subtree.
+# Use - for known paths with no tests. A selection with no tests falls back to the full gate.
+.beads/issues.jsonl	check-tracker.test	Tracker check validates the export format, IDs and statuses
+AGENTS.md	-	Repository working agreement
+CONTEXT.md	-	Repository terminology
+LICENSE	-	License text
+README.md	-	Repository overview
+check-tracker.test	check-tracker.test check-fast.test	Gate tests exercise tracker export validation against valid and invalid records
+skills/*/SKILL.md	install.test	Installer checks skill metadata and companion handoffs
+skills/fastlane/scripts/	skills/cfastlane/ install.test	Shared lane scripts feed the packet launch, review, close and installer compatibility checks
+skills/cfastlane/scripts/	skills/fastlane/ install.test	Shared lane scripts feed fastlane's packet fixture and installer compatibility checks
+skills/fastlane/references/prompts.md	skills/cfastlane/scripts/cfastlane.test	Packet review loads and verifies the fixed fastlane template
+skills/pr-with-codex-bot-review/scripts/	skills/cfastlane/scripts/closeout.test	Packet closeout exercises the PR watch, merge and landing scripts
+skills/pr-with-codex-bot-review-merge/	skills/pr-with-codex-bot-review/ skills/cfastlane/scripts/closeout.test	Companion merge procedure uses the PR scripts and packet closeout integration
+skills/pr-with-codex-bot-review/SKILL.md	skills/fastlane/scripts/fastlane.test	Fastlane checks the PR pre-review commands and flags
+skills/delegate-to-manager/	skills/fastlane/scripts/fastlane.test	Fastlane checks the manager's brief, check and relay instructions
+skills/multi-reviewer-loop/SKILL.md	skills/fastlane/scripts/fastlane.test	Fastlane checks the loop's shared launcher and defaults
+skills/multi-reviewer-loop/references/reviewer-panel.md	skills/fastlane/scripts/fastlane.test install.test	Fastlane checks the shared review commands and the installer exercises the probe block
+skills/multi-reviewer-loop/references/disposition-rules.md	install.test	Installer checks the documented path to the Beads companion
+skills/token-ledger/scripts/prices.json	skills/cfastlane/scripts/cfastlane.test	Packet meter reads the token-ledger prices by default

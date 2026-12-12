@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Validate the repository's tracker export without writing to it."""
+
+from argparse import ArgumentParser
+import json
+from pathlib import Path
+import sys
+
+
+EXPORT = Path(__file__).resolve().parent / ".beads/issues.jsonl"
+STATUSES = ("open", "closed")
+
+
+def invalid_constant(constant):
+    raise ValueError(f"{constant} is outside JSON syntax")
+
+
+def validate(path):
+    ids = set()
+    with path.open(encoding="utf-8") as records:
+        for number, line in enumerate(records, 1):
+            if not line.strip():
+                continue
+            try:
+                issue = json.loads(line, parse_constant=invalid_constant)
+            except ValueError as error:
+                raise ValueError(f"line {number} must be valid JSON") from error
+            if not isinstance(issue, dict):
+                raise ValueError(f"line {number} must be a JSON object")
+
+            issue_id = issue.get("id")
+            if not isinstance(issue_id, str) or not issue_id.strip():
+                raise ValueError(f"line {number} must have a non-empty string id")
+            if issue_id in ids:
+                raise ValueError(f"line {number} has a duplicate id")
+            if issue.get("status") not in STATUSES:
+                raise ValueError(f"line {number} must have status open or closed")
+            ids.add(issue_id)
+    return len(ids)
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("export", type=Path, nargs="?", default=EXPORT)
+    args = parser.parse_args()
+    try:
+        total = validate(args.export)
+    except (OSError, ValueError) as error:
+        print(f"{args.export}: {error}", file=sys.stderr)
+        return 1
+    print(f"Tracker export: {total} records checked.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

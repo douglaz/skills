@@ -8,6 +8,23 @@ landing, Lightning ops, code simplification, and writing checks.
 Each skill sticks to the shared agent-skills format, so the same source can be
 installed into both tools.
 
+## Repository gate
+
+Run `./check.sh --fast BASE` before moving on from a local change. Pass the commit
+the candidate is based on. The gate considers committed, staged, unstaged and
+untracked changes. It checks whitespace and runs the selected tests in parallel,
+printing why each file was selected and the total wall time. Any failure blocks.
+The fast gate uses GNU `timeout` to stop the run at the 120-second budget and
+returns `124` when it reaches that limit.
+
+The [test map](check-map.tsv) adds cross-skill dependencies to each skill's own
+tests. Changes to the installer, gate or map, unmapped paths, and empty test
+selections fall back to the full gate. `./check.sh --select BASE [TIP]` prints the
+selection alone. With a `TIP` it compares the two commits and discovers skill tests
+from that tip. Both forms use the current test map.
+
+Run the full `./check.sh` on the same candidate beside the review.
+
 ## Available skills
 
 ### agents-md
@@ -281,7 +298,7 @@ pane, standby SSH target, and thresholds in `watchdog.conf` in the config folder
 environment. Set `SUPERVISOR_TMUX_SOCKET` when the supervisor uses a different tmux server
 from the launcher. Alerts need an owner-created `ntfy-topic` file in the config folder.
 
-`./check.sh` runs the session-supervisor tests on private tmux servers with fixture data
+The full `./check.sh` runs the session-supervisor tests on private tmux servers with fixture data
 and local transport stubs.
 
 ### fastlane

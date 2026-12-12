@@ -81,8 +81,9 @@ FASTLANE_TEST_SLEEP=$(command -v sleep)
 export FASTLANE_TEST_SLEEP
 cat > "$WORK/bin/sleep" <<'STUB'
 #!/bin/sh
-# Let the probe finish after the waiter's first polling tick, independently of status queries.
-if [ "$1" = 2 ] && [ -n "${FASTLANE_ARGV_LOG:-}" ]; then exit 0; fi
+# The launch stub writes its unit state synchronously, so the launcher's grace time can elapse immediately.
+if [ "$1" = 2 ]; then exit 0; fi
+# Let the delayed probe finish after the waiter's first polling tick, independently of status queries.
 if [ "$1" = 15 ] && [ -f "$FIX/probe-answer" ]; then
   { IFS= read -r out; IFS= read -r unit; } < "$FIX/probe-answer"
   echo GROK_OK > "$out"
