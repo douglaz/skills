@@ -49,6 +49,10 @@ aligned_payload='1234567890123456789012345678901234 go ahead once all private fi
 # Force every call, including those inside the shipped scripts, onto one socket.
 cat > "$WORK/bin/tmux" <<'SH'
 #!/bin/sh
+if [ "$1" = -S ]; then
+  [ "$2" = "$SUPERVISOR_SOCKET" ] || exit 1
+  shift 2
+fi
 if [ "$1" = send-keys ]; then printf 'send-keys\n' >> "$TMUX_TMPDIR/sends"; fi
 # Release the delayed fixture only after the first post-send capture returns the old frame.
 if [ "$1" = display-message ] && [ -f "$TMUX_TMPDIR/delayed-pane" ] &&
@@ -154,6 +158,8 @@ if state in {"old-echo", "moving-echo"}:
     transcript.append(mark + expected)
 if state == "moving-echo":
     transcript.extend(f"Earlier row {index}" for index in range(height - 5))
+if state == "board-quoted-list":
+    transcript.extend(["> 1. Compare timings", "  Use the same inputs", "> 2. Record the result"])
 
 
 def frame(rows):
@@ -310,6 +316,8 @@ if state.startswith("question-"):
         frame(rows)
     else:
         frame(question_rows(kind))
+elif state == "board-dialog":
+    frame(expected.splitlines())
 elif state == "dialog":
     frame(["Fixture question for reader@example.invalid?",
            "Waiting on your decision about npub1abcdefghijklmnopqrstuvwxyz02.",
@@ -379,6 +387,14 @@ with open(trace, "ab", buffering=0) as received:
                 line.append(key)
         if state in {"late-dialog", "burst-dialog"}:
             frame([*transcript, footer])
+        elif state == "board-inline-approval":
+            frame(["Continue? (y/n) " + line.decode(errors="replace")])
+        elif state == "board-split-approval":
+            frame([mark + line.decode(errors="replace"), "Do you want to", "proce", "ed?"])
+        elif state == "board-late-menu":
+            frame(["2. Cancel " + line.decode(errors="replace")])
+        elif state == "board-hidden-echo":
+            frame(["fixture redrawn without echo"])
         else:
             text = line.decode(errors="replace")
             if pasted or (state == "burst-placeholder" and len(text) == len(expected)):
@@ -479,6 +495,149 @@ wait_for_prompt "$leading_edit" 'fixture footer'
 wait_for_prompt "$manual_break" 'fixture footer'
 wait_for_prompt "$staged_after_enter" 'fixture footer'
 wait_for_prompt "$unrecognized_after_enter" 'fixture footer'
+
+# Board messages use only windows of the named session on the private server.
+board_session=board-fixture
+board_receiver=$(tmux new-session -d -P -F '#{pane_id}' -s board-fixture -n member-b -x 52 -y 25 \
+  claude -I "$WORK/pane.py" empty "$WORK/board-receiver.input" '')
+tmux new-window -d -t board-fixture: -n outsider \
+  claude -I "$WORK/pane.py" empty "$WORK/board-outsider.input" ''
+tmux new-window -d -t board-fixture: -n chair \
+  claude -I "$WORK/pane.py" empty "$WORK/board-chair.input" ''
+tmux new-session -d -s board-neighbor -n member-c \
+  claude -I "$WORK/pane.py" empty "$WORK/board-neighbor.input" ''
+wait_for_prompt "$board_receiver" 'fixture footer'
+
+run_board_say() {
+  env BOARD_MEMBERS='member-a member-b member-c' BOARD_CHAIR=chair \
+    BOARD_TMUX_SOCKET="$SUPERVISOR_SOCKET" BOARD_TMUX_SESSION="$board_session" \
+    BOARD_LOG="$WORK/board.log" BOARD_LOCK="$WORK/board.lock" "$HERE/board-say.sh" "$@"
+}
+
+board_utc_stamp='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+
+expect_board_delivery() {
+  local label=$1 message=$2 input=$3 rc=0 attempt stamp
+  : > "$WORK/board.log"
+  run_board_say member-a member-b "$message" || rc=$?
+  for ((attempt=0; attempt<50; attempt++)); do
+    if [[ -f "$input" ]] && grep -q $'\r' "$input"; then break; fi
+    sleep 0.1
+  done
+  read -r stamp _ < "$WORK/board.log" || stamp=
+  if [[ $rc == 0 && $stamp =~ $board_utc_stamp ]] &&
+     cmp -s "$input" <(printf 'member-a: %s\r' "$message") &&
+     cmp -s "$WORK/board.log" <(printf '%s member-a -> member-b: %s\n' "$stamp" "$message") &&
+     [[ ! -s "$WORK/board-outsider.input" && ! -s "$WORK/board-chair.input" && ! -s "$WORK/board-neighbor.input" ]]; then
+    pass "$label"
+  else
+    fail "$label" "exit $rc, changed text, incorrect delivery or incorrect log"
+  fi
+}
+
+expect_board_delivery 'board send types the exact prefix, literal text and Enter and logs one UTC line' \
+  'Review café 雪 and the draft with "$5" and `notes`;' "$WORK/board-receiver.input"
+
+tmux respawn-pane -k -t "$board_receiver" claude -I "$WORK/pane.py" empty "$WORK/board-trailing.input" ''
+wait_for_prompt "$board_receiver" 'fixture footer'
+expect_board_delivery 'board sends a literal message with trailing spaces' \
+  'Ready for the board?  ' "$WORK/board-trailing.input"
+
+tmux respawn-pane -k -t "$board_receiver" claude -I "$WORK/pane.py" empty "$WORK/board-refusals.input" ''
+wait_for_prompt "$board_receiver" 'fixture footer'
+
+expect_board_refusal() {
+  local label=$1 expected_rc=$2 rc=0 sends
+  shift 2
+  sends=$(wc -l < "$WORK/sends")
+  cp -- "$WORK/board.log" "$WORK/board-previous.log"
+  run_board_say "$@" > "$WORK/board-reply" 2>&1 || rc=$?
+  if [[ $rc == "$expected_rc" && $(wc -l < "$WORK/sends") == "$sends" ]] &&
+     cmp -s "$WORK/board.log" "$WORK/board-previous.log"; then
+    pass "$label"
+  else
+    fail "$label" "expected exit $expected_rc with no keys or log entry, got exit $rc"
+  fi
+}
+
+expect_board_refusal 'board refuses an existing window outside the members' 2 member-a outsider 'Hello'
+expect_board_refusal 'board refuses the chair as a target' 2 member-a chair 'Hello'
+expect_board_refusal 'board refuses a member window found only in another session' 2 member-a member-c 'Hello'
+board_session=board-fix expect_board_refusal 'board requires the exact session name' 2 member-a member-b 'Hello'
+expect_board_refusal 'board refuses a send to oneself' 2 member-b member-b 'Hello'
+expect_board_refusal 'board refuses an empty message' 2 member-a member-b ''
+expect_board_refusal 'board refuses two lines' 2 member-a member-b $'one\ntwo'
+printf -v board_long '%0601d' 0
+expect_board_refusal 'board refuses 601 characters' 2 member-a member-b "$board_long"
+expect_board_refusal 'board refuses message text with a numbered item' 2 member-a member-b \
+  'I suggest > 2) review the notes'
+expect_board_refusal 'board refuses message text with a y/n prompt' 2 member-a member-b \
+  'Ready for the board (Y/N)?'
+expect_board_refusal 'board refuses message text with an approval phrase' 2 member-a member-b \
+  'Please ask: Do you want to proceed?'
+
+tmux respawn-pane -k -t "$board_receiver" claude -I "$WORK/pane.py" \
+  board-quoted-list "$WORK/board-quoted.input" ''
+wait_for_prompt "$board_receiver" 'fixture footer'
+expect_board_refusal 'board refuses an idle pane that shows a quoted numbered list' 3 member-a member-b 'Hello'
+
+expect_board_dialog() {
+  local label=$1 last_row=$2
+  shift 2
+  tmux respawn-pane -k -t "$board_receiver" claude -I "$WORK/pane.py" board-dialog \
+    "$WORK/board-dialog.input" "$(printf '%s\n' "$@" "$last_row")"
+  wait_for_prompt "$board_receiver" "$last_row"
+  expect_board_refusal "$label" 3 member-a member-b 'Hello'
+}
+
+expect_board_dialog 'board refuses an open approval dialog' 'Do you want to proceed?'
+expect_board_dialog 'board refuses an open y/n dialog' 'Continue? (y/n)'
+expect_board_dialog 'board refuses a single visible numbered option' '❯ 1. Continue'
+expect_board_dialog 'board refuses an open numbered menu' '2. Cancel' 'Choose an action' '1. Continue'
+expect_board_dialog 'board refuses a numbered menu with an input footer' \
+  'Press a number.' 'Choose an action' '1. Continue' '2. Cancel'
+expect_board_dialog 'board refuses a numbered menu with an indented description' \
+  'Press a number.' 'Choose an action' '1. Continue' '  Show the proposal' '2. Cancel'
+expect_board_dialog 'board refuses a footerless numbered menu with an indented description' \
+  '2. Cancel' 'Choose an action' '1. Continue' '  Show the proposal'
+expect_board_dialog 'board refuses a selected option separated from the next option by its description' \
+  'This action is pending.' '❯ 1. Continue' '  Show the proposal' '2. Cancel'
+expect_board_dialog 'board refuses a fully visible menu with a long option description' \
+  '2. Cancel' '❯ 1. Continue' "$(printf '  Description row %s.\n' {1..11})"
+expect_board_dialog 'board refuses a numbered menu whose description quotes a numbered list' \
+  'Press a number.' '❯ 1. Continue' '  > 1. First note' '  > 2. Second note' '2. Cancel'
+
+expect_board_late_dialog() {
+  local fixture=$1 label=$2 message=$3 rc=0 stamp
+  local input="$WORK/$fixture-board.input"
+  tmux respawn-pane -k -t "$board_receiver" claude -I "$WORK/pane.py" "$fixture" "$input" ''
+  wait_for_prompt "$board_receiver" 'fixture footer'
+  cp -- "$WORK/board.log" "$WORK/board-previous.log"
+  run_board_say member-a member-b "$message" > "$WORK/board-reply" 2>&1 || rc=$?
+  read -r stamp _ < <(tail -n 1 "$WORK/board.log") || stamp=
+  if [[ $rc == 3 && $stamp =~ $board_utc_stamp ]] &&
+     cmp -s "$input" <(printf 'member-a: %s' "$message") &&
+     cmp -s "$WORK/board.log" <(cat "$WORK/board-previous.log"
+                               printf '%s [typed, not sent] member-a -> member-b\n' "$stamp"); then
+    pass "$label"
+  else
+    fail "$label" "unexpected exit $rc, keys or log"
+  fi
+}
+
+expect_board_late_dialog late-dialog 'a dialog opening after board typing gets a status without Enter' 'Hello'
+expect_board_late_dialog board-inline-approval 'board leaves the inline prompt unanswered beside its echo' 'Hello'
+expect_board_late_dialog board-split-approval 'board leaves the split approval unanswered beside its echo' \
+  'Only the chair decides what follows.'
+expect_board_late_dialog board-late-menu 'board leaves a late numbered option unanswered' 'Hello'
+expect_board_late_dialog board-hidden-echo 'board records an interruption when the typed text is missing' 'Hello'
+
+tmux respawn-pane -k -t "$board_receiver" env PS1='fixture shell>' bash --noprofile --norc -i
+wait_for_prompt "$board_receiver" 'fixture shell>'
+expect_board_refusal 'board refuses a member window at an interactive shell' 2 member-a member-b 'Hello'
+
+tmux kill-session -t '=board-neighbor'
+tmux kill-session -t '=board-fixture'
 
 expect_question() {
   local fixture=$1 width=$2 height=$3 label=$4 pane state
