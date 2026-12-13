@@ -286,7 +286,8 @@ live-run output directories each round; keep earlier findings and judgments for 
    review, script commit and live test again. Push, open a PR and merge only as the project's
    rules allow. When using GitHub, the assistant can run `scripts/closeout.py PKT open`,
    wait on the printed directories with `F/wait.sh`, and run `scripts/closeout.py PKT land`
-   once the configured gate and the bot watch pass. Read the gate exit and output first.
+   once the configured gate and the bot watch pass. Relative executable paths in `gate_command`
+   run from the gate's checkout. Read the gate exit and output first.
    With an absolute `detached_state` path in `config.json`, open [detached-run holds](../fastlane/SKILL.md#detached-runs)
    block new merge requests. Land a repair with `scripts/closeout.py PKT land --repairs ID[,ID...]`
    using the open hold IDs this PR repairs. Any other hold for the receiving repository still blocks.

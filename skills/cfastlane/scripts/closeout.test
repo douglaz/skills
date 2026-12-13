@@ -132,6 +132,11 @@ set -eu
 unit=$3 dir=$4
 shift 5
 printf '%s\n' "$unit" > "$dir/unit"
+printf '%s\n' "$@" > "$dir/argv"
+# systemd-run resolves a relative executable path before changing directories.
+if [[ "$1" == */* && "$1" != /* ]]; then
+  set -- "$PWD/$1" "${@:2}"
+fi
 cd "$FASTLANE_CWD"
 git rev-parse HEAD > "$dir/start-tip"
 rc=0
@@ -490,10 +495,53 @@ printf '%s\n' "$2" >> "$CLOSEOUT_FIXTURE/hook-tip"
             self.assertEqual("success exited 0", (unit / "exit").read_text().strip(),
                              (unit / "err").read_text())
             self.assertEqual(self.tip, (unit / "start-tip").read_text().strip())
+        gate = self.packet / state["gate_dir"]
+        self.assertEqual(self.config["gate_command"], (gate / "argv").read_text().splitlines()[2:])
         out = self.close("open").stdout
         self.assertIn("Existing PR", out)
         self.assertEqual(state, self.state())
         self.assertEqual(1, (self.root / "gh-calls").read_text().count("pr create"))
+
+    def open_relative_gate(self, *, drop_path):
+        self.executable(self.root / "check.sh", "#!/bin/sh\necho caller checkout\n")
+        check = "#!/bin/sh\n"
+        if drop_path:
+            check += 'case "$PATH" in *drop-me*) exit 8;; esac\n'
+        self.executable(self.w / "check.sh", check + "echo gate checkout\n")
+        self.git(self.w, "add", "check.sh")
+        self.git(self.w, "commit", "-qm", "add gate command")
+        self.tip = self.git(self.w, "rev-parse", "HEAD")
+        (self.packet / "candidate").write_text(self.tip + "\n")
+        self.config["gate_command"] = ["./check.sh"]
+        if not drop_path:
+            self.config.pop("gate_path_drop")
+        self.write_config()
+
+        self.close("open", cwd=self.root)
+        return self.packet / self.state()["gate_dir"]
+
+    def assert_relative_gate_launch(self, *, drop_path):
+        gate = self.open_relative_gate(drop_path=drop_path)
+        argv = (gate / "argv").read_text().splitlines()
+        if drop_path:
+            self.assertEqual(shutil.which("env", path=self.env["PATH"]), argv[0])
+            self.assertTrue(argv[1].startswith("PATH="))
+            argv = argv[2:]
+        self.assertEqual([gate / "checkout/check.sh"], [Path(arg) for arg in argv])
+        self.assertEqual("gate checkout\n", (gate / "out").read_text())
+
+    def test_open_resolves_relative_gate_from_checkout(self):
+        self.assert_relative_gate_launch(drop_path=False)
+
+    def test_open_resolves_relative_gate_with_path_drop(self):
+        self.assert_relative_gate_launch(drop_path=True)
+
+    def test_open_runs_wrapped_gate_with_equals_in_checkout_path(self):
+        self.packet = self.packet.rename(self.root / "packet=fixture")
+        gate = self.open_relative_gate(drop_path=True)
+        self.assertEqual("success exited 0\n", (gate / "exit").read_text())
+        self.assertTrue((gate / "out").read_text() == "gate checkout\n",
+                        "gate reported success without producing the checkout check.sh output")
 
     def test_open_rebases_unchanged_patch(self):
         advanced = self.advance_base()

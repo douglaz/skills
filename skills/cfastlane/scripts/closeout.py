@@ -331,11 +331,7 @@ class Packet:
 
     def start_units(self):
         if self.gate:
-            command = self.gate
-            if self.drop is not None:
-                path = ":".join(p for p in os.environ["PATH"].split(":") if not re.search(self.drop, p))
-                command = [shutil.which("env"), f"PATH={path}", *command]
-            self.start("gate", command)
+            self.start("gate", self.gate)
         self.start("watch", [shutil.which("env"), "GH_REPO=" + self.watch_repo(),
                              PR / "pr-watch", str(self.state["pr"])])
 
@@ -355,7 +351,19 @@ class Packet:
             return
         require(not (directory / "unit").exists(),
                 f"{kind} launch status is uncertain; inspect {directory} before retrying")
-        env = dict(os.environ, FASTLANE_CWD=str(directory / "checkout"))
+        checkout = directory / "checkout"
+        if kind == "gate":
+            program, *args = command
+            # systemd-run resolves the executable before applying the working directory.
+            if "/" in program and not os.path.isabs(program):
+                command = [os.path.join(checkout, program), *args]
+            if self.drop is not None:
+                path = ":".join(p for p in os.environ["PATH"].split(":") if not re.search(self.drop, p))
+                if "=" in command[0] and os.path.isabs(command[0]):
+                    # env would parse this executable path as a variable assignment.
+                    command = ["/bin/sh", "-c", 'exec "$@"', "sh", *command]
+                command = [shutil.which("env"), f"PATH={path}", *command]
+        env = dict(os.environ, FASTLANE_CWD=str(checkout))
         run(FAST / "launch-unit.sh", "--kind", "other", "cfastlane-" + directory.name,
             directory, "--", *command, env=env)
         self.record(**{f"{kind}_started": True})
