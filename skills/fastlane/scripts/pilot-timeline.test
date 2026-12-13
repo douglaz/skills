@@ -2,6 +2,7 @@
 """Exercise the pilot timeline CLI with offline packet and Git fixtures."""
 
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -74,10 +75,11 @@ class PilotTimelineTest(unittest.TestCase):
         self.launch(packet, "review", 5, {"opus": (30, NO_FINDINGS), "sol": (30 + gain, NO_FINDINGS)})
         return packet
 
-    def launch(self, packet, name, seconds, seats, *, snapshot_commit=None):
+    def launch(self, packet, name, seconds, seats, *, snapshot_commit=None, digest="a" * 64):
         out = packet / name
         commit = snapshot_commit or self.snapshot
-        launch = {"utc": iso(seconds), "out": str(out), "seats": list(seats), "snapshot_commit": commit}
+        launch = {"utc": iso(seconds), "out": str(out), "seats": list(seats), "snapshot_commit": commit,
+                  "sha256": digest}
         self.write(out / "snapshot.json", json.dumps({"commit": commit}))
         with (packet / "review-launches.jsonl").open("a", encoding="utf-8") as records:
             print(json.dumps(launch), file=records)
@@ -127,10 +129,75 @@ class PilotTimelineTest(unittest.TestCase):
         self.assertEqual((delta["utc"], delta["out"]), (iso(25), str(packet / "delta")))
         self.assertEqual(delta["seats"]["opus"]["end"], iso(31.5))
         self.assertEqual(delta["seats"]["opus"]["exit"], "success exited 0")
-        self.assertEqual([f["text"] for f in delta["seats"]["opus"]["findings"]], [P0, P2])
+        self.assertEqual([f["text"] for f in delta["seats"]["opus"]["findings"]], [P0, P2, f"  {P1}"])
         self.assertIsNone(delta["seats"]["grok"])
         self.assertEqual([(f["seat"], f["severity"], f["text"], f["kept"]) for f in timeline["late"]],
-                         [("sol", "P1", P1, "unknown"), ("opus", "P0", P0, "unknown")])
+                         [("sol", "P1", P1, "unknown"), ("opus", "P0", P0, "unknown"),
+                          ("opus", "P1", f"  {P1}", "unknown")])
+
+    def test_pair_end_uses_latest_launch_for_each_seat(self):
+        packet = self.packet("sol-retry")
+        self.launch(packet, "retry", 150, {"sol": (210, NO_FINDINGS)})
+
+        old_sol = packet / "review/sol"
+        for status, answer in (("success exited 0", NO_FINDINGS), ("exit-code exited 1", ""),
+                               ("success exited 0", "Service unavailable\n")):
+            with self.subTest(status=status, answer=answer):
+                self.write(old_sol / "exit", status + "\n", 120)
+                self.write(old_sol / "answer.md", answer)
+                timeline = self.timeline(packet)
+                self.assertEqual(timeline["pair_end"], iso(210))
+                self.assertEqual(timeline["missing"], [])
+                counts, _ = self.summary([packet])
+                self.assertEqual(counts["unknowns"], 0)
+
+        self.write(old_sol / "exit", "exit-code exited 1\n", 120)
+        self.write(old_sol / "answer.md", P1)
+        self.assertEqual(self.timeline(packet)["missing"], ["sol"])
+
+    def test_pair_does_not_borrow_a_seat_across_diff_changes(self):
+        samples = [self.packet(f"sample-{index}") for index in range(29)]
+        for final_digest in ("b" * 64, "a" * 64):
+            with self.subTest(final_digest=final_digest):
+                packet = self.packet(f"different-diff-{final_digest[0]}")
+                if final_digest == "a" * 64:
+                    self.launch(packet, "delta", 125, {"opus": (130, NO_FINDINGS), "sol": (140, NO_FINDINGS)},
+                                digest="b" * 64)
+                self.launch(packet, "retry", 150, {"sol": (210, NO_FINDINGS)},
+                            snapshot_commit=self.candidate, digest=final_digest)
+                self.pilot_ready(packet)
+
+                counts, verdict = self.summary([*samples, packet])
+                self.assertEqual((counts["exposures"], counts["unknowns"], verdict), (29, 1, "INSUFFICIENT"))
+                timeline = self.timeline(packet)
+                self.assertEqual(timeline["missing"], ["opus"])
+                self.assertIsNone(timeline["pair_end"])
+
+    def test_failed_attempt_requires_a_completion_in_its_diff_group(self):
+        samples = [self.packet(f"sample-{index}") for index in range(29)]
+        for retried in (False, True):
+            with self.subTest(retried=retried):
+                packet = self.packet(f"earlier-failure-{retried}")
+                self.write(packet / "review/sol/exit", "exit-code exited 1\n", 120)
+                self.write(packet / "review/sol/answer.md", "")
+                if retried:
+                    self.launch(packet, "retry", 125, {"sol": (140, NO_FINDINGS)})
+                self.launch(packet, "delta", 150, {"opus": (200, NO_FINDINGS), "sol": (210, NO_FINDINGS)},
+                            snapshot_commit=self.candidate, digest="b" * 64)
+                self.pilot_ready(packet)
+
+                counts, verdict = self.summary([*samples, packet])
+                expected = (30, 0, "PASS") if retried else (30, 1, "INSUFFICIENT")
+                self.assertEqual((counts["exposures"], counts["unknowns"], verdict), expected)
+                self.assertEqual(self.timeline(packet)["missing"], [] if retried else ["sol"])
+
+    def test_unfinished_single_seat_retry_does_not_use_earlier_end(self):
+        packet = self.packet("unfinished-sol-retry")
+        self.launch(packet, "retry", 150, {"sol": (None, NO_FINDINGS)})
+
+        timeline = self.timeline(packet)
+        self.assertEqual(timeline["missing"], ["sol"])
+        self.assertIsNone(timeline["pair_end"])
 
     def test_duplicate_finding_labels_apply_per_launch(self):
         packet = self.packet("duplicate")
@@ -176,6 +243,7 @@ class PilotTimelineTest(unittest.TestCase):
         sol = packet / "review/sol"
         for exit_status, answer in (("exit-code exited 1", ""), ("exit-code exited 1", P1),
                                     ("success exited 0", ""), ("success exited 0", "Service unavailable\n"),
+                                    ("success exited 0", "**No findings. See details.**\n"),
                                     ("success exited 0", None)):
             with self.subTest(exit_status=exit_status, answer=answer):
                 self.write(sol / "exit", exit_status + "\n", 120)
@@ -191,6 +259,40 @@ class PilotTimelineTest(unittest.TestCase):
     def test_trimmed_no_findings_ends_seat(self):
         packet = self.packet("trimmed-no-findings")
         self.write(packet / "review/sol/answer.md", "  No findings. \t\n")
+        timeline = self.timeline(packet)
+        self.assertEqual(timeline["missing"], [])
+        self.assertEqual(timeline["pair_end"], iso(120))
+
+    def test_markdown_findings_retain_original_text_and_id(self):
+        packet = self.packet("markdown-findings")
+        out = packet / "review"
+        finding = "[P1] path:3: text"
+        cases = (f"- {finding}", f"**{finding}**", f"* {finding}", f"+ {finding}",
+                 f"1. {finding}", f"__{finding}__", f"*{finding}*", f"_{finding}_",
+                 f"  1. **`{finding}`**  ")
+        for line in cases:
+            with self.subTest(line=line):
+                self.write(out / "sol/answer.md", line + "\n")
+                timeline = self.timeline(packet)
+                finding_id = sha256(f"{out}\0sol\0{line}".encode("utf-8")).hexdigest()[:12]
+                self.assertEqual(timeline["late"], [{
+                    "id": finding_id, "seat": "sol", "severity": "P1", "text": line, "kept": "unknown",
+                }])
+                self.assertEqual(timeline["pair_end"], iso(120))
+
+    def test_second_numbered_finding_is_reported_late(self):
+        packet = self.packet("numbered-findings")
+        late_finding = "2. [P1] path:2: b"
+        self.write(packet / "review/sol/answer.md", f"1. [P2] path:1: a\n{late_finding}\n")
+
+        timeline = self.timeline(packet)
+        self.assertEqual(timeline["pair_end"], iso(120))
+        self.assertEqual([finding["text"] for finding in timeline["late"]], [late_finding])
+
+    def test_markdown_no_findings_ends_seat(self):
+        packet = self.packet("markdown-no-findings")
+        self.write(packet / "review/sol/answer.md", "**No findings.**\n")
+
         timeline = self.timeline(packet)
         self.assertEqual(timeline["missing"], [])
         self.assertEqual(timeline["pair_end"], iso(120))
@@ -283,6 +385,7 @@ class PilotTimelineTest(unittest.TestCase):
             "empty file": "",
             "bad time": json.dumps(dict(valid, ready_at="soon")),
             "empty sources": json.dumps(dict(valid, sources=[])),
+            "blank sources": json.dumps(dict(valid, sources=["  "])),
             "missing candidate": json.dumps({"ready_at": iso(25), "sources": ["gate"]}),
             "NaN in extra field": json.dumps(dict(valid, extra=float("nan"))),
             "Infinity in extra field": json.dumps(dict(valid, extra=float("inf"))),
@@ -362,7 +465,7 @@ class PilotTimelineTest(unittest.TestCase):
         samples = [self.packet(f"sample-{index}") for index in range(30)]
         packet = self.packet("severity-marker")
         answer = packet / "review/sol/answer.md"
-        for marker in ("[P2]", "[P1]", "[P1] \t"):
+        for marker in ("[P2]", "[P1]", "[P1] \t", "- **`[P1]`**"):
             with self.subTest(marker=marker):
                 self.write(answer, marker + "\n")
                 counts, verdict = self.summary([*samples, packet])
