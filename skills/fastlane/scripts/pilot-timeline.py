@@ -13,8 +13,9 @@ import sys
 
 
 PAIR = ("opus", "sol")
-FINDING = re.compile(r"^\[(P[0-3])\]")
+FINDING = re.compile(r"^\[(P[0-3])\]\s*\S")
 CANDIDATE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+SUCCESS = "success exited 0"
 
 
 def read_text(path):
@@ -35,7 +36,9 @@ def mtime(path):
         return None
 
 
-def git_commit_time(checkout, candidate):
+def git_commit(checkouts, candidate):
+    if not isinstance(candidate, str) or not CANDIDATE.fullmatch(candidate):
+        return None
     # Ignore user configuration and forbid fetching a missing object in a partial clone.
     env = {
         "PATH": os.pathsep.join(os.get_exec_path()),
@@ -43,37 +46,38 @@ def git_commit_time(checkout, candidate):
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_NO_LAZY_FETCH": "1",
     }
-    found = subprocess.run(
-        ["git", "--no-optional-locks", "--no-replace-objects", "-C", checkout,
-         "show", "--no-notes", "--no-show-signature", "-s", "--format=%ct", f"{candidate}^{{commit}}", "--"],
-        env=env, capture_output=True, text=True,
-    )
-    return utc(int(found.stdout.strip())) if found.returncode == 0 else None
+    for checkout in checkouts:
+        found = subprocess.run(
+            ["git", "--no-optional-locks", "--no-replace-objects", "-C", checkout,
+             "show", "--no-notes", "--no-show-signature", "-s", "--format=%ct %T", f"{candidate}^{{commit}}", "--"],
+            env=env, capture_output=True, text=True,
+        )
+        if found.returncode == 0:
+            timestamp, tree = found.stdout.split()
+            return utc(int(timestamp)), tree
+    return None
 
 
-def commit_time(packet, repo, main):
-    candidate = read_text(packet / "candidate").strip()
+def commit_checkouts(packet, repo, main):
     config = json.loads(read_text(packet / "config.json") or "{}")
-    if not CANDIDATE.fullmatch(candidate):
-        return None
-
     worktree = config.get("worktree")
     if worktree:
         checkout = packet / worktree
         if (checkout / ".git").exists():
-            return git_commit_time(checkout, candidate)
+            yield checkout
 
-    closeout_repo = packet / main if isinstance(main, str) and main else None
-    for fallback in (repo, closeout_repo):
-        if fallback is not None:
-            timestamp = git_commit_time(fallback, candidate)
-            if timestamp is not None:
-                return timestamp
-    return None
+    if repo is not None:
+        yield repo
+    if isinstance(main, str) and main:
+        yield packet / main
 
 
-def ready_times(packet, repo):
-    closeout = json.loads(read_text(packet / "closeout.json") or "{}")
+def successful_exit_time(directory):
+    exit_file = directory / "exit"
+    return mtime(exit_file) if read_text(exit_file).strip() == SUCCESS else None
+
+
+def ready_times(packet, closeout, commit):
     gate = closeout.get("gate_dir")
     watch = closeout.get("watch_dir")
     watch_end = None
@@ -82,10 +86,10 @@ def ready_times(packet, repo):
         verdicts = [line for line in read_text(directory / "out").splitlines()
                     if line.startswith("verdict: ")]
         if verdicts and verdicts[-1] == "verdict: NO_PENDING_EVIDENCE":
-            watch_end = mtime(directory / "exit")
+            watch_end = successful_exit_time(directory)
     return {
-        "commit": commit_time(packet, repo, closeout.get("main")),
-        "gate": mtime(packet / gate / "exit") if gate else None,
+        "commit": commit[0] if commit else None,
+        "gate": successful_exit_time(packet / gate) if gate else None,
         "watch": watch_end,
         "live": mtime(packet / "live/result.md"),
     }
@@ -93,6 +97,24 @@ def ready_times(packet, repo):
 
 def reject_json_constant(constant):
     raise ValueError(f"invalid JSON constant: {constant}")
+
+
+def snapshot_commit(packet, last_launch):
+    if last_launch is None:
+        return None
+    snapshot = json.loads((packet / last_launch["out"] / "snapshot.json").read_text(encoding="utf-8"))
+    return snapshot.get("commit") if isinstance(snapshot, dict) else None
+
+
+def candidate_reviewed(packet, last_launch, checkouts, candidate):
+    if candidate is None:
+        return False
+    try:
+        commit = snapshot_commit(packet, last_launch)
+    except (OSError, ValueError, RecursionError):
+        return False
+    reviewed = git_commit(checkouts, commit)
+    return reviewed is not None and candidate[1] == reviewed[1]
 
 
 def pilot_ready(packet, last_launch):
@@ -118,24 +140,30 @@ def pilot_ready(packet, last_launch):
 
     if last_launch is None:
         raise ValueError("pilot-ready needs a review snapshot")
-    snapshot = json.loads((packet / last_launch["out"] / "snapshot.json").read_text(encoding="utf-8"))
-    if not isinstance(snapshot, dict) or candidate != snapshot.get("commit"):
+    if candidate != snapshot_commit(packet, last_launch):
         raise ValueError("pilot-ready candidate does not match the last snapshot")
     return ready_at.astimezone(timezone.utc), sources
 
 
 def read_seat(packet, out, seat):
     directory = packet / out / seat
-    ended = mtime(directory / "exit")
-    if ended is None:
+    exited_at = mtime(directory / "exit")
+    if exited_at is None and not (directory / "unit").is_file():
         return None
+    status = read_text(directory / "exit").strip()
+    answer = read_text(directory / "answer.md").splitlines()
     findings = []
-    for line in read_text(directory / "answer.md").splitlines():
+    for line in answer:
         match = FINDING.match(line)
         if match:
             finding_id = sha256("\0".join((out, seat, line)).encode("utf-8")).hexdigest()[:12]
             findings.append({"id": finding_id, "severity": match[1], "text": line})
-    return {"end": ended, "exit": read_text(directory / "exit").strip(), "findings": findings}
+    answered = bool(findings) or any(line.strip() == "No findings." for line in answer)
+    ended = exited_at if status == SUCCESS and answered else None
+    result = {"end": ended, "exit": status, "findings": findings}
+    if exited_at is None:
+        result["unfinished"] = True
+    return result
 
 
 def packet_timeline(packet, labels, repo=None):
@@ -145,29 +173,40 @@ def packet_timeline(packet, labels, repo=None):
         seats = {seat: read_seat(packet, launch["out"], seat) for seat in launch["seats"]}
         launches.append({"utc": launch["utc"], "out": launch["out"], "seats": seats})
 
-    times = ready_times(packet, repo)
+    closeout = json.loads(read_text(packet / "closeout.json") or "{}")
+    checkouts = tuple(commit_checkouts(packet, repo, closeout.get("main")))
+    candidate = git_commit(checkouts, read_text(packet / "candidate").strip())
+    times = ready_times(packet, closeout, candidate)
     computed_ready_at = max((time for time in times.values() if time is not None), default=None)
     ready_at = computed_ready_at
-    missing = [name for name, time in times.items() if time is None]
+    comparison_missing = [name for name, time in times.items() if time is None]
+    missing = []
     last_launch = launches[-1] if launches else None
     try:
         record = pilot_ready(packet, last_launch)
     except (OSError, ValueError, OverflowError, RecursionError):
         record = None
         missing.append("pilot-ready")
+    else:
+        if record is None and not candidate_reviewed(packet, last_launch, checkouts, candidate):
+            missing.append("candidate")
     if record is not None:
         ready_at, sources = record
+    else:
+        missing = comparison_missing + missing
 
     last_seats = last_launch["seats"] if last_launch else {}
-    missing_pair = [seat for seat in PAIR if last_seats.get(seat) is None]
-    missing.extend(missing_pair)
+    missing_pair = [seat for seat in PAIR if last_seats.get(seat) is None or last_seats[seat]["end"] is None]
+    incomplete = [seat for launch in launches for seat, result in launch["seats"].items()
+                  if result is not None and result["end"] is None]
+    missing.extend(dict.fromkeys(missing_pair + incomplete))
     pair_end = None if missing_pair else max(last_seats[seat]["end"] for seat in PAIR)
 
     late = []
     if ready_at is not None:
         for launch in launches:
             for seat, result in launch["seats"].items():
-                if result is None or result["end"] <= ready_at:
+                if result is None or result["end"] is None or result["end"] <= ready_at:
                     continue
                 for finding in result["findings"]:
                     if finding["severity"] in ("P0", "P1"):
@@ -182,7 +221,8 @@ def packet_timeline(packet, labels, repo=None):
     }
     if record is not None:
         timeline.update(ready_source="pilot-ready", ready_sources=sources,
-                        computed_ready_at=computed_ready_at, ready_times=times)
+                        computed_ready_at=computed_ready_at, ready_times=times,
+                        comparison_missing=comparison_missing)
     return timeline
 
 

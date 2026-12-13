@@ -320,8 +320,18 @@ includes `ready_sources` and the computed readiness times for comparison. If the
 or its candidate cannot be matched to the last launch's `snapshot.json`, the tool lists `pilot-ready`
 in `missing` and uses the computed readiness time.
 Use the IDs in `late` as keys in a JSON file with values `"kept"` or `"rejected"`, then pass
-`--labels FILE` to `packet` or `summary PKT...`. Unlabeled late findings count as unknown.
+`--labels FILE` to `packet` or `summary PKT...`.
 The summary counts each packet directory once. The script only measures and prints results.
+
+A seat ends when its exit reports success and its answer contains a finding line or a line that
+reads `No findings.` after trimming whitespace. A finding line starts with a severity marker
+from `[P0]` through `[P3]` and has non-whitespace text after the marker.
+An invalid readiness record, a missing required reader, an incomplete launched seat or an unlabeled
+late finding makes a packet unknown. Findings from seats with no exit are shown as unfinished.
+With a valid readiness record, missing commit, gate, watch and live times appear in
+`comparison_missing`. Without the record, missing readiness times and an unreadable or mismatched
+candidate tree make the packet unknown. Gate and watch times require successful exits, and the
+watch's last verdict must be `NO_PENDING_EVIDENCE`.
 
 ## Detached runs
 
