@@ -280,6 +280,15 @@ class PilotTimelineTest(unittest.TestCase):
                 }])
                 self.assertEqual(timeline["pair_end"], iso(120))
 
+    def test_second_numbered_finding_is_reported_late(self):
+        packet = self.packet("numbered-findings")
+        late_finding = "2. [P1] path:2: b"
+        self.write(packet / "review/sol/answer.md", f"1. [P2] path:1: a\n{late_finding}\n")
+
+        timeline = self.timeline(packet)
+        self.assertEqual(timeline["pair_end"], iso(120))
+        self.assertEqual([finding["text"] for finding in timeline["late"]], [late_finding])
+
     def test_markdown_no_findings_ends_seat(self):
         packet = self.packet("markdown-no-findings")
         self.write(packet / "review/sol/answer.md", "**No findings.**\n")

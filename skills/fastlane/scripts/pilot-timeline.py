@@ -14,7 +14,7 @@ import sys
 
 PAIR = ("opus", "sol")
 FINDING = re.compile(r"^\[(P[0-3])\]\s*\S")
-LIST_MARKER = re.compile(r"^(?:[-*+] |1\. )")
+LIST_MARKER = re.compile(r"^(?:[-*+] |\d+\. )")
 CANDIDATE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 SUCCESS = "success exited 0"
 
