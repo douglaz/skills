@@ -123,6 +123,7 @@ writes an exit file and guards the host and the lane:
    - What the live test showed: the step, what the user saw, and the evidence paths.
    - The diagnosis, if you have one.
    - What to change and what to compile.
+   - When a task passes on a suggested cause or fix, use this form instead of bare advice. `[Source] suggests [cause or fix]. Check it against [specific code path or existing result] before relying on it. If contradicted, cite the evidence in the handoff and pursue the required outcome within scope.`
    - The handoff file codex writes.
 
    Put every failure from the same live run into one task. Fixing them one by one costs a deploy each.
