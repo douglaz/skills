@@ -309,6 +309,12 @@ halt before the next iteration and bring the owner a proposal.
 4. Push, PR and merge as the project's rule allows.
    The merge lane uses [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
 
+For the review-alongside pilot, `scripts/pilot-timeline.py packet PKT` reads saved launch and
+reviewer records, the candidate's local Git commit time, and the gate, watch and live evidence.
+Use the IDs in `late` as keys in a JSON file with values `"kept"` or `"rejected"`, then pass
+`--labels FILE` to `packet` or `summary PKT...`. Unlabeled late findings count as unknown.
+The summary counts each packet directory once. The script only measures and prints results.
+
 ## Detached runs
 
 Keep each project's detached-run state in a lasting directory outside `/var/tmp`. Use a fresh output
