@@ -313,14 +313,18 @@ With `fast` set to the absolute path to fastlane's scripts, use these commands w
 
 The watcher exits after all registered runs have an outcome. Restart it with a fresh unit and output
 directory to resume reconciliation. Keep one writer per state directory. Stop the watcher before
-registering or releasing manually, then restart it for any pending runs. Run a one-shot `reconcile`
-to refresh outcomes before landing.
+registering or releasing manually. Stop it before landing a repair and before resuming that landing,
+even if the resumed command omits `--repairs`. Restart it for pending runs after the command returns.
+Run a one-shot `reconcile` to refresh outcomes before landing.
 
 Failures and unknown outcomes create holds. `detached.py --state "$state_dir" holds --repo "$repo"`
 lists open holds and exits 3 when any exist. Reopen the affected work and use `file-followups.py`
 from the repository with the hold's Markdown file to file its P1 `late-blocking-failure` entry.
-After the repair lands, use `detached.py --state "$state_dir" release ID --reason TEXT` to close the
-hold and retain the reason and time in the register.
+To land a repair PR, configure the packet's `detached_state` and run
+`closeout.py PKT land --repairs ID[,ID...]` with the open hold IDs that PR repairs. Any other hold
+for the receiving repository still blocks landing. After confirming the merge, `land` releases the
+named holds and records the PR number and merge commit in the release reasons. If a release fails,
+`land` reports the hold and prints the command to release it by hand.
 
 ## File follow-ups
 

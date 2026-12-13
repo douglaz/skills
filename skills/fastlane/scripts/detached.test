@@ -374,7 +374,7 @@ class DetachedTest(unittest.TestCase):
         refused = self.land(state=state, detached_state=str(self.state))
         self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
         self.assertIn(record_id, refused.stderr)
-        self.assertIn("release ID --reason", refused.stderr)
+        self.assertIn("--repairs ID[,ID...]", refused.stderr)
         self.assertNotIn("fixture merge command reached", refused.stderr)
         original = self.land(state=state)
         self.assertEqual(original.returncode, 1, original.stdout + original.stderr)

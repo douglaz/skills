@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -65,6 +66,9 @@ elif args[:2] == ["pr", "view"]:
     path = tracker if args[2].endswith("43") else pr
     record = json.loads(path.read_text())
     fields = args[args.index("--json") + 1]
+    if fields == "state" and mode == "unconfirmed":
+        print("OPEN")
+        sys.exit(0)
     if fields == "state" and mode.startswith("queued"):
         marker = root / "polled"
         if not marker.exists():
@@ -83,6 +87,8 @@ elif args[:2] == ["pr", "merge"]:
     assert Path(".git").is_dir(), "merge must run in an ordinary checkout"
     record = json.loads(pr.read_text())
     assert args[8] == record["headRefOid"] == git(".", "rev-parse", "HEAD")
+    if mode == "queued-response-lost":
+        sys.exit("merge queued but acknowledgement lost")
     upstream = root / "upstream.git"
     tree = git(upstream, "rev-parse", args[8] + "^{tree}")
     commit = git(upstream, "commit-tree", tree, "-p", git(upstream, "rev-parse", "main"), "-m", "squash")
@@ -100,7 +106,21 @@ set -eu
 [[ "$GH_REPO" == example/project ]]
 tip=$(git rev-parse HEAD)
 if [[ "${2:-}" == --json ]]; then
-  printf '{"tip":"%s","repo":"example/project","verdict":"NO_PENDING_EVIDENCE","observed_from":"now","observed_to":"now"}\n' "$tip"
+  if grep -qx gate-query-failed "$CLOSEOUT_FIXTURE/mode"; then
+    printf 'BLOCKED: reviews query failed\n' >&2
+    exit 3
+  fi
+  verdict=NO_PENDING_EVIDENCE
+  status=0
+  if grep -qx gate-blocked "$CLOSEOUT_FIXTURE/mode"; then
+    verdict=BLOCKED
+    status=1
+  elif grep -qx gate-unattributed "$CLOSEOUT_FIXTURE/mode"; then
+    verdict=BLOCKED_UNATTRIBUTED
+    status=4
+  fi
+  printf '{"tip":"%s","repo":"example/project","verdict":"%s","observed_from":"now","observed_to":"now"}\n' "$tip" "$verdict"
+  exit "$status"
 else
   printf 'tip              %s\n\nverdict: NO_PENDING_EVIDENCE\n' "${tip:0:10}"
 fi
@@ -183,7 +203,7 @@ class CloseoutTest(unittest.TestCase):
         fake_skills = root / "skills"
         for skill, names in [
             ("cfastlane", ["closeout.py", "close.py"]),
-            ("fastlane", ["file-followups.py"]),
+            ("fastlane", ["detached.py", "file-followups.py"]),
             ("pr-with-codex-bot-review", ["confirm-landing", "gate-and-merge", "pr-watch"]),
         ]:
             scripts = fake_skills / skill / "scripts"
@@ -191,6 +211,8 @@ class CloseoutTest(unittest.TestCase):
             for name in names:
                 shutil.copy2(SKILLS / skill / "scripts" / name, scripts)
         self.closeout = fake_skills / "cfastlane/scripts/closeout.py"
+        self.detached = fake_skills / "fastlane/scripts/detached.py"
+        self.detached_state = root / "detached state"
         pr_scripts = fake_skills / "pr-with-codex-bot-review/scripts"
         self.confirm = pr_scripts / "confirm-landing"
         self.executable(pr_scripts / "bot-gate", BOT_GATE)
@@ -576,6 +598,211 @@ exec "$FIXTURE_GIT" "$@"
             self.assertEqual(retained_tip, self.git(self.main, "rev-parse", "refs/heads/topic"))
         for kind in ("gate", "watch"):
             self.assertFalse((self.packet / state[kind + "_dir"] / "checkout").exists())
+
+    def detached_command(self, *args, rc=0):
+        return self.run_cmd(sys.executable, "-I", self.detached, "--state", self.detached_state, *args, rc=rc)
+
+    def add_hold(self, name, repo="example/project"):
+        unit = self.root / name
+        unit.mkdir()
+        (unit / "exit").write_text("exit-code exited 1\n")
+        hold = self.detached_command("register", "unit", unit, "--repo", repo, "--head", self.tip).stdout.strip()
+        self.detached_command("reconcile")
+        return hold
+
+    def open_with_detached_state(self):
+        self.config["detached_state"] = str(self.detached_state)
+        self.write_config()
+        self.close("open")
+
+    def assert_merge_not_requested(self):
+        self.assertNotIn("pr merge", (self.root / "gh-calls").read_text())
+        self.assertFalse((self.packet / "gate-42.json").exists())
+
+    def release_reason(self, hold):
+        records = (self.detached_state / "register.jsonl").read_text().splitlines()
+        return next(record["release_reason"] for record in map(json.loads, records) if record["id"] == hold)
+
+    def test_repair_hold_requires_explicit_id(self):
+        hold = self.add_hold("failed")
+        self.open_with_detached_state()
+        result = self.close("land", rc=1)
+        self.assertIn(hold, result.stderr)
+        self.assertIn("--repairs", result.stderr)
+        self.assert_merge_not_requested()
+
+    def test_repair_holds_release_after_confirmation_on_resume(self):
+        first = self.add_hold("failed")
+        second = self.add_hold("another-failure")
+        other = self.add_hold("other-failure", repo="example/other")
+        self.open_with_detached_state()
+        self.mode.write_text("unconfirmed")
+        result = self.close("land", "--repairs", f"{first},{second}", "--wait", "1", rc=1)
+        self.assertIn("PR still not merged at the deadline", result.stderr)
+        self.assertEqual([first, second], self.state().get("repairs"))
+        self.assertFalse(self.state().get("confirmed"))
+        report = self.detached_command("holds", "--repo", "example/project", rc=3).stdout
+        self.assertIn(first, report)
+        self.assertIn(second, report)
+        self.assertIsNone(self.release_reason(first))
+        self.assertIsNone(self.release_reason(second))
+        landed = json.loads((self.root / "forge-pr").read_text())["mergeCommit"]["oid"]
+        base_tip = self.advance_base()
+        self.assertNotEqual(landed, base_tip)
+        self.mode.write_text("")
+        refusal = self.close("land", "--repairs", other, rc=1)
+        self.assertIn("--repairs does not match", refusal.stderr)
+        self.assertFalse(self.state().get("confirmed"))
+        result = self.close("land")
+        self.assertIn("Landed PR 42", result.stdout)
+        self.assertEqual(1, (self.root / "gh-calls").read_text().count("pr merge"))
+        self.assertEqual(base_tip, self.git(self.main, "rev-parse", "HEAD"))
+        self.detached_command("holds", "--repo", "example/project")
+        for hold in (first, second):
+            reason = self.release_reason(hold)
+            self.assertIn("PR 42", reason)
+            self.assertIn(landed, reason)
+            self.assertNotIn(base_tip, reason)
+        self.assertIn(other, self.detached_command("holds", "--repo", "example/other", rc=3).stdout)
+
+    def test_repair_hold_cannot_bypass_a_second_open_hold(self):
+        first = self.add_hold("failed")
+        second = self.add_hold("another-failure")
+        self.open_with_detached_state()
+        result = self.close("land", "--repairs", first, rc=1)
+        self.assertIn(second, result.stderr)
+        self.assert_merge_not_requested()
+
+    def test_repair_hold_retry_preserves_ids_while_previous_request_can_land(self):
+        first = self.add_hold("failed")
+        self.open_with_detached_state()
+        self.mode.write_text("queued-response-lost")
+        result = self.close("land", "--repairs", first, rc=1)
+        self.assertIn("merge queued but acknowledgement lost", result.stderr)
+        self.assertTrue(self.state().get("merge_attempted"))
+        self.assertFalse(self.state().get("accepted"))
+        self.assertEqual([first], self.state().get("repairs"))
+
+        other_state = self.root / "copied detached state"
+        shutil.copytree(self.detached_state, other_state)
+        self.config["detached_state"] = str(other_state)
+        self.write_config()
+        self.assertIn("detached_state changed", self.close("land", rc=1).stderr)
+        self.config["detached_state"] = str(self.detached_state)
+        self.write_config()
+
+        second = self.add_hold("another-failure")
+        result = self.close("land", "--repairs", f"{first},{second}", rc=1)
+        self.assertIn("--repairs does not match", result.stderr)
+        self.assertIn(second, result.stderr)
+        self.assertEqual([first], self.state().get("repairs"))
+        self.assertIn(second, self.close("land", rc=1).stderr)
+
+        self.settled_pr()
+        self.close("land")
+        self.assert_landed()
+        self.assertEqual(1, (self.root / "gh-calls").read_text().count("pr merge"))
+        self.assertIsNotNone(self.release_reason(first))
+        self.assertIsNone(self.release_reason(second))
+        self.assertIn(second, self.detached_command("holds", "--repo", "example/project", rc=3).stdout)
+
+    def test_repair_hold_validates_repeated_options(self):
+        hold = self.add_hold("failed")
+        invalid = "0" * 32
+        self.open_with_detached_state()
+        result = self.close("land", "--repairs", invalid, "--repairs", hold, rc=1)
+        self.assertIn(invalid, result.stderr)
+        self.assert_merge_not_requested()
+
+    def test_repair_hold_retry_accepts_new_ids_after_gate_refusal(self):
+        repairs = [self.add_hold("failed")]
+        self.open_with_detached_state()
+        for mode, rc, verdict in (
+            ("gate-blocked", 1, "BLOCKED"),
+            ("gate-unattributed", 4, "BLOCKED_UNATTRIBUTED"),
+            ("gate-query-failed", 3, None),
+        ):
+            self.mode.write_text(mode)
+            self.close("land", "--repairs", ",".join(repairs), rc=rc)
+            report = (self.packet / "gate-42.json").read_text()
+            if verdict is None:
+                self.assertEqual("", report)
+            else:
+                self.assertEqual(verdict, json.loads(report)["verdict"])
+            self.assertNotIn("pr merge", (self.root / "gh-calls").read_text())
+            repairs.append(self.add_hold(mode))
+
+        self.mode.write_text("")
+        self.close("land", "--repairs", ",".join(repairs))
+        self.assert_landed()
+        self.assertEqual(1, (self.root / "gh-calls").read_text().count("pr merge"))
+        self.detached_command("holds", "--repo", "example/project")
+
+    def test_repair_hold_gate_refusal_keeps_ids_for_an_earlier_possible_request(self):
+        first = self.add_hold("failed")
+        self.open_with_detached_state()
+        self.mode.write_text("queued-response-lost")
+        self.assertIn("merge queued but acknowledgement lost",
+                      self.close("land", "--repairs", first, rc=1).stderr)
+        for mode, rc in (("gate-unattributed", 4), ("gate-query-failed", 3)):
+            self.mode.write_text(mode)
+            self.close("land", rc=rc)
+            self.assertTrue(self.state().get("merge_attempted"))
+            self.assertEqual([first], self.state().get("repairs"))
+        second = self.add_hold("another-failure")
+        result = self.close("land", "--repairs", f"{first},{second}", rc=1)
+        self.assertIn("--repairs does not match", result.stderr)
+        self.assertEqual(1, (self.root / "gh-calls").read_text().count("pr merge"))
+
+    def test_repair_hold_rejects_ids_not_open_in_this_repository(self):
+        open_hold = self.add_hold("local-failure")
+        released = self.add_hold("released-failure")
+        other = self.add_hold("other-failure", repo="example/other")
+        self.detached_command("release", released, "--reason", "fixture repair")
+        self.open_with_detached_state()
+        for invalid in ("0" * 32, released, other):
+            with self.subTest(invalid=invalid):
+                result = self.close("land", "--repairs", f"{open_hold},{invalid}", rc=1)
+                self.assertIn(invalid, result.stderr)
+                self.assert_merge_not_requested()
+
+    def test_repair_hold_release_failure_reports_command_and_keeps_landing(self):
+        broken = self.add_hold("failed")
+        healthy = self.add_hold("another-failure")
+        self.open_with_detached_state()
+        real_detached = self.detached.with_name("real-detached.py")
+        self.detached.rename(real_detached)
+        self.executable(self.detached, f"""#!/usr/bin/env python3
+import os
+import sys
+
+if sys.argv[3:5] == ["release", {broken!r}]:
+    sys.exit("fixture release failure")
+os.execv(sys.executable, [sys.executable, "-I", {str(real_detached)!r}, *sys.argv[1:]])
+""")
+        result = self.close("land", "--repairs", f"{broken},{healthy}")
+        self.assertIn("Landed PR 42", result.stdout)
+        self.assert_landed()
+        self.assertIn(f"Could not release detached run hold {broken}", result.stderr)
+        repair_command = result.stderr.partition("To finish, run ")[2].splitlines()
+        self.assertEqual(1, len(repair_command), result.stderr)
+        *prefix, reason = shlex.split(repair_command[0])
+        self.assertEqual([sys.executable, "-I", str(self.detached), "--state", str(self.detached_state),
+                          "release", broken, "--reason"], prefix)
+        self.assertIn("PR 42", reason)
+        self.assertIn(self.state()["confirmed"], reason)
+        self.assertIn(broken, self.detached_command("holds", "--repo", "example/project", rc=3).stdout)
+        self.assertIsNone(self.release_reason(broken))
+        self.assertIsNotNone(self.release_reason(healthy))
+        real_detached.replace(self.detached)
+        self.run_cmd(*prefix, reason)
+        self.detached_command("holds", "--repo", "example/project")
+
+    def test_repair_hold_requires_detached_state(self):
+        self.close("open")
+        result = self.close("land", "--repairs", "0" * 32, rc=1)
+        self.assertIn("--repairs requires detached_state", result.stderr)
+        self.assert_merge_not_requested()
 
     def test_land_preserves_ignored_files(self):
         self.close("open")

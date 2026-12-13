@@ -275,7 +275,7 @@ def write_hold(path, record, line):
         f"Merge commit: {record.merge or 'unknown'}\n"
         f"Outcome: {record.outcome} ({record.detail})\n\n"
         "Reopen the affected work and repair the blocking failure. "
-        "Release the hold after the repair lands.\n"
+        f"Pass `--repairs {record.id}` to `closeout.py land` for the repair PR.\n"
     ))
 
 
@@ -307,7 +307,7 @@ def reconcile(state, gh, interval):
         time.sleep(interval)
 
 
-def holds(state, repo):
+def holds(state, repo, *, ids_only=False):
     if not valid_repo(repo):
         raise ValueError("invalid repository")
     records = load(state)
@@ -318,13 +318,16 @@ def holds(state, repo):
     blocked = False
     for record in records:
         if record.held and record.repo.casefold() == repo.casefold():
+            blocked = True
+            if ids_only:
+                print(record.id)
+                continue
             path = hold_path(state, record)
             print(f"{record.id}: {record.kind} {record.run} ({record.outcome}: {record.detail})")
             if path.is_file():
                 print(f"  {path}")
             else:
                 print(f"  Missing {path}; run reconcile to restore the entry")
-            blocked = True
     return 3 if blocked else 0
 
 
@@ -364,7 +367,9 @@ def main():
     read = commands.add_parser("reconcile", help="check open runs and write holds")
     read.add_argument("--gh", default="gh", help="path to the GitHub CLI executable")
     read.add_argument("--interval", type=int, help="seconds between checks until all runs finish")
-    commands.add_parser("holds", help="list open holds for a repository").add_argument("--repo", required=True)
+    held = commands.add_parser("holds", help="list open holds for a repository")
+    held.add_argument("--repo", required=True)
+    held.add_argument("--ids", action="store_true", help="print only the hold IDs")
     clear = commands.add_parser("release", help="close a hold after repair")
     clear.add_argument("id")
     clear.add_argument("--reason", required=True)
@@ -378,7 +383,7 @@ def main():
                 parser.error("--interval must be positive")
             return reconcile(args.state, args.gh, args.interval)
         if args.command == "holds":
-            return holds(args.state, args.repo)
+            return holds(args.state, args.repo, ids_only=args.ids)
         return release(args.state, args.id, args.reason)
     except (OSError, TypeError, ValueError) as error:
         print(f"detached {args.command}: {error}", file=sys.stderr)
