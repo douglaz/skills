@@ -393,6 +393,84 @@ assert row["cwd"] == str(Path(sys.argv[2]) / "snapshot")
 assert row["seat"] == "opus" and row["review_output"] == "review" and row["new"] == 200
 PY'
 
+ln -s review "$FIX/pkt/review-alias"
+printf '{"out":"%s"}\n' "$OUT" > "$FIX/pkt/review-launches.jsonl"
+python3 -I "$HERE/meter.py" "$FIX/pkt" --phase review > "$FIX/overlapping-review-reading"; RC=$?
+check "recorded and legacy paths to the same review count once, including aliases" \
+  '[ "$RC" = 0 ] && cmp -s "$FIX/frozen-review-reading" "$FIX/overlapping-review-reading"'
+
+new_fix
+OUT=$FIX/pkt/custom-round
+mkdir -p "$OUT/snapshot" "$OUT/opus" "$OUT/sol" "$FIX/pkt/turns/1/session"
+echo 'session id: combined' > "$FIX/pkt/turns/1/session/err"
+printf '{"out":"%s"}\n' "$OUT" > "$FIX/pkt/review-launches.jsonl"
+printf '{"snapshot":"%s"}\n' "$OUT/snapshot" > "$OUT/snapshot.json"
+touch -d '2026-01-01T00:00:00Z' "$OUT/opus/unit"
+echo unit > "$OUT/sol/unit"
+echo 'session id: custom-sol' > "$OUT/sol/err"
+codex_session custom-sol "$OUT/snapshot" 100 0 10
+claude_session custom-opus "$OUT/snapshot"
+transcript=$(printf '%s\n' "$CFASTLANE_CLAUDE_PROJECTS"/*/custom-opus.jsonl)
+printf '{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"content":"You are a code reviewer in a fast lane. Read the review brief %s/review-brief.md in full first and follow it."}}\n' \
+  "$OUT" >> "$transcript"
+python3 -I "$HERE/meter.py" "$FIX/pkt" --phase review > "$FIX/custom-review-reading"; RC=$?
+check "meter attributes a recorded custom output to both seats and includes it in review totals" \
+  '[ "$RC" = 0 ] && python3 -I - "$FIX/custom-review-reading" <<"PY"
+import json
+import sys
+from pathlib import Path
+
+reading = json.loads(Path(sys.argv[1]).read_text())
+assert (reading["new_tokens"], reading["total_diagnostic"]) == (310, 1210), reading
+assert sorted((row["seat"], row["review_output"], row["new"]) for row in reading["participants"]) == [
+    ("opus", "custom-round", 200), ("sol", "custom-round", 110),
+], reading["participants"]
+PY'
+
+# These nested outputs share a transcript directory and an output label, respectively.
+NESTED=$FIX/pkt/custom/round
+UNMEASURED=$FIX/pkt/other/custom-round
+mkdir -p "$NESTED/snapshot" "$NESTED/opus" "$UNMEASURED/snapshot" "$UNMEASURED/sol"
+for output in "$NESTED" "$UNMEASURED"; do
+  printf '{"out":"%s"}\n' "$output" >> "$FIX/pkt/review-launches.jsonl"
+  printf '{"snapshot":"%s"}\n' "$output/snapshot" > "$output/snapshot.json"
+done
+echo unit > "$NESTED/opus/unit"
+touch -d '2026-01-01T00:00:00Z' "$NESTED/opus/unit"
+echo unit > "$UNMEASURED/sol/unit"
+echo 'session id: missing-sol' > "$UNMEASURED/sol/err"
+claude_session nested-opus "$NESTED/snapshot"
+transcript=$(printf '%s\n' "$CFASTLANE_CLAUDE_PROJECTS"/*/nested-opus.jsonl)
+printf '{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"content":"You are a code reviewer in a fast lane. Read the review brief %s/review-brief.md in full first and follow it."}}\n' \
+  "$NESTED" >> "$transcript"
+python3 -I "$HERE/meter.py" "$FIX/pkt" --phase review > "$FIX/nested-review-reading"; RC=$?
+check "review snapshots sharing a transcript directory count each transcript once" \
+  '[ "$RC" = 0 ] && python3 -I - "$FIX/nested-review-reading" "$OUT" "$NESTED" <<"PY"
+import json
+import sys
+from pathlib import Path
+
+reading = json.loads(Path(sys.argv[1]).read_text())
+assert (reading["new_tokens"], reading["total_diagnostic"]) == (510, 2310), reading
+opus = [row for row in reading["participants"] if row["seat"] == "opus"]
+assert sorted((row["review_output"], row["cwd"], row["new"]) for row in opus) == [
+    ("custom-round", sys.argv[2] + "/snapshot", 200), ("round", sys.argv[3] + "/snapshot", 200),
+], opus
+PY'
+check "a measured seat does not hide an unmeasured seat from a same-named output" \
+  '[ "$RC" = 0 ] && python3 -I - "$FIX/nested-review-reading" <<"PY"
+import json
+import sys
+from pathlib import Path
+
+reading = json.loads(Path(sys.argv[1]).read_text())
+missing_sol = [row["review_output"] for row in reading["participants"]
+               if row["seat"] == "sol" and row.get("status") == "not measured"]
+assert missing_sol == ["custom-round"], reading["participants"]
+assert reading["unmeasured_participants"] == 1, reading["participants"]
+assert reading["cost_usd"] is None and reading["priced_cost_usd"] > 0, reading
+PY'
+
 echo "commit and receipt"
 new_fix
 echo "a forbidden word" > "$FIX/wt/src/b.txt"

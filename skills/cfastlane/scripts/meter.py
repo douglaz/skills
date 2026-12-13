@@ -42,7 +42,7 @@ REVIEW_PROMPT = re.compile(r'^You are a code reviewer in a fast lane\. Read the 
 
 
 class ReviewLaunch(NamedTuple):
-    output: str
+    output: Path
     seat: str
     session: str | None
     started: float
@@ -270,14 +270,18 @@ def codex_rows(roots, since, combined_id, phase, prices):
                 kind='codex', session=path.name, cwd=str(cwd), **usage)
 
 
-def claude_rows(worktree, since, combined_id, phase, prices, assistant):
+def claude_rows(worktree, since, combined_id, phase, prices, assistant, seen_reviews):
     folder = CLAUDE_PROJECTS / re.sub(r'[^A-Za-z0-9]', '-', str(worktree))
     for path in sorted(folder.glob('*.jsonl')):
         # A Claude transcript is named by its session ID.
         if (path.stem == combined_id) != (phase == 'session'):
             continue
-        if phase == 'review' and assistant and path.resolve() == assistant:
-            continue
+        if phase == 'review':
+            # Distinct snapshot paths can map to the same Claude project directory.
+            transcript = path.resolve()
+            if transcript == assistant or transcript in seen_reviews:
+                continue
+            seen_reviews.add(transcript)
         try:
             mtime = path.stat().st_mtime
             if mtime < since:
@@ -290,10 +294,21 @@ def claude_rows(worktree, since, combined_id, phase, prices, assistant):
                 kind='claude', session=path.name, cwd=str(worktree), **usage)
 
 
+def review_outputs(pkt):
+    outputs = {pkt / 'review', *pkt.glob('review-*')}
+    try:
+        for launch in records(pkt / 'review-launches.jsonl'):
+            if out := launch.get('out'):
+                outputs.add(pkt / out)
+    except FileNotFoundError:
+        pass
+    return sorted({out.resolve() for out in outputs})
+
+
 def review_seats(pkt):
     """Each launch and failed probe is separate, including retries."""
     launches, missing = [], []
-    for out in sorted({pkt / 'review', *pkt.glob('review-*')}):
+    for out in review_outputs(pkt):
         record = out / 'snapshot.json'
         snapshot = Path(json.loads(record.read_text())['snapshot']).resolve() if record.is_file() else None
         for unit in sorted(out.glob('*/unit')):
@@ -304,12 +319,12 @@ def review_seats(pkt):
             # The wait record preserves the original location when taking a reading from a packet copy.
             record = folder / 'record'
             original = Path(record.read_text().strip()).parent if record.is_file() else pkt
-            launches.append(ReviewLaunch(out.name, folder.name, session_id(folder / 'err'), unit.stat().st_mtime,
+            launches.append(ReviewLaunch(out, folder.name, session_id(folder / 'err'), unit.stat().st_mtime,
                                          finished.stat().st_mtime if finished.is_file() else float('inf'),
                                          snapshot.parent if snapshot else original, snapshot))
         for probe in sorted(out.glob('*-missing')):
             if probe.is_file():
-                missing.append((out.name, probe.name.removesuffix('-missing')))
+                missing.append((out, probe.name.removesuffix('-missing')))
     return launches, missing
 
 
@@ -319,7 +334,7 @@ def model_seat(models):
     return next(iter(seats)) if len(seats) == 1 else None
 
 
-def review_rows(rows, launches, missing):
+def review_rows(rows, launches, missing, worktree):
     matches = []
     for sid, start, brief_dir, row in rows:
         exact = [launch for launch in launches if launch.session and sid == launch.session]
@@ -339,20 +354,22 @@ def review_rows(rows, launches, missing):
     for row, fallback, match in matches:
         seat = fallback if not launches else None
         if match and (match.session or counts[match] == 1):
-            out, seat = match[:2]
-            measured.add((out, seat))
-            row['review_output'] = out
+            seat = match.seat
+            measured.add(match)
+            row['review_output'] = match.output.name
+            if row['kind'] == 'claude':
+                row['cwd'] = str(match.snapshot or worktree)
         result.append(dict(row, seat=seat))
-    for out, seat in [(launch[0], launch[1]) for launch in launches]:
-        if (out, seat) not in measured:
-            result.append(unmeasured(out, seat, 'not measured'))
+    for launch in launches:
+        if launch not in measured:
+            result.append(unmeasured(launch.output, launch.seat, 'not measured'))
     result.extend(unmeasured(out, seat, 'missing seat') for out, seat in missing)
     return result
 
 
 def unmeasured(out, seat, status):
     return dict(kind='reviewer', session=None, cwd=None, **dict.fromkeys(COUNTS), seat=seat,
-                review_output=out, status=status, cost_usd=None, priced_cost_usd=None,
+                review_output=out.name, status=status, cost_usd=None, priced_cost_usd=None,
                 models=[], unpriced_models=[])
 
 
@@ -384,8 +401,9 @@ def xhigh_turns(pkt):
 def reading(pkt, cfg, phase, prices, assistant):
     stamp = pkt / ('meter-start' if phase == 'session' else 'review-start')
     launches, missing = review_seats(pkt) if phase == 'review' else ([], [])
+    worktree = Path(cfg['worktree']).resolve()
     if phase == 'review' and not stamp.exists() and not launches:
-        return phase_result(cfg, phase, review_rows([], launches, missing), prices)
+        return phase_result(cfg, phase, review_rows([], launches, missing, worktree), prices)
     since = float(stamp.read_text().strip())
     combined_id = next((sid for log in sorted(pkt.glob('turns/*/session/err')) if (sid := session_id(log))), None)
     if combined_id is None:
@@ -393,12 +411,14 @@ def reading(pkt, cfg, phase, prices, assistant):
     roots = {Path(r).resolve() for r in cfg['roots']}
     roots.update(launch.snapshot for launch in launches if launch.snapshot)
     rows = list(codex_rows(roots, since, combined_id, phase, prices))
-    claude_workdirs = {Path(cfg['worktree']).resolve()}
+    claude_workdirs = {worktree}
     claude_workdirs.update(launch.snapshot for launch in launches
                            if launch.snapshot and launch.seat in ('opus', 'fable'))
+    seen_reviews = set()
     for workdir in sorted(claude_workdirs):
-        rows.extend(claude_rows(workdir, since, combined_id, phase, prices, assistant))
-    participants = review_rows(rows, launches, missing) if phase == 'review' else [row for _, _, _, row in rows]
+        rows.extend(claude_rows(workdir, since, combined_id, phase, prices, assistant, seen_reviews))
+    participants = (review_rows(rows, launches, missing, worktree) if phase == 'review'
+                    else [row for _, _, _, row in rows])
     result = phase_result(cfg, phase, participants, prices)
     if phase == 'session' and (turns := xhigh_turns(pkt)):
         result['xhigh_turns'] = turns
