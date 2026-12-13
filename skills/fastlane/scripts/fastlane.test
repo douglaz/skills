@@ -335,6 +335,8 @@ check "PR step 5 launches one capped watch, stops it before a push, and returns 
   '[[ "$pr_watch_step" == *"$pr_watch_launch"* ]] &&
    [[ "$pr_watch_step" == *"$pr_watch_order"* ]] &&
    [[ "$pr_watch_step" == *"Continue independent work"*"return control with the watch pending"* ]]' ""
+check "PR step 5 keeps the watch on the PR tip and sends independent work to another worktree" \
+  '[[ "$pr_watch_step" == *"checkout on the PR tip until the watch ends"*"work in another worktree"* ]]' ""
 check "captured review and decision launches leave the outer wait record alone" \
   'cmp -s "$WORK/waits.before" "$WORK/waits" && [ ! -e "$WORK/waits.lock" ]' "$(cat "$WORK/waits")"
 rm -f "$WORK/waits" "$WORK/waits.lock"
