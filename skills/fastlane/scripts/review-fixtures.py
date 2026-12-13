@@ -632,6 +632,11 @@ panel = (skills / "multi-reviewer-loop/references/reviewer-panel.md").read_text(
 pr = (skills / "pr-with-codex-bot-review/SKILL.md").read_text()
 assert '"$FASTLANE_SCRIPTS/review.sh"' in loop
 assert 'env FASTLANE_REVIEW_BASE="$REVIEW_BASE" "$FASTLANE_SCRIPTS/review.sh"' in panel
+run_pass = loop.split("### 2. Run one review pass\n", 1)[1].split("\n### 3.", 1)[0]
+assert ("return control" in run_pass and "pending" in run_pass
+        and "do not edit the worktree" not in loop.lower()), (
+    "the loop must return control with a pending pass and allow worktree edits during review"
+)
 loop_panel = panel.split("## Running a pass\n", 1)[1]
 for command in ("codex review --base", "claude -p"):
     assert command not in loop and command not in loop_panel, command

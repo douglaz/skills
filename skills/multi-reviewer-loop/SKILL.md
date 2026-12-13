@@ -39,12 +39,11 @@ See [fastlane's seat rules](../fastlane/SKILL.md#seats-and-commands) and read
 Dependencies are the installed fastlane skill, a working `systemd-run --user`,
 `flock`, GNU `timeout`, and `claude` and `codex` on `PATH`. The `grok` and `agy`
 executables are optional. Report `BLOCKED` if the fastlane scripts or the user
-launcher are unavailable. If grok or neon is missing, name it and skip its wait.
+launcher are unavailable. If grok or neon is missing, name it in the pass report.
 A pass is `DEGRADED` when a required seat fails or answers ambiguously and its
 one relaunch does too. Opus and sol are required by default. On a pinned panel
-every named seat is required and waited on, fable included, except that grok and
-neon stay extras: a missing, failed or ambiguous extra is named and never
-degrades or stops the loop.
+every named seat other than grok and neon is required, fable included. Grok and
+neon stay extras. Name an extra that is missing, failed, ambiguous, or still running.
 
 ## Inputs
 
@@ -84,13 +83,16 @@ For a cheap check, pin a smaller panel with `--reviewers` and name it in the rep
 
 ## Workflow
 
+When resuming an existing loop, reopen its recorded passes and collect the
+available answers under § 2. Use preflight to start a new loop.
+
 ### 1. Preflight
 
 1. Confirm this is a Git repository and start at its top level. Confirm
    `"$FASTLANE_SCRIPTS/review.sh"`, `"$FASTLANE_SCRIPTS/make-diff.sh"` and
-   `"$FASTLANE_SCRIPTS/wait.sh"` exist and are executable. Check the dependencies
-   above before launching. Use `systemctl --user show --property=Version` to
-   check the user manager.
+   `"$FASTLANE_SCRIPTS/wait.sh"` exist and are executable and `review-snapshot.py`
+   is available in the same directory. Check the dependencies above before
+   launching. Use `systemctl --user show --property=Version` to check the user manager.
 
 2. Resolve `DIFF_BASE` in this order. Use the first candidate that resolves to a
    commit:
@@ -291,8 +293,8 @@ For a cheap check, pin a smaller panel with `--reviewers` and name it in the rep
    `git add -N`. Leave any existing intent-to-add entries in the index in place.
 
 7. If the working tree is dirty, continue, but say so explicitly.
-   Do not clean, reset, or overwrite unrelated user changes. Only edit files
-   tied to real findings.
+   Do not clean, reset, or overwrite unrelated user changes. Limit review
+   repairs to files tied to real findings.
 
 ### 2. Run one review pass
 
@@ -304,21 +306,37 @@ For each pass `N` from `1` to `MAX_PASSES`:
    record the SHA-256 it prints. Write `$P/review-brief.md` from
    [the review brief](references/reviewer-panel.md#the-review-brief). Launch
    `env FASTLANE_REVIEW_BASE="$REVIEW_BASE" "$FASTLANE_SCRIPTS/review.sh" "$PWD" "$BRIEF" "$P/review" "$TAG" [seats]`
-   with a fresh output folder and unique tag. Use `wait.sh` on the required
-   seats, adding grok and neon when their `unit` files exist.
+   with a fresh output folder and unique tag. The seats read the frozen
+   checkout and inputs under `$P/review` while worktree edits can continue.
+   Keep each seat's findings out of the other seats' active review.
 
-   Seats review in parallel and independently. Never show one seat another
-   seat's current findings. **Do not edit the worktree until every waited seat
-   has finished.** The seats read the worktree for context. An edit during the
-   pass gives them a different tree from the one in the diff. To abandon the
-   pass, stop each launched unit with `systemctl --user stop <unit>` using its
-   recorded `unit` file, and accept the lost pass.
+   Continue authorized independent work. When it runs out, **return control**
+   with the pass recorded as pending in `$P/notes.md` and in the reply to the
+   caller. Include the pass folder, review output folder, launched units and
+   their exit paths, and the snapshot commit from `snapshot.json`. Never poll
+   or wait for readers in a development turn.
 
-2. Parse each `answer.md` with the tolerant pattern in
+2. On the next invocation or resume, collect the recorded answers that are
+   available. Follow [Collecting a pass](references/reviewer-panel.md#collecting-a-pass).
+   Start judging when a pass's required seats have answered, using the failure
+   rules below for seats that could not answer. Keep collecting superseded
+   passes as their units end.
+
+   Parse each completed `answer.md` with the tolerant pattern in
    [Parsing findings](references/reviewer-panel.md#parsing-findings). Count each
    priority per seat. Re-rate every finding using the
    [disposition rules](references/disposition-rules.md). Lowering P0/P1 needs a
    one-line reason with file:line evidence. Raising to P0/P1 names the clause.
+
+   Collect extras as their answers arrive and include every available answer
+   before the next pass or the final report. Process answers from earlier
+   passes even if the current pass is pending. A late P0/P1 from an extra
+   reopens its pass's judgement. Update its merged findings and dispositions,
+   then apply the repair rules to findings that still hold in the current tree.
+   Carry still-running extras in the pass notes and collect them on resume.
+   They do not delay the next pass or the final report. If the current pass
+   still needs a required answer, continue independent work or return with it
+   pending again.
 
 3. For each seat, record findings or a clean signal on a successful exit. Zero
    findings without the clean signal is ambiguous. A non-success exit file,
@@ -351,8 +369,8 @@ For each pass `N` from `1` to `MAX_PASSES`:
    Base: <DIFF_BASE> (<REVIEW_BASE>)
    opus: P0=W P1=X P2=Y P3=Z (ok|failed|ambiguous)
    sol: P0=W P1=X P2=Y P3=Z (ok|failed|ambiguous)
-   grok: missing
-   neon: P0=W P1=X P2=Y P3=Z (ok|failed|ambiguous)
+   grok: <ok|failed|ambiguous|missing|still running>
+   neon: <ok|failed|ambiguous|missing|still running>
    Merged: Total=T (two or more seats=A one seat=B)
    Filed: <n> (<ids or titles>; pending until finish)
    Logs: <REVIEW_DIR>/pass-NN/
@@ -362,10 +380,10 @@ For each pass `N` from `1` to `MAX_PASSES`:
 
 ### 3. Fix and validate
 
-**Entry condition: every waited seat has finished.** Rate and disposition every
-merged finding, including on a pass with only follow-ups. If no introduced or
-brief-blocking P0/P1 remains open, go to § 4b, then finish and file. Check seat
-health separately from dispositions.
+**Entry condition: required answers are in or their failure rules have run.**
+Rate and disposition every available merged finding, including on a pass with
+only follow-ups. If no introduced or brief-blocking P0/P1 remains open, go to
+§ 4b, then finish and file. Check seat health separately from dispositions.
 
 For findings requiring repair:
 
@@ -428,9 +446,13 @@ For findings requiring repair:
    observe both runs, or name the unpinned test and withhold `CLEAN`.
 
 6. **When a pass repaired open P0/P1 findings, launch the next pass before
-   writing the action summary.** Start § 2 with `N+1` and name the running units
-   in the summary. Respect the § 4 stop conditions and the § 4a or § 4b gates.
-   With only filed or rejected findings, go to § 4b without launching a repair pass.
+   writing the action summary.** If a late finding prompted a repair, mark
+   any newer pending passes that read a different diff as superseded. Keep
+   their unit records and judge their answers as they arrive. Launch
+   the repaired candidate under the next unused pass number after the latest
+   launch and name its running units in the summary. Respect the § 4 stop
+   conditions and the § 4a or § 4b gates. With only filed or rejected findings,
+   go to § 4b without launching a repair pass.
 
 7. Print a brief disposition summary in chat:
 
@@ -501,10 +523,10 @@ yet to be reviewed.
 
 When § 4's convergence signals fire, run an audit in place of the next normal
 pass. Use [the audit brief](references/reviewer-panel.md#the-inverted-skeptical-audit-brief)
-with `review.sh`, the same seats, and a fresh folder and tag. Name what the
-change must do and ask where an existing rule or mechanism already covers a
-case. Each suggestion needs a location, a reason, and a CUT, SIMPLIFY or
-MARK-OPTIONAL recommendation.
+with `review.sh`, the same seats, and a fresh folder and tag. Use § 2's pending
+return and collection. Name what the change must do and ask where an existing
+rule or mechanism already covers a case. Each suggestion needs a location, a
+reason, and a CUT, SIMPLIFY or MARK-OPTIONAL recommendation.
 
 Verify recommendations with the over-specification test. Apply cuts only for
 introduced or brief-blocking P0/P1, FILE verified follow-ups, and list accepted
@@ -515,10 +537,13 @@ no dangling references.
 ### 4b. The consistency pass (the artifact-level pass)
 
 **Entry:** a healthy normal panel pass has no open introduced or brief-blocking
-P0/P1 after disposition, and **the change documents behaviour**. Run this when
-the diff edits docs, specs, READMEs, or skill text that describe what changed.
-If the diff documents no behaviour, skip the pass, report "not needed", and
-allow `CLEAN` when the other checks pass.
+P0/P1 after disposition, **the change documents behaviour**, and the current
+diff matches that pass. Compare the SHA-256 from `make-diff.sh` against the same
+pinned base before preparing a consistency brief. If the worktree has advanced,
+launch a normal pass on the current diff using the next unused pass number, or
+report the change as unreviewed if the pass cap is reached. If the diff documents
+no behaviour, skip the consistency pass, report "not needed", and allow `CLEAN`
+when the other checks pass.
 
 Review the changed files plus any files that document them, including untouched
 docs. Look for:
@@ -530,9 +555,10 @@ docs. Look for:
 - a documented flag, path, command, section number, or field that does not exist
 
 Use [the consistency brief](references/reviewer-panel.md#the-consistency-pass-brief)
-with `review.sh`, the same seats, and a fresh folder and tag. Re-rate and
-disposition its findings. Verify which side is wrong before editing. Fix only
-introduced or brief-blocking P0/P1 and keep FILE items in the follow-ups list.
+with `review.sh`, the same seats, and a fresh folder and tag. Use § 2's pending
+return and collection. Re-rate and disposition its findings. Verify which side
+is wrong before editing. Fix only introduced or brief-blocking P0/P1 and keep
+FILE items in the follow-ups list.
 
 After a consistency fix, re-run both the panel and consistency pass on the
 new diff. Both must be clear of open introduced or brief-blocking P0/P1 on the
@@ -558,8 +584,11 @@ If a required seat failed or was ambiguous after its relaunch and the findings o
 a clean verdict, report `CLEAN_DEGRADED` and name the seat that never weighed in.
 Report missing grok or neon without degrading the panel.
 
-If fixes applied since the last review are unreviewed, report
-`ISSUES_FIXED_UNCONFIRMED`, name the fixes, and offer a confirmation pass.
+Before reporting clearance, compare the current diff hash from `make-diff.sh`
+against the same pinned base with the hashes recorded for the applicable
+passes. If the worktree has advanced since the reviewed snapshot, report which
+tree was reviewed and which changes still need review. Use
+`ISSUES_FIXED_UNCONFIRMED` when fixes are unreviewed, and offer a confirmation pass.
 If the change documents behaviour and the required consistency pass did not
 run, report `CLEAN_DIFF_ONLY` and give the reason.
 
@@ -568,13 +597,14 @@ When more than one status fits, report the first that applies:
 `CLEAN_DIFF_ONLY` → `CLEAN`. A degraded panel that did not run § 4b reports
 `CLEAN_DEGRADED` and explains the consistency status separately.
 
-Report the actual seats and mark a pinned panel. Include an ambiguous or
-pending status when applicable.
+Report the actual seats and mark a pinned panel. Give the final report with
+the answers available. List any extra still running, including extras from
+earlier passes, with the recorded details needed to collect it on resume.
 
 ```text
 MULTI-REVIEWER LOOP COMPLETE
 Status: CLEAN | CLEAN_DIFF_ONLY | CLEAN_DEGRADED | ISSUES_FIXED_UNCONFIRMED | ISSUES_REMAIN | BLOCKED
-Panel: opus (<ok|failed>), sol (…), grok (<ok|failed|missing>), neon (…)
+Panel: opus (<ok|failed>), sol (…), grok (<ok|failed|ambiguous|missing|still running>), neon (…)
 Review mode: <internal|external …>
 Passes run: N/MAX
 Base: <DIFF_BASE> (<REVIEW_BASE>)
@@ -639,7 +669,7 @@ If the final pass was degraded:
 - Run seats independently and in parallel. Keep findings and raw output from
   one seat out of another seat's active review. Later briefs include the
   orchestrator's adjudicated follow-up list and, on re-review, the previous
-  pass's merged findings and dispositions after the waited seats finish.
+  pass's merged findings and dispositions available at launch.
 - Keep chat concise and keep full reviewer output in the logs.
 - Never commit, ship, stash, or reset automatically.
 - Never edit unrelated files just because they are in the working tree.
