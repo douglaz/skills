@@ -323,6 +323,18 @@ if python3 -I "$HERE/review-fixtures.py" "$HERE" "$WORK"; then
 else
   bad "external review mode and the captured internal commands"
 fi
+pr_watch_step=$(sed -n '/^### 5\./,/^### 6\./p' "$HERE/../../pr-with-codex-bot-review/SKILL.md")
+pr_watch_launch='```bash
+"$FASTLANE_SCRIPTS/launch-unit.sh" --kind other "$WATCH_UNIT" "$WATCH_OUT" -- \
+  timeout --kill-after=5s 3600s "$SKILL_DIR/scripts/pr-watch" "$PR"
+```'
+pr_watch_order='Run only one watch per PR at a time. Before pushing to the PR, stop any running
+watch for it. If the watch is still stopping, return control with the watch recorded.
+Push only after it has stopped, then start a fresh watch.'
+check "PR step 5 launches one capped watch, stops it before a push, and returns control while pending" \
+  '[[ "$pr_watch_step" == *"$pr_watch_launch"* ]] &&
+   [[ "$pr_watch_step" == *"$pr_watch_order"* ]] &&
+   [[ "$pr_watch_step" == *"Continue independent work"*"return control with the watch pending"* ]]' ""
 check "captured review and decision launches leave the outer wait record alone" \
   'cmp -s "$WORK/waits.before" "$WORK/waits" && [ ! -e "$WORK/waits.lock" ]' "$(cat "$WORK/waits")"
 rm -f "$WORK/waits" "$WORK/waits.lock"

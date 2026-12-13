@@ -121,8 +121,8 @@ The launcher refuses output paths with spaces. It also refuses to start if the
 worktree's filesystem or `/nix/store` has less than 45 GiB free.
 `FASTLANE_MIN_FREE_GB` overrides the floor.
 
-A pass has three steps: make the diff, write the brief, then launch and wait.
-First set the pass folder and make the diff:
+To start a pass, make the diff, write the brief, and launch the panel. First set
+the pass folder and make the diff:
 
 ```bash
 PASS_ID=$(printf '%02d' "$N")
@@ -133,14 +133,14 @@ mkdir -p "$P" || exit 1
 
 Then write `$P/review-brief.md` from [the review brief](#the-review-brief), using the
 SHA-256 that `make-diff.sh` printed. Set `BRIEF` to that file and `TAG` to a tag no
-earlier launch used, then launch and wait:
+earlier launch used, then launch:
 
 ```bash
 BRIEF="$P/review-brief.md"
 TAG="mrl-${REVIEW_DIR##*.}-p$PASS_ID"
 ```
 
-The launch-and-wait block reads only `P`, `BRIEF` and `TAG` (plus the variables
+The launch block reads only `P`, `BRIEF` and `TAG` (plus the variables
 set above), so the audit, the consistency pass and a relaunch reuse it by setting
 those three first:
 
@@ -152,45 +152,51 @@ LAUNCH_RC=0
   env FASTLANE_REVIEW_BASE="$REVIEW_BASE" "$FASTLANE_SCRIPTS/review.sh" \
     "$PWD" "$BRIEF" "$P/review" "$TAG" ${SEATS:-}
 ) || LAUNCH_RC=$?
-
-WAIT_DIRS=()
-for seat in ${SEATS:-opus sol grok neon}; do
-  if [ -f "$P/review/$seat/unit" ]; then
-    WAIT_DIRS+=("$P/review/$seat")
-  fi
-done
-WAIT_RC=
-if (( ${#WAIT_DIRS[@]} )); then
-  WAIT_RC=0
-  "$FASTLANE_SCRIPTS/wait.sh" 3300 "${WAIT_DIRS[@]}" || WAIT_RC=$?
-fi
 ```
 
 Units are named `fastlane-<tag>-<seat>`. Use a fresh output folder and tag on
 every launch. The launcher refuses active names and completed seat directories.
-With defaults, the wait covers opus and sol and any launched grok or neon.
-With a pin, it covers every named seat that launched. The loop seats fable only
-when the user pins it, and then waits on it like any pinned seat. If no seat
-launched, or no required seat gave a usable answer once the relaunch rules in
-[When a seat fails](#when-a-seat-fails) have run, report `BLOCKED`.
+The launcher saves the snapshot commit in `review/snapshot.json`. The seats
+read `review/snapshot` and the frozen inputs, so worktree edits can continue.
+A nonzero launch exit can leave earlier seats running. Record the error and all
+units that did start. Apply [the failure rules](#when-a-seat-fails) to required
+seats that failed to start. If no seat launched, report `BLOCKED`.
 
-Wait exit 0 means all succeeded. Exit 1 means all finished with at least one
-failure. Exit 2 identifies a missing or gone unit with no exit file. Record
-the affected seat, then wait again on the remaining directories before making
-edits. Exit 124 is a deadline. Run the same wait again. Claude Code caps a
-foreground Bash call at 10 minutes. Run the wait in the background or use
-shorter waits and re-arm them.
+Continue authorized independent work. When it runs out, return control with
+the pass pending. Record the pass folder and kind, pinned base and review mode,
+review output folder, required seats, launched units with their exit paths,
+and snapshot commit in the pass notes. Give the caller the pending paths, units,
+and snapshot commit in the reply. Use this procedure for normal passes, audits,
+consistency passes and retries.
 
-A non-zero launch exit can leave earlier seats running. Record the error,
-finish waiting on any units that did start, and use the failure rules below for
-required seats with no result. Use the same mode setting on retries, audits, and
-consistency passes.
+## Collecting a pass
+
+On the next invocation or resume, use the saved pass notes and output folders
+to collect the existing units. Use `"$FASTLANE_SCRIPTS/wait.sh" 0 <seat-dir>`
+only on a seat already finished or reported to be ending. Exit 0 means success,
+1 means a failed exit, and 2 means the unit is gone without an exit file. Exit
+124 leaves the seat pending. Return with the pending record if a required seat
+is still running and independent work is exhausted. Never re-arm a wait in the
+development turn.
 
 Read `review/review-mode` and the seat's `unit`, `answer.md`, `exit` and `err`.
 A healthy exit file reads `success exited 0`. A missing extra is recorded in
 `review/grok-missing` or `review/neon-missing`. For the pass summary, record the
 models selected by the launch settings. See [fastlane's seat table](../../fastlane/SKILL.md#seats-and-commands)
 for defaults and overrides.
+
+Judge when the required answers are in or the failure rules below have run. If
+no required seat gave a usable answer after a relaunch, report `BLOCKED`.
+Read extras as they arrive and collect any available answers before launching
+the next pass or reporting the final result. Record still-running extras with
+their pass details and continue. If a late extra reports a P0/P1, reopen its
+pass judgement and check the finding against the current worktree.
+
+After every unit in a review output folder has ended, run
+`python3 -I "$FASTLANE_SCRIPTS/review-snapshot.py" cleanup <review-output>`.
+Do this for the original output and for each retry output. If extras are still
+running, keep that snapshot and do its cleanup when collecting the remaining
+units on resume. Record any cleanup error in the pass notes.
 
 ## The review brief
 
@@ -279,25 +285,27 @@ other than grok or neon. Grok and neon are always extras, pinned or not.
 
 | Symptom | Action |
 |---|---|
-| `grok-missing` or `neon-missing` | Name the missing extra and skip its wait. The pass keeps its health status. |
+| `grok-missing` or `neon-missing` | Name the missing extra. The pass keeps its health status. |
 | A required seat has a non-success exit, an empty answer, an ambiguous answer, or `wait.sh` exit 2 for its directory | Read its `err` and `answer.md`. Relaunch the seat once. If the relaunch also fails or is ambiguous, drop the seat from the pass, mark the pass `DEGRADED`, disposition the healthy seats' findings, and stop under § 4 of the skill. |
 | Every required seat fails or is ambiguous after its relaunch | Stop and report `BLOCKED` with each reason. |
 | An extra (grok or neon) launched and then failed or answered ambiguously | Name it and what happened. Do not relaunch it. The pass keeps its health status and the loop goes on. |
-| `wait.sh` exits 124 | Re-arm the same wait. The seat is still pending. |
+| `wait.sh` exits 124 | Keep the seat pending and collect it on resume. |
 | Neon writes `denied-actions` | Read the refusals as context. A refusal alone is no failure. |
 
-Use the same brief, pinned base and mode for a relaunch. Each seat gets at most
-one relaunch per pass. Keep `BRIEF` as the original brief, set `seat` to the
-seat that failed (the launch-and-wait loop leaves `seat` holding the last seat it
-checked, so always set it), set `P` to a fresh folder and `TAG` to a fresh tag,
-and pin the launch to that one seat. Then run the launch-and-wait block from
+Use the same brief, pinned base and mode for a relaunch. The launcher checks
+the original diff against the candidate it freezes. If independent edits have
+changed the candidate, record the old pass as superseded and start a fresh
+pass on the current diff. Keep collecting the superseded pass's launched
+units. Each seat gets at most one relaunch per pass. Set `BRIEF` to the original
+brief, `seat` to the failed seat, `P` to a fresh folder and `TAG` to a fresh tag.
+Pin the launch to that seat and run the launch block from
 [Running a pass](#running-a-pass):
 
 ```bash
 seat=opus   # replace with the seat that failed or answered ambiguously
 SAVED_P=$P SAVED_TAG=$TAG SAVED_SEATS=${SEATS:-}
 P="$SAVED_P/retry-$seat" TAG="$SAVED_TAG-$seat-retry" SEATS=$seat
-# ...run the launch-and-wait block here...
+# ...run the launch block here and record this retry under the original pass...
 P=$SAVED_P TAG=$SAVED_TAG SEATS=$SAVED_SEATS
 ```
 
@@ -321,9 +329,9 @@ BRIEF="$P/audit-brief.md"
 TAG="mrl-${REVIEW_DIR##*.}-p$PASS_ID-audit"
 ```
 
-Write this brief to `$BRIEF` with the printed SHA-256, then run the
-launch-and-wait block from [Running a pass](#running-a-pass) with the same seats,
-base, mode and wait rules.
+Write this brief to `$BRIEF` with the printed SHA-256, then run the launch block
+from [Running a pass](#running-a-pass) with the same seats, base and mode.
+Record pending units and collect their answers as for a normal pass.
 
 ```markdown
 # Skeptical audit
@@ -353,8 +361,8 @@ any actual defects under [the disposition rules](disposition-rules.md).
 ## The consistency pass brief
 
 For § 4b of [the skill](../SKILL.md#4b-the-consistency-pass-the-artifact-level-pass),
-point the brief at the healthy normal pass's diff and SHA-256, and set the
-consistency folder, brief and tag:
+first verify the current diff matches the healthy normal pass. Point the brief
+at that pass's diff and SHA-256, and set the consistency folder, brief and tag:
 
 ```bash
 PASS_DIFF="$REVIEW_DIR/pass-$PASS_ID/diff.patch"
@@ -472,5 +480,8 @@ Don't report one again unless you rate it P0 or P1 and name the clause it meets.
 If the files agree, write exactly "No findings."
 ```
 
-Then run the launch-and-wait block from [Running a pass](#running-a-pass) with the
-same seats, base and mode. Parse, merge and judge the results as for a normal pass.
+Then run the launch block from [Running a pass](#running-a-pass) with the same
+seats, base and mode. Record pending units, collect their answers, and parse,
+merge and judge the results as for a normal pass.
+If the launcher detects that the candidate changed after the hash comparison,
+return to § 4b's normal-pass step for the current diff.

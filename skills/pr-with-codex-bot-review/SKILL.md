@@ -494,7 +494,7 @@ Open with `gh pr create --title "<imperative title under 70 chars>" --body "$(ca
 EOF
 )" --head <branch>`.
 
-### 4. Wait for CI
+### 4. Check CI
 
 ```bash
 gh pr checks <N>     # one-shot status
@@ -506,19 +506,33 @@ other things — don't sit on the pull. If CI fails on something unrelated to yo
 and continue. Diagnose the flake into a follow-up bead/issue rather than blocking the
 current PR.
 
-### 5. Wait for the bot to finish a round
+### 5. Start the bot watch
 
-Run `<skill-dir>/scripts/pr-watch <N>` in the background on the PR's branch and
-watch its exit status. It collects bot and CI state, posts a wake-up request if no
-round names the tip after its wait, and can post the fresh same-tip request in § 7
-after the previous request has an answer. Let it handle those requests and use its
-documented exit code to decide the next step. Use this watcher as the sole poll.
-If the watcher fails or is unavailable, report that failure rather than replacing
-it with a timing or reaction heuristic.
+Run only one watch per PR at a time. Before pushing to the PR, stop any running
+watch for it. If the watch is still stopping, return control with the watch recorded.
+Push only after it has stopped, then start a fresh watch.
 
-Address findings through § 6. Before merging, run `scripts/bot-gate` as § 7 requires
-and follow the merge companion in § 8. A watcher result, reaction or green CI does
-not authorize a merge or replace those checks.
+From the PR branch's checkout, start `pr-watch` in its own capped unit. Set `PR`
+to the PR number, `SKILL_DIR` and `FASTLANE_SCRIPTS` to the installed skill and
+fastlane scripts directories, and `WATCH_UNIT` and `WATCH_OUT` to a fresh unit
+name and absolute output folder.
+
+```bash
+"$FASTLANE_SCRIPTS/launch-unit.sh" --kind other "$WATCH_UNIT" "$WATCH_OUT" -- \
+  timeout --kill-after=5s 3600s "$SKILL_DIR/scripts/pr-watch" "$PR"
+```
+
+Record the unit name, output folder and `$WATCH_OUT/exit`.
+Continue independent work and return control with the watch pending when none
+remains. On resume, read the recorded exit and output once the watch ends.
+
+The watcher collects bot and CI state, posts a wake-up request if no round
+names the tip after its wait, and can post the fresh same-tip request in § 7
+after the previous request has an answer. Address findings through § 6.
+
+Watching (`pr-watch`) is separate from admission (`bot-gate`).
+A watcher result, reaction or green CI does not admit a merge. Before merging,
+run `scripts/bot-gate` as § 7 requires and follow the merge companion in § 8.
 
 ### 6. Address findings, if any
 
@@ -697,8 +711,8 @@ condition:
      The honest primitive would be a bot-owned CheckRun bound to `head_sha` with
      `status=completed`, made a required check; neither bot emits one.
 
-     So treat this as a stop sign, not a green light: it tells you when to wait, and a
-     human still owns the merge. **Where the forge can enforce a rule server-side — required
+     The gate tells you when admission is blocked. A human still owns the merge.
+     **Where the forge can enforce a rule server-side — required
      status checks, required conversation resolution — put it there instead.** Those are
      decidable; this is not, and a rule in branch protection cannot be skipped by forgetting
      to run a script.
@@ -767,16 +781,15 @@ condition:
      | Code | Verdict | Means |
      |---|---|---|
      | 0 | `NO_PENDING_EVIDENCE` | not clearance — see above |
-     | 1 | `BLOCKED` | a conjunct is unmet; usually **wait** |
+     | 1 | `BLOCKED` | a conjunct is unmet |
      | 2 | — | usage error |
      | 3 | — | cannot determine, and that is never clearance |
      | 4 | `BLOCKED_UNATTRIBUTED` | a round finished; nothing says which tree it read |
 
      **Exit 4 refuses the merge exactly as 1 does** — any caller doing `bot-gate <PR> &&
-     gh pr merge` is unaffected. It exists for a caller that *loops*: exit 1 usually means
-     wait, exit 4 means waiting **may** not help, because the signal that would attribute
-     the round is the one that is missing. It fires only when every other conjunct already
-     holds, the bot's `+1` post-dates the tip's commit, and no `eyes` reaction is at or
+     gh pr merge` is unaffected. Exit 1 usually calls for new evidence. Exit 4 identifies
+     a missing signal that would attribute a completed round. It fires only when every
+     other conjunct already holds, the bot's `+1` post-dates the tip's commit, and no `eyes` reaction is at or
      after that `+1`. Per the bot's own about-box — *"if Codex has suggestions, it will
      comment; otherwise it will react with 👍"* — a 👍 is a completed round, attached to
      the PR and never to a commit. A 👍 older than the tip provably belongs to an earlier
@@ -842,8 +855,8 @@ condition:
   beside a rate-limit or paused marker means nobody reviewed anything, and the gate prints
   that rather than blocking, because its green says nothing about this tree either way.
   If you want its opinion on what you are about to merge, `@coderabbitai resume` (it
-  auto-pauses on fast-moving branches) or `@coderabbitai review`, and wait for comments
-  anchored to this head.
+  auto-pauses on fast-moving branches) or `@coderabbitai review`, then collect comments
+  anchored to this head when they arrive.
   A "Files skipped from review" list is different: it names files CodeRabbit judged
   trivial and chose not to read. The gate prints that list and does not block on it —
   read it and disagree if you want to, but it is a vendor's judgement call, not a failure.
@@ -858,7 +871,7 @@ condition:
 
 Don't merge when:
 
-- Codex bot reaction is `eyes` (still reviewing) — wait, even if CI is green.
+- Codex bot reaction is `eyes` (still reviewing), even if CI is green. Use the watch in § 5.
 - Codex bot has unaddressed line comments (`P0`/`P1`/`P2`/`P3`) referencing the current head.
   A comment answered under the severity policy and resolved counts as addressed.
 - A codex finding comment (channel 6) is not hidden — see § 6.
@@ -925,12 +938,16 @@ the checks rollup showed only CodeRabbit while two CI jobs never appeared at all
 review wrapper for the merged head never became visible, though one naming its *parent*
 did.
 
-**First, tell the two apart.** Waiting is the right move for one and useless for the other:
+**First, tell the two apart.** The watcher handles an unfinished round. Missing attribution
+may need a fresh request.
 
 | Gate says | Means | Do |
 |---|---|---|
 | `BLOCKED`, wrapper 0, no other signal | the bot has not reviewed this tip | let `pr-watch` handle the wake-up request |
-| `BLOCKED_UNATTRIBUTED` (exit 4) | a round *completed* — its 👍 post-dates the tip — but nothing says which tree it read | `pr-watch` returns exit 4 to you. Post the first `@codex review`. The latest-round summary (§ 5) can erase its pre-request anchor. If the first request's clean comment arrives and the gate still reports "request not provably answered", run `pr-watch` to post the second request on the same tip (§ 7). `bot-gate.test` demonstrates the remedy in fixtures. If no wrapper comes, go on |
+| `BLOCKED_UNATTRIBUTED` (exit 4) | a round *completed* — its 👍 post-dates the tip — but nothing says which tree it read | `pr-watch` returns exit 4 to you. Post the first `@codex review`. The latest-round summary (§ 5) can erase its pre-request anchor. If the first request's clean comment arrives and the gate still reports "request not provably answered", use the § 5 watch to post the second request on the same tip (§ 7). `bot-gate.test` demonstrates the remedy in fixtures. If no wrapper comes, go on |
+
+If the first request is outstanding, record it and continue independent work.
+Return control with the request pending when that work runs out.
 
 Exit 4 is still a refusal. It changes what you do next, never whether the gate approved.
 And it is not proof of an outage: the 👍 is sticky and bounded only by the tip's local
@@ -1025,8 +1042,8 @@ forbid them." Both findings were correct — the second only became visible afte
 the first was fixed.
 
 **Pattern**: when a fix changes the shape of nearby schemas/types, expect a
-follow-up round. Run `pr-watch` after pushing and judge the new findings against
-the new diff.
+follow-up round. Use the § 5 watch after pushing and, when its answers
+arrive, judge the new findings against the new diff.
 
 ### "Bot looks silent — but is actually `+1` already"
 
@@ -1048,8 +1065,8 @@ require the reaction to post-date anything — § 7 explains why that deadlocks.
 ### "No round names the new tip after a push"
 
 A push usually starts a review round. On PR #189, the bot stayed on the prior
-commit after `git push --force-with-lease`. Run `pr-watch` to post a wake-up
-request if no round names the new tip after its wait.
+commit after `git push --force-with-lease`. Use the § 5 watch to post a
+wake-up request if no round names the new tip after its wait.
 
 ### "Body update fails with GitHub Projects classic deprecation warning"
 
