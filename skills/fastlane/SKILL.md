@@ -257,7 +257,11 @@ unless an authorised limit or an outside blocker prevents it.
 
 **Review round caps.** Each stage that ends in its own commit has a separate count: three rounds for product
 code, two for test tooling (live-test driver, checkers, smoke, cleanup, gate scripts and lane tools), and two
-for bringing tests back. Keep the count across resumes in the same stage. A repair after a failed live test starts at one.
+for bringing tests back. Before a third test-tooling round, the manager asks “what is the worst outcome in sats or
+data?” (owner, 2026-11-19, skl-mp4). Hold a third tooling round only if the answer names real money, data or a
+secret at risk, or one of the exceptions below applies. Otherwise stop at two and list the open findings in
+`followups.md` for filing as beads. Keep the count across resumes in the same stage. A repair after a failed live
+test starts at one.
 After the last allowed round, put every finding still open in `followups.md` (a P0/P1 at its own priority labelled
 `review-followup`), commit and let the live test judge. A finding that touches money, data loss, machine
 deletion, secrets, broken core function or a check that can pass when it should fail still goes back for a fix

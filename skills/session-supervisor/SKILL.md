@@ -197,7 +197,8 @@ The owner wants a recommendation, not a menu. Before you ask:
 - **Is it already settled?** It may be settled by a recorded rule: a panel-acceptance rule, a rough-consensus
   rule, auto-merge on a passing gate, or "P2/P3 become beads". It may be settled by an ADR, or by an earlier answer
   in this session. If so, answer the session yourself, cite the source, and tell the owner in one line that they may
-  overrule.
+  overrule. When settling a question with a session, count its agreement only if it cites its own read of the
+  evidence, and ask the owner to decide otherwise (owner, 2026-12-10).
 - **Do the due diligence cheaply.** Use one or two reads that change the recommendation: `gh pr view`, a run
   history, a bead list, the session's own evidence. For example, before asking whether to pause a risky workflow,
   check when it last really ran.
