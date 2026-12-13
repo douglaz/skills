@@ -168,6 +168,17 @@ class ReviewGuardsTest(unittest.TestCase):
         self.assertIn(neon, (out / 'neon-busy').read_text())
         self.assertIn(fable, (out / 'fable-busy').read_text())
 
+    def test_busy_extra_with_review_output_inside_worktree(self):
+        unit = self.previous('grok', active=True, exited=True)
+        self.prepare_packet()
+        self.env['FASTLANE_REVIEW_BASE'] = self.base
+        out = self.repo / 'review-output'
+        self.run_command(SCRIPTS / 'review.sh', self.repo, self.brief, out, 'inside',
+                         'grok', 'opus', 'sol')
+        self.assertIn(unit, (out / 'grok-busy').read_text())
+        self.assertFalse((out / 'snapshot/review-output/grok-busy').exists())
+        self.assert_started('fastlane-inside-opus', 'fastlane-inside-sol')
+
     def test_ended_seat_can_retry(self):
         self.previous('opus', active=False, exited=True)
         _, out = self.review('opus')

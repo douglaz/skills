@@ -133,7 +133,7 @@ def pending_unit(unit_file):
     return f'{unit} (active or state unknown: {exit_file})'
 
 
-def seat_skips(outputs, out, seats):
+def seat_skips(outputs, seats):
     busy = {}
     for seat in seats:
         for earlier in outputs:
@@ -151,9 +151,6 @@ def seat_skips(outputs, out, seats):
               file=sys.stderr)
         sys.exit(3)
 
-    for seat, reason in busy.items():
-        with (out / f'{seat}-busy').open('x', encoding='utf-8') as marker:
-            print(reason, file=marker)
     return busy
 
 
@@ -186,7 +183,7 @@ def create(worktree, base, brief, out, reading, seats):
         sys.exit('a review seat was named more than once')
     quota = 'unknown' if reading == 'unknown' else json.loads(reading)
     earlier, output_log = review_history(brief, out)
-    busy = seat_skips(earlier, out, seats)
+    busy = seat_skips(earlier, seats)
     if not base:
         try:
             base = git(worktree, 'merge-base', 'HEAD', 'refs/remotes/origin/HEAD',
@@ -210,6 +207,10 @@ def create(worktree, base, brief, out, reading, seats):
     for name, data in inputs.items():
         with (out / name).open('xb') as output:
             output.write(data)
+    # OUT can be inside the worktree. Write markers after freezing the candidate tree.
+    for seat, reason in busy.items():
+        with (out / f'{seat}-busy').open('x', encoding='utf-8') as marker:
+            print(reason, file=marker)
     if output_log:
         with output_log.open('a', encoding='utf-8') as log:
             print(json.dumps(str(out)), file=log)
