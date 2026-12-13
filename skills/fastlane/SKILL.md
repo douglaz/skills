@@ -126,8 +126,10 @@ writes an exit file and guards the host and the lane:
    - The handoff file codex writes.
 
    Put every failure from the same live run into one task. Fixing them one by one costs a deploy each.
-2. **Implement.** Run `scripts/implement.sh <worktree> iN/task.md iN/impl <unit>`. That is codex gpt-6.2-sol, effort
-   exactly high, in the worktree.
+2. **Implement.** Hand any edit spanning more than one section, and any other edit beyond a one-line fix,
+   to codex through `scripts/implement.sh <worktree> iN/task.md iN/impl <unit>`. The manager may make a one-line
+   fix by hand and take it through the same review, commit and live-test loop. The launcher runs
+   codex gpt-6.2-sol, effort exactly high, in the worktree.
    - For quota balancing, `FASTLANE_IMPL_ENGINE=claude` runs Opus (`claude-opus-5-5`, effort high, `claude -p`)
      under the same unit, prompt and timeout instead. It is off by default; any other value is refused.
    - Codex edits and compiles what gets deployed. It doesn't commit, push, deploy or write the tracker, and it doesn't
@@ -268,7 +270,8 @@ halt before the next iteration and bring the owner a proposal.
 - There is no deploy and no live test.
 - Running and fixing model checks, proofs, linters and other gates is suspended like tests until the writing is
   done, except for checks the task requires. Writing a formal model or proof that the scope asks for is part of the writing.
-- The loop is task → codex writes → opus, sol and available grok and neon read the text → judge → commit.
+- The loop is task → codex writes or the manager makes a one-line fix → opus, sol and available grok and
+  neon read the text → judge → commit.
 - Readers look for contradictions, unmet scope, ambiguity an implementer would trip on, and claims the text doesn't
   support.
 - Done means the owner's scope is fully written and no reader raises a verified P0/P1. Then the suspended checks come
