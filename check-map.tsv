@@ -9,6 +9,7 @@ README.md	-	Repository overview
 check-tracker.test	check-tracker.test check-fast.test	Gate tests exercise tracker export validation against valid and invalid records
 skills/*/SKILL.md	install.test	Installer checks skill metadata and companion handoffs
 skills/fastlane/scripts/	skills/cfastlane/ install.test	Shared lane scripts feed the packet launch, review, close and installer compatibility checks
+skills/fastlane/scripts/pilot-timeline.*	skills/fastlane/	Pilot timeline checks saved packet timing, findings and summary verdicts
 skills/cfastlane/scripts/	skills/fastlane/ install.test	Shared lane scripts feed fastlane's packet fixture and installer compatibility checks
 skills/fastlane/references/prompts.md	skills/cfastlane/scripts/cfastlane.test	Packet review loads and verifies the fixed fastlane template
 skills/pr-with-codex-bot-review/scripts/	skills/cfastlane/scripts/closeout.test	Packet closeout exercises the PR watch, merge and landing scripts
