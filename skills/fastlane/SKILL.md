@@ -155,13 +155,20 @@ writes an exit file and guards the host and the lane:
      available grok and neon, use
      `env FASTLANE_REVIEW_BASE=<base> scripts/review.sh <worktree> iN/review-brief.md iN/review <tag>`.
      astra and fable are seated only when named. To add both, append `opus astra sol grok neon fable`.
-   - For quota balancing, `FASTLANE_SEATS="opus sol grok"` sets the default seats of `review.sh` and decision panels (off by default; opus and astra or sol required; a panel may leave out only astra), and the waits and the failed-seat rule then cover only the seated ones. `FASTLANE_SEATS="opus astra sol grok neon"` names astra in.
+   - The launcher freezes the candidate as a detached worktree under the review output and records the
+     base and snapshot commit in `snapshot.json`. Point readers at that checkout and its frozen brief,
+     diff and handoff. Edits in the working checkout can continue. After every unit in the launch
+     has ended, run `python3 -I scripts/review-snapshot.py cleanup iN/review` to remove the snapshot.
+   - For quota balancing, `FASTLANE_SEATS="opus sol grok"` sets the default seats of `review.sh` and decision panels (off by default; opus and astra or sol required; a panel may leave out only astra), and the failed-seat rule covers the seated ones. `FASTLANE_SEATS="opus astra sol grok neon"` names astra in.
    - Grok and neon are each available only if its bounded one-word probe answers. Otherwise `iN/review/grok-missing`
      or `iN/review/neon-missing` records the missing seat: name it in the report, never wait on it and never block on it.
-   - Wait on the required seats: `scripts/wait.sh <deadline_seconds> iN/review/opus iN/review/sol`, adding
-     `iN/review/grok` and `iN/review/neon` each only when its reader launched (`iN/review/grok/unit` or
-     `iN/review/neon/unit` exists), and `iN/review/astra` when you named astra. Follow Waits below. Read
-     fable's answer if it has arrived by then, and never wait for it.
+   - Continue authorized independent work alongside the readers. Never poll for a reader, judge or bot
+     in a development turn. When no independent work remains, return control with the pending review
+     recorded, including its output folder, unit names, exit paths and snapshot commit.
+   - Start judging as soon as opus and sol answer, or the required seats for the selected panel.
+     Read grok and neon as their answers arrive and collect every launched extra before the next
+     review launch or final handoff. Rewrite the round's judgement if a late extra reports a P0/P1.
+     Read fable if its answer has arrived.
    - On a re-review after a fix, the brief covers the delta and the earlier findings, not the whole change again.
 4. **Judge.** Read every finding against the code before believing it. Votes never outweigh a verified defect, and a
    unanimous finding can still be wrong.

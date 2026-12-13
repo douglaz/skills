@@ -15,7 +15,8 @@
 # which allows web search and agy's generic tools to run unasked. It also denies URL fetch, download,
 # execution and privilege escalation. The probe and external reader use Default permissions and
 # cannot search. External mode runs without a version check.
-# Internal reviews use the worktree and the brief's lane folder (a fastlane work dir or a cfastlane
+# Code review units use OUT_DIR/snapshot. See review-snapshot.py for cleanup.
+# Internal reviews also use the brief's lane folder (a fastlane work dir or a cfastlane
 # packet, found by its `waits` file, else the brief's folder). External reviews start in an empty
 # folder under /tmp and only add a lane folder that is separate from the worktree. neon.py removes
 # the temporary workspace when its seat ends. Reads by path work outside the workspace too, except
@@ -63,12 +64,27 @@ case ${FASTLANE_REVIEW_MODE:-} in ''|auto|external) ;; *)
   echo "FASTLANE_REVIEW_MODE must be auto, external, or empty" >&2; exit 2 ;;
 esac
 if [ $# -eq 0 ]; then SEATS=$(default_seats) || exit 2; set -- $SEATS; fi
-H=$(cd "$(dirname "$0")" && pwd)
+H=$(CDPATH= cd "$(dirname "$0")" && pwd)
 [ -d "$WT" ] || { echo "no worktree $WT" >&2; exit 2; }
 [ -s "$BRIEF" ] || { echo "no review brief $BRIEF" >&2; exit 2; }
 case "$BRIEF" in /*) ;; *) BRIEF=$(pwd)/$BRIEF ;; esac
-mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
+BRIEF_DIR=$(CDPATH= cd -P "$(dirname "$BRIEF")" && pwd -P)
+LIVE_WT=$(CDPATH= cd -P "$WT" && pwd -P)
+mkdir -p "$OUT"; OUT=$(CDPATH= cd -P "$OUT" && pwd -P)
 MODE=$("$H/review-mode.sh" "$WT" "${FASTLANE_REVIEW_BASE:-}") || MODE='external detector-error'
+BASE=${FASTLANE_REVIEW_BASE:-}
+if [ "$DECISION" = no ]; then
+  # Lock the directory itself so a review output below the worktree adds no lock file to the tree.
+  exec 8<"$OUT"
+  flock -n 8 || { echo "review launch already in progress: $OUT" >&2; exit 3; }
+  if [ -n "$BASE" ]; then
+    BASE=$(git -C "$LIVE_WT" rev-parse --verify --end-of-options "$BASE^{commit}")
+  fi
+  COMMIT=$(python3 -I "$H/review-snapshot.py" create "$LIVE_WT" "$BASE" "$BRIEF" "$OUT")
+  WT=$OUT/snapshot BRIEF=$OUT/review-brief.md
+  export FASTLANE_REVIEW_SUBMISSION=1
+  printf 'review snapshot: %s -> %s\n' "$COMMIT" "$WT"
+fi
 [ ! -L "$OUT/review-mode" ] || { echo "review-mode output must not be a symlink" >&2; exit 2; }
 printf '%s\n' "$MODE" > "$OUT/review-mode"
 printf 'review mode: %s\n' "$MODE"
@@ -77,9 +93,9 @@ CODEX_CWD=$WT
 case $MODE in
   internal\ *) ;;
   *)
-    RULES=$("$H/review-context.sh" "$WT" "${FASTLANE_REVIEW_BASE:-}" "$OUT/trusted-rules")
+    RULES=$("$H/review-context.sh" "$WT" "$BASE" "$OUT/trusted-rules")
     # The document byte limit does not disable a trusted checkout's Codex config layers.
-    CODEX_CWD=/ ;;
+    if [ "$DECISION" = yes ]; then CODEX_CWD=/; fi ;;
 esac
 CODEX=$HOME/.npm-global/bin/codex; [ -x "$CODEX" ] || CODEX=$(command -v codex)
 CLAUDE=$HOME/.npm-global/bin/claude; [ -x "$CLAUDE" ] || CLAUDE=$(command -v claude)
@@ -115,6 +131,8 @@ extra_seat() {
       # agy also loads project rules from added folders. Compare physical paths by component.
       case "$neon_worktree/" in "${ND%/}/"*) neon_add_dir= ;; esac
       case "$ND/" in "${neon_worktree%/}/"*) neon_add_dir= ;; esac
+      case "$LIVE_WT/" in "${ND%/}/"*) neon_add_dir= ;; esac
+      case "$ND/" in "${LIVE_WT%/}/"*) neon_add_dir= ;; esac
       # Keep the worktree disk floor and leave the unit directory in place for ExecStopPost.
       neon_unit_cwd=$neon_worktree
     else
@@ -135,12 +153,17 @@ extra_seat() {
 # The brief's folder is resolved physically, as the file check above resolved it, so the walk starts
 # from an absolute path and ends at /.
 neon_dir() {
-  d=$(cd -P "$(dirname "$BRIEF")" && pwd -P) || return 1
+  d=$BRIEF_DIR
   b=$d
   while [ ! -f "$d/waits" ]; do
-    if [ "$d" = / ]; then printf '%s\n' "$b"; return 0; fi
+    if [ "$d" = / ]; then d=$b; break; fi
     d=$(dirname "$d")
   done
+  if [ "$DECISION" = no ]; then
+    # Keep the frozen brief available without opening any folder that exposes the live checkout.
+    case "$LIVE_WT/" in "${d%/}/"*) d=$OUT ;; esac
+    case "$d/" in "${LIVE_WT%/}/"*) d=$OUT ;; esac
+  fi
   printf '%s\n' "$d"
 }
 reader_launch_failed() {
@@ -152,9 +175,12 @@ launch_reader() {
     "$H/launch-unit.sh" "$@" || reader_launch_failed "$?"
 }
 codex_reader() {
-  FASTLANE_CWD=$CODEX_CWD launch_reader "$U" "$D" -- \
-    "$TIMEOUT" "$READER_SECONDS" "$CODEX" exec --skip-git-repo-check --sandbox read-only \
+  set -- "$CODEX" exec --skip-git-repo-check --sandbox read-only \
     -m "$M" -c model_reasoning_effort=high "$@" -o "$D/answer.md" "$P"
+  if [ "$DECISION" = no ] && [ -n "$RULES" ]; then
+    set -- "$ENV" --chdir=/ "$@"
+  fi
+  FASTLANE_CWD=$CODEX_CWD launch_reader "$U" "$D" -- "$TIMEOUT" "$READER_SECONDS" "$@"
 }
 wait_probe() {
   if [ "$DECISION" = yes ]; then set -- --exit-file-only; fi
@@ -169,6 +195,7 @@ for s in "$@"; do
     fi
   else
     P="You are a code reviewer in a fast lane. Read the review brief $BRIEF in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
+    P="$P Read project files only in the frozen checkout at $WT. Do not follow references or symlinks back to the live checkout."
   fi
   if [ -n "$RULES" ]; then P="$P $RULES"; fi
   P="$P As the only exception to the answer format, append one PROBLEM: line per problem at the end of your answer if the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."

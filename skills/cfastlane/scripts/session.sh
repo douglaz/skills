@@ -21,7 +21,7 @@
 # a different CFASTLANE_ENGINE. Both engines record "session id: ID" in the turn's err.
 # Model: CFASTLANE_MODEL (default gpt-6.2-sol, or claude-opus-5-5 for claude); effort is always high.
 # Seats: fastlane's default seats, or FASTLANE_SEATS when set, as fastlane's review.sh checks and
-# prints them, are written into the turn's prompt, so the session launches, waits on and counts only
+# prints them, are written into the turn's prompt, so the session launches and counts only
 # those seats.
 # Timeout: CFASTLANE_TIMEOUT seconds (default 21600).
 # Caps, exit file and the disk floor come from fastlane's launch-unit.sh.
@@ -62,10 +62,15 @@ case "$ENGINE" in ''|codex|claude) ;; *) echo "CFASTLANE_ENGINE must be codex or
 [ -x "$F/launch-unit.sh" ] || { echo "fastlane scripts not found at $F (install the fastlane skill beside this one)" >&2; exit 2; }
 # The seats reach the session's review launches only through the prompt, checked here first.
 SEATS=$("$F/review.sh" --seats) || exit 2
-WAITS= EXTRA=grok PROBES=grok
-for s in $SEATS; do case $s in opus|astra|sol) WAITS=$WAITS${WAITS:+ }$s ;; esac; done
-# Neon is waited on like grok, only when launched, and never counts toward the two.
-case " $SEATS " in *' neon '*) EXTRA="grok and neon, each" PROBES="grok and neon" ;; esac
+WAITS= EXTRAS=
+for s in $SEATS; do
+  case $s in
+    opus|astra|sol) WAITS=$WAITS${WAITS:+ }$s ;;
+    grok|neon) EXTRAS=$EXTRAS${EXTRAS:+ and }$s ;;
+  esac
+done
+PROBES=
+[ -z "$EXTRAS" ] || PROBES=" (it probes $EXTRAS)"
 PKT=$(cd "$PACKET" && pwd)
 [ -s "$PKT/config.json" ] || { echo "no $PKT/config.json" >&2; exit 2; }
 PY=$(command -v python3)
@@ -125,15 +130,16 @@ else
   P="Read the note $NOTE and the current $PKT/task.md in full. Re-read any corrected packet files the note names, then continue under the same rules. $TESTS"
   if [ "$ENGINE" = claude ]; then set -- --resume "$ID"; else set -- resume "$ID"; fi
 fi
-P="$P Do all the work the task asks before you stop. End the turn early only for a named obstacle: evidence that a requirement cannot be met as written, one specific step with what you tried and why each attempt failed, a run or decision the task reserves for the assistant or the owner, or the turn's time limit. Work that merely remains is not an obstacle; keep going. On an early stop write the handoff as partial, naming the obstacle. Send contradictions within the packet brief, including task versus live-test instructions, to the assistant. Record preexisting gaps or defects in the handoff and continue. Before proposing a requirement change, run a baseline to determine whether the symptom predates the packet."
-P="$P Review only a complete candidate. If completing tests-back with the no-change handoff above, skip these review steps. Before each review, put the current candidate's required check commands and exits in $PKT/handoff.md. Refresh checks a repair can affect before re-review. Once the candidate is complete, write the review brief from the fixed fastlane template without rewording reviewer instructions or P0-P3 lines. On the packet's first review launch run $H/review.sh $PKT $SEATS (it probes $PROBES). Wait on required seats with $F/wait.sh, judge every finding, repair eligible P0/P1 and re-review the delta. Do not launch models or agents except through that reviewer launcher."
+P="$P Do all the work the task asks before you stop. End the turn early only for a named obstacle: evidence that a requirement cannot be met as written, one specific step with what you tried and why each attempt failed, a run or decision the task reserves for the assistant or the owner, a pending review once independent work is finished, or the turn's time limit. Work that merely remains is not an obstacle; keep going. On an early stop write the handoff as partial, naming the obstacle. Send contradictions within the packet brief, including task versus live-test instructions, to the assistant. Record preexisting gaps or defects in the handoff and continue. Before proposing a requirement change, run a baseline to determine whether the symptom predates the packet."
+P="$P Review only a complete candidate. If completing tests-back with the no-change handoff above, skip these review steps. Before each review, put the current candidate's required check commands and exits in $PKT/handoff.md. Refresh checks a repair can affect before re-review. Once the candidate is complete, write the review brief from the fixed fastlane template without rewording reviewer instructions or P0-P3 lines. On the packet's first review launch run $H/review.sh $PKT $SEATS$PROBES. The launcher freezes the candidate and review inputs. Continue authorized independent work after launch. Never poll or wait on a reader, judge or bot during a development turn. Judge every finding, repair eligible P0/P1 and re-review the delta. Do not launch models or agents except through that reviewer launcher."
 P="$P Apply fastlane's round caps: three for product code, two for test tooling and two for tests-back. Count each separately committed stage from one, retaining the count across resumes in the stage. Start at one after a failed live test. At the cap, put every open finding in $PKT/followups.md for the assistant to commit the candidate and let the live test judge. Keep P0/P1 at their own priorities with the review-followup label and mark them [cap]. Findings touching money, data loss, machine deletion, secrets, broken core function or a check that can pass when it should fail still get a fix and another round. A finding that requires the author session, running as the same user, to deliberately rewrite, swap or restore files it can write is P2 by default (rate accidental paths on their merits), always gets a P2 bead naming the tamper, may be fixed only when the defense is cheap and in scope, and is exempt from the extra fix and round for a check that can pass when it should fail. Write all follow-ups in the fixed entry format in $F/../references/prompts.md."
 P="$P When the round cap leaves one or more P0/P1 open, end the handoff with 'HANDOFF: complete, N P0/P1 left open at the round cap', where N is the number of [cap] entries you wrote to followups.md for that cap. Use 'HANDOFF: complete' for other complete handoffs and 'HANDOFF: partial' for partial handoffs."
 P="$P Never lower a reviewer's P0/P1 yourself: end the turn with the proposed lowering and its file:line evidence. The assistant may settle a lowering that carries file:line evidence in a resume note, without the owner, or take it to the owner; without that evidence it goes to the owner. Also take a raised P0/P1 to the owner if you believe it should not or cannot be fixed within the task, except when deferring it at the cap. Do the required repairs under the cap rule. The assistant reads $PKT/judgement.md and may overrule any rating in a resume note; apply its rating as given, recorded in $PKT/judgement.md as the assistant's. Before ending for a proposed lowering or an owner call, finish independent work, look ahead for other owner decisions and report all calls together with a recommendation and evidence for each."
-P="$P Read $PKT/notes.md if present before each review round, before each repair and before writing the handoff. Finish by writing the handoff, final review and judgement paths, and commit message files the task names. Before ending, collect and judge every required reader you launched unless that wait would pass the turn's limit. If the turn still ends with reviewers active, report their units and exit paths so the same session can be resumed without launching duplicates."
-P="$P Read $H/../SKILL.md for the review and wait rules, and read $F/../references/prompts.md for the exact fixed review template. After the packet's first review launch, run $H/review.sh $PKT --out <fresh-output> --tag <fresh-tag> [SEAT...] for each new launch, including a new stage's first round or a seat retry. Use a fresh output directory and tag. Never move active readers' directories. Wait on the required seat directories under the --out just launched, including grok only when that round launched it; read grok-missing from that same output. Never use an earlier round's exit files or wait on fable."
-P="$P This packet's review seats are $SEATS. Name them on every review.sh launch, after --out and --tag, except a failed seat's one retry, which names only that seat. Wait only on the seats a round launched: $WAITS, plus $EXTRA only when that round launched it; never wait on a seat that was not launched."
-[ "$PROBES" = grok ] || P="$P Read neon-missing from the same output as grok-missing, and name a missing neon in the report like grok. Neon never counts toward the failed-seat rule's two."
+P="$P Read $PKT/notes.md if present before each review round, before each repair and before writing the handoff. If review is pending and no independent work remains, write a Review pending line in $PKT/handoff.md with the launch output folder, unit names, exit paths and snapshot id. End with HANDOFF: partial. The assistant waits outside the turn and resumes this same session when the required readers end. If only extras are pending, the assistant resumes when those extras end. On resume collect the recorded answers without launching duplicates. When the candidate is finished, write the handoff, final review and judgement paths, and commit message files the task names."
+P="$P Read $H/../SKILL.md for the review and wait rules, and read $F/../references/prompts.md for the exact fixed review template. After the packet's first review launch, run $H/review.sh $PKT --out <fresh-output> --tag <fresh-tag> [SEAT...] for each new launch, including a new stage's first round or a seat retry. Use a fresh output directory and tag. Keep active readers' directories in place. Use only the current launch's recorded unit and exit paths, and read grok-missing from that same output."
+P="$P This packet's review seats are $SEATS. Name them on every review.sh launch, after --out and --tag, except a failed seat's one retry, which names only that seat. Start judging when the required seats answer ($WAITS). Read fable if it answers in time. It is never a required review seat."
+[ -z "$EXTRAS" ] || P="$P Read answers from $EXTRAS as they arrive. Judge every launched extra before the next review launch or the final handoff. Reopen and rewrite the round's judgement when a late extra reports a P0/P1."
+case " $SEATS " in *' neon '*) P="$P Read neon-missing from the same output as grok-missing, and name a missing neon in the report like grok. Neon never counts toward the failed-seat rule's two." ;; esac
 P="$P The failed-seat rule needs at least two of the seated ones among opus, astra and sol ($WAITS) to answer."
 T=$PKT/turns/$N
 mkdir -p "$T/session"  # the turn exists from here on, whatever the launch does
@@ -153,7 +159,7 @@ if [ "$ENGINE" = claude ]; then
     "$TIMEOUT" "$TO" "$CLAUDE" -p "$P" "$@" --model "${CFASTLANE_MODEL:-claude-opus-5-5}" --effort high \
     --dangerously-skip-permissions --strict-mcp-config --mcp-config '{"mcpServers":{}}'
 else
-  P="$P While waiting on reviewers, a required check or any other running job, ask your command tool for its longest supported single wait on each call instead of checking every minute."
+  P="$P While waiting on a required check or other job that may block the turn, ask your command tool for its longest supported single wait on each call."
   FASTLANE_CWD=$WT FASTLANE_PROMPT_DEADLINE=turn:$TO FASTLANE_TIMED_PROMPT=$P \
     "$F/launch-unit.sh" "cfl-$NAME-s$N" "$T/session" -- \
     "$TIMEOUT" "$TO" "$CODEX" exec --color never "$@" --dangerously-bypass-approvals-and-sandbox \

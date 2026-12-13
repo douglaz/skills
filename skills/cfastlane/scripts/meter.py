@@ -16,7 +16,7 @@ records. The final record in the time window wins.
 
 The combined session is selected by the ID in turns/*/session/err and is
 excluded from review. Transcripts are selected as before by modification time
-(meter-start or review-start) and packet roots or the worktree's Claude project.
+(meter-start or review-start) and packet roots or Claude projects for the worktree and review snapshots.
 Assistant usage uses message timestamps, from meter-start through --until
 (inclusive, defaults to now). JSON readings go to meter.json or review-meter.json.
 The cost line reads both phases and includes the assistant when supplied.
@@ -46,7 +46,8 @@ class ReviewLaunch(NamedTuple):
     session: str | None
     started: float
     ended: float
-    packet: Path
+    brief_dir: Path
+    snapshot: Path | None
 
 
 def config(pkt):
@@ -180,7 +181,7 @@ def codex_usage(stream, meta, prices):
     return dict(**counts, **prices_for_calls(prices, 'codex', calls))
 
 
-def review_prompt_packet(row):
+def review_prompt_dir(row):
     if row.get('type') != 'user':
         return None
     content = (row.get('message') or {}).get('content') or []
@@ -203,14 +204,14 @@ def claude_priced_calls(messages):
 def claude_usage(path, prices, since=None, until=None, scan_review=False):
     """Use the last record inside the inclusive window for each assistant message ID."""
     started = None
-    packet = None
+    brief_dir = None
     seen = {}
     for row in records(path):
         ts = record_time(row.get('timestamp'))
         if ts is not None and (started is None or ts < started):
             started = ts
-        if scan_review and packet is None:
-            packet = review_prompt_packet(row)
+        if scan_review and brief_dir is None:
+            brief_dir = review_prompt_dir(row)
         if since is not None and (ts is None or ts < since):
             continue
         if until is not None and (ts is None or ts > until):
@@ -222,7 +223,7 @@ def claude_usage(path, prices, since=None, until=None, scan_review=False):
     counts = sum_counts(claude_counts(u) for _, u in seen.values())
     costs = prices_for_calls(prices, 'claude', claude_priced_calls(seen.values()))
     costs['models'] = sorted({model for model, _ in seen.values() if model})
-    return started, packet, dict(**counts, **costs)
+    return started, brief_dir, dict(**counts, **costs)
 
 
 def sum_counts(rows):
@@ -280,11 +281,11 @@ def claude_rows(worktree, since, combined_id, phase, prices, assistant):
             mtime = path.stat().st_mtime
             if mtime < since:
                 continue
-            start, packet, usage = claude_usage(path, prices, scan_review=phase == 'review')
+            start, brief_dir, usage = claude_usage(path, prices, scan_review=phase == 'review')
         except OSError:
             continue
         if usage['turns']:
-            yield path.stem, start if start is not None else mtime, packet, dict(
+            yield path.stem, start if start is not None else mtime, brief_dir, dict(
                 kind='claude', session=path.name, cwd=str(worktree), **usage)
 
 
@@ -292,16 +293,19 @@ def review_seats(pkt):
     """Each launch and failed probe is separate, including retries."""
     launches, missing = [], []
     for out in sorted({pkt / 'review', *pkt.glob('review-*')}):
+        record = out / 'snapshot.json'
+        snapshot = Path(json.loads(record.read_text())['snapshot']).resolve() if record.is_file() else None
         for unit in sorted(out.glob('*/unit')):
             folder = unit.parent
-            if folder.name.endswith('-probe') or not unit.is_file():
+            if folder.name == 'snapshot' or folder.name.endswith('-probe') or not unit.is_file():
                 continue
             finished = folder / 'exit'
             # The wait record preserves the original location when taking a reading from a packet copy.
             record = folder / 'record'
             original = Path(record.read_text().strip()).parent if record.is_file() else pkt
             launches.append(ReviewLaunch(out.name, folder.name, session_id(folder / 'err'), unit.stat().st_mtime,
-                                         finished.stat().st_mtime if finished.is_file() else float('inf'), original))
+                                         finished.stat().st_mtime if finished.is_file() else float('inf'),
+                                         snapshot.parent if snapshot else original, snapshot))
         for probe in sorted(out.glob('*-missing')):
             if probe.is_file():
                 missing.append((out.name, probe.name.removesuffix('-missing')))
@@ -314,16 +318,15 @@ def model_seat(models):
     return next(iter(seats)) if len(seats) == 1 else None
 
 
-def review_rows(rows, pkt):
-    launches, missing = review_seats(pkt)
+def review_rows(rows, launches, missing):
     matches = []
-    for sid, start, packet, row in rows:
+    for sid, start, brief_dir, row in rows:
         exact = [launch for launch in launches if launch.session and sid == launch.session]
         # Claude's plain reader output lacks a session ID. Confirm the packet
-        # from the launcher prompt before matching the seat and launch interval.
+        # or frozen output from the launcher prompt before matching the seat and launch interval.
         seat = model_seat(row['models'])
         eligible = [launch for launch in launches
-                    if not launch.session and packet == launch.packet
+                    if not launch.session and brief_dir == launch.brief_dir
                     and launch.started <= start <= launch.ended and launch.seat in ('opus', 'fable')
                     and (not seat or launch.seat == seat)]
         candidates = exact or eligible
@@ -370,15 +373,22 @@ def phase_result(cfg, phase, rows, prices):
 
 def reading(pkt, cfg, phase, prices, assistant):
     stamp = pkt / ('meter-start' if phase == 'session' else 'review-start')
-    if phase == 'review' and not stamp.exists() and not review_seats(pkt)[0]:
-        return phase_result(cfg, phase, review_rows([], pkt), prices)
+    launches, missing = review_seats(pkt) if phase == 'review' else ([], [])
+    if phase == 'review' and not stamp.exists() and not launches:
+        return phase_result(cfg, phase, review_rows([], launches, missing), prices)
     since = float(stamp.read_text().strip())
     combined_id = next((sid for log in sorted(pkt.glob('turns/*/session/err')) if (sid := session_id(log))), None)
     if combined_id is None:
         sys.exit('combined session id unavailable: cannot separate session and reviewer tokens')
-    rows = list(codex_rows([Path(r).resolve() for r in cfg['roots']], since, combined_id, phase, prices))
-    rows.extend(claude_rows(Path(cfg['worktree']).resolve(), since, combined_id, phase, prices, assistant))
-    participants = review_rows(rows, pkt) if phase == 'review' else [row for _, _, _, row in rows]
+    roots = {Path(r).resolve() for r in cfg['roots']}
+    roots.update(launch.snapshot for launch in launches if launch.snapshot)
+    rows = list(codex_rows(roots, since, combined_id, phase, prices))
+    claude_workdirs = {Path(cfg['worktree']).resolve()}
+    claude_workdirs.update(launch.snapshot for launch in launches
+                           if launch.snapshot and launch.seat in ('opus', 'fable'))
+    for workdir in sorted(claude_workdirs):
+        rows.extend(claude_rows(workdir, since, combined_id, phase, prices, assistant))
+    participants = review_rows(rows, launches, missing) if phase == 'review' else [row for _, _, _, row in rows]
     return phase_result(cfg, phase, participants, prices)
 
 
