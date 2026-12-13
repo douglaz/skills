@@ -899,6 +899,12 @@ check "the fastlane assistant reads both problem channels at turn end" \
   'grep -Fq "The assistant reads \`problems.md\` and the readers" "$HERE/../SKILL.md" &&
    grep -Fq "\`PROBLEM:\` lines at each turn end." "$HERE/../SKILL.md"' ""
 
+check "the live-test template names the smoke run and both time limits" \
+  'template=$HERE/../references/live-test-template.md
+   grep -Fxq "## Smoke run" "$template" &&
+   grep -Fxq -- "- Allow at most 2 minutes for the smoke run." "$template" &&
+   grep -Fxq -- "- Allow at most 20 minutes for the full journey under the optimize-then-halt rule." "$template"' ""
+
 # Each submitted unit advances the stub clock by one minute, including a successful extra-seat probe.
 for mode in review decision; do
   new_fix

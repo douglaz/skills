@@ -202,13 +202,31 @@ writes an exit file and guards the host and the lane:
 5. **Commit.** Re-run `make-diff.sh` and confirm the sha matches the one the reviewers read. Then commit on the
    working branch with the project's author identity and public-text rules. Push only as the project's rule allows.
 6. **Deploy and live test.**
-   - Deploy that commit the way `live-test.md` says and run the driver as its own unit.
-   - Wait, read the evidence, then clean up whatever the run created (servers, credit, accounts).
-   - Log one line to `progress.md`, and tell the assistant or owner: pass, or what broke.
+   - While iterating, only the smoke run in `live-test.md` may block the next step. If smoke needs an
+     independent deploy while the full journey runs, use a separate target and disjoint lane directories.
+     Each lane root must be outside the other's directory tree. Keep each target's deploys and live runs
+     in one lane so the busy check can serialize deploys against live runs.
+   - After review, judgement, any repairs and commit, deploy the eligible candidate as `live-test.md` directs
+     under the project's existing deploy permissions. Run the full journey once on that committed candidate,
+     in isolation, in its own capped `--kind live` unit through `scripts/launch-unit.sh`.
+   - Register the unit against the commit with `scripts/detached.py` as described in
+     [Detached runs](#detached-runs), so a failed or unknown unit outcome creates a hold. Use the detached-run
+     state checked at landing when the project has one. While the journey runs detached, continue close-out
+     preparation, work on the next packet and any bot review already underway on an open PR.
+   - Read the full journey's result and clean up whatever it created (servers, credit, accounts).
+     Success and cleanup are required before acceptance, merge or dependent rollout.
+     If the evidence shows a live failure after a successful unit exit, use a fresh `--kind other` unit
+     to record the failed step and its evidence and exit nonzero. Register that verdict unit against the
+     same commit and wait for it to finish. Then reconcile the register and confirm a hold for that verdict's
+     record ID with `detached.py holds` before marking the failure as recorded. Keep both units' evidence.
+   - Log one line to `progress.md` and tell the assistant or owner whether the full journey passed or what broke.
    - **Perfect** means every step of the journey completed and nothing the user saw was wrong: the wording, an
      unreadable or debug-looking message, an extra click, an unreasonable wait.
    - Anything short of that is a live failure, and the next iteration starts at step 1. It is a failure even when a
-     reviewer had rated the same issue P2.
+     reviewer had rated the same issue P2. Reopen the packet and retest the corrected committed candidate.
+     Once the corrected candidate passes the full journey and cleanup is complete, release holds for this
+     packet's superseded full runs before requesting merge. Cite the corrected commit and its run in each
+     release reason.
 
 **Stop and report** instead of iterating when any of these happens:
 - the next run would pass a spending cap;
@@ -230,9 +248,12 @@ After the last allowed round, put every finding still open in `followups.md` (a 
 deletion, secrets, broken core function or a check that can pass when it should fail still goes back for a fix
 and another round. For checks that can pass when they should fail, apply the same-user tampering rule in step 4.
 
-**Time each live test.** The owner's iteration rule covers it. If a run goes over 20 minutes, first make it faster:
-reuse setup that isn't under test, and cut idle waits. If it's still over, halt before the next iteration and bring
-the owner a proposal.
+**Time each live test.** Put a two-minute deadline on the whole blocking smoke step, including launch, any
+wait and shutdown grace. If smoke runs in a separate unit, cap its command there too. Apply the full journey's
+20-minute deadline to the driver inside the live unit, including shutdown grace, for example with
+`timeout --kill-after=5s 1195s`. If the full journey cannot finish within its cap, first make it faster by
+reusing setup that isn't under test and cutting idle waits. If it still cannot finish within 20 minutes,
+halt before the next iteration and bring the owner a proposal.
 
 ## Spec-only work
 
