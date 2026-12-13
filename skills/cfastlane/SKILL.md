@@ -19,34 +19,28 @@ waits and return to tests. This skill is a delta on it and must be installed bes
 |---|---|---|
 | Session | One session plans, codes, builds and writes the handoff. The defaults are Codex `gpt-6.2-sol` and effort high. Resume the same session for repairs. No separate manager or implementer. | One session holds the packet's context. |
 | Commit | The session never commits. The assistant runs `close.py`, keeping its banned-text and allowed-path scans. | Commit checks stay mechanical. |
-| Review ownership | The session writes the fixed brief, reviews a complete candidate, judges first, repairs and re-reviews under fastlane's round caps. It never lowers a reviewer's P0/P1 itself: it ends the turn with the proposed lowering and file:line evidence for the assistant. It batches those proposals with owner calls, such as deciding a raised P0/P1 must stay open outside the round-cap rule. The assistant reads `PKT/judgement.md` every round and can overrule any rating through a resume note; lowering a P0/P1 still needs file:line evidence. | The owner chose the session as first judge and the assistant to overrule, with these guards. |
+| Review ownership | The session owns the review and judges first under the [Session rules](#session-rules). | The owner chose the session as first judge and the assistant to overrule, with these guards. |
 | Tokens | Measure per role and record one cost line; report it to the owner only when asked; never impose a token cap, checkpoint or stop. | Record the cost of finished work. |
 | Scope | One bounded change, called a packet. | Use fastlane for an open-ended lane or several managers. |
 
-The assistant starts and resumes the session, reads its report, its final review round and each
-round's `judgement.md`, relays owner calls, and performs the commit, deploy, live-test and close-out
-steps. It launches no reviewers for the session. The session judges first and the assistant
-overrules (owner, 2026-12-05: "the session judges first, the assistant overrules"): to change a
-rating, the assistant names the finding, its rating and the reason in a resume note, with
-file:line evidence to lower a P0/P1. It may settle a P0/P1 lowering the session proposes with file:line
-evidence the same way, without the owner, and tells the owner in one line each time (owner, 2026-12-05:
-"the assistant may settle a P0/P1 downgrade the session proposes, when it carries file:line evidence,
-without the owner, and tells the owner in one line each time"). It may take that call to the owner
-instead; a proposal without file:line evidence goes to the owner. It writes one page of scope; the session plans its own work. The session never
-commits, pushes, deploys or writes the tracker; it launches other models only through the reviewer
-launcher. Reviewers are the same panel as fastlane: **opus
-and sol by default, plus grok and neon when their one-word probes answer**. astra and fable are
-seated only when named, and fable is never waited on. Use fastlane's failed-seat rule (relaunch once;
-at least two of the seated opus, astra and sol must answer: by default both opus and sol), and name
-missing seats, including unavailable grok or neon, in the report.
+The assistant starts and resumes the session, reads its report and final review round, relays owner
+calls, and performs the commit, deploy, live-test and close-out steps. It launches no reviewers for
+the session. It writes one page of scope and the session plans its own work. The session never
+commits, pushes, deploys or writes the tracker.
 
 The assistant reads the packet's `problems.md` and the readers' `PROBLEM:` lines at each turn end,
 along with the session's handoff.
 
-## Stopping early
+## Session rules
 
-The session does all the work the task asks before it stops. A partial handoff is for a **named
-obstacle**, never for work that merely remains:
+Use these rules on the first turn and every resume. Read `PKT/notes.md` if present before each
+review round, each repair and the handoff.
+
+### Stopping early
+
+The session does all the work the task asks before it stops. A partial handoff names the obstacle
+and one precise remaining goal. Work that merely remains is not an obstacle. Stop early only for
+one of these **named obstacles**:
 
 - evidence that a requirement cannot be met as written, with a baseline before proposing a
   requirement change;
@@ -60,16 +54,9 @@ way: name the obstacle that justifies the stop. In one packet a session read "no
 "cannot be finished", stopped 35 minutes into a six-hour turn without attempting the proof, and
 finished it within the hour once resumed.
 
-Two rules follow:
-
-- **No review of a partial candidate.** When the candidate is incomplete, write the handoff
-  without launching reviewers. A panel on a candidate its own handoff calls unfinished mostly reports the
-  omissions the handoff already lists; in that packet it cost more new tokens than the session.
-- **A required fix is not an owner call.** A P0/P1 the task already requires fixing is repaired in
-  the turn under the round-cap rule, whoever rated it. For owner calls, finish independent work,
-  look ahead for other owner decisions and report them together with a recommendation and evidence
-  for each. Record preexisting gaps or defects in the handoff and continue. Run task-required checks
-  in full, tests included.
+Send contradictions within the packet brief, including task versus live-test instructions, to the
+assistant. Record preexisting gaps or defects in the handoff and continue. Run task-required checks
+in full, tests included.
 
 What the assistant does with a partial handoff depends on what it names:
 
@@ -85,6 +72,57 @@ What the assistant does with a partial handoff depends on what it names:
 
 The assistant sorts a handoff into these rows by what it says; that is routing, not judging a
 review finding.
+
+### Review and handoff
+
+- Review only a complete candidate. Skip review when the tests-back no-change handoff in
+  [step 6](#the-loop-fastlanes-order) applies.
+- Follow [review steps 2 and 3](#the-loop-fastlanes-order) for check evidence, the fixed brief, review
+  launches and re-review of the delta. Launch models or agents only through the reviewer launcher.
+- Follow [fastlane's review step](../fastlane/SKILL.md#the-loop) for independent work after launch,
+  the ban on polling readers, judges or bots during a development turn, and collecting answers.
+  Leave all waits on readers, judges and bots to the assistant outside the development turn.
+- When review is pending and independent work is finished, write a `Review pending` line in
+  `PKT/handoff.md` with the launch output folder, unit names, exit paths and snapshot commit.
+  End with `HANDOFF: partial`. The assistant waits outside the turn and resumes the same session
+  when the required readers end, or when the extras end if only extras are pending.
+  On resume collect the recorded answers without launching duplicates.
+- Use only the current launch's recorded unit and exit paths. Read its `<seat>-busy` markers.
+  Report skipped seats and omit them from waits and failed-seat retries.
+- Use [fastlane's failed-seat rule](../fastlane/SKILL.md#the-loop). Read `grok-missing` and
+  `neon-missing` in the current output if present and report the missing seats.
+- Judge every finding under [fastlane's judgement rules and review round caps](../fastlane/SKILL.md#the-loop).
+  Repair eligible P0/P1 under those caps, whoever raised them. Use the
+  [fixed entry format](../fastlane/references/prompts.md#follow-ups-followupsmd) for all follow-ups.
+- If the round cap leaves P0/P1 open, end with `HANDOFF: complete, N P0/P1 left open at the round cap`.
+  N is the number of `[cap]` entries you wrote to `PKT/followups.md` for that cap.
+  Use `HANDOFF: complete` for other complete handoffs and `HANDOFF: partial` for partial handoffs.
+- Include the final review and judgement paths, missing seats and any owner call in the handoff.
+  Write the commit message files named in the task.
+
+### Judgement and owner calls
+
+Never lower a reviewer's P0/P1 yourself. End the turn with the proposed lowering and file:line
+evidence for the assistant. Also take a raised P0/P1 to the owner if it should not or cannot be fixed
+within the task, except when deferring it at the cap. Before ending for a proposed lowering or an
+owner call, finish independent work, look ahead for other owner decisions and report all calls
+together with a recommendation and evidence for each.
+
+The assistant reads `PKT/judgement.md` each round (owner, 2026-12-05: "the session judges first,
+the assistant overrules"). It may overrule a rating in a resume note that names the finding,
+its rating and the reason, with file:line evidence for a lowered P0/P1. Apply that rating as given
+and record it in `PKT/judgement.md` as the assistant's. It may settle a proposed P0/P1 lowering
+with file:line evidence that way without the owner, telling the owner in one line each time
+(owner, 2026-12-05: "the assistant may settle a P0/P1 downgrade the session proposes, when it
+carries file:line evidence, without the owner, and tells the owner in one line each time").
+It may take that call to the owner instead. A proposal without file:line evidence goes to the owner.
+
+### Project instructions, problems and waits
+
+- Follow [fastlane's project instruction rule](../fastlane/SKILL.md#roles) for `AGENTS.md`.
+- Apply [fastlane's problem-reporting rule](../fastlane/SKILL.md#roles) to `PKT/problems.md`.
+- On Codex, while waiting on a required check or other job that may block the turn, ask the
+  command tool for its longest supported single wait on each call.
 
 ## Set up a packet
 
@@ -146,17 +184,12 @@ live-run output directories each round; keep earlier findings and judgments for 
    For quota balancing, `CFASTLANE_ENGINE=claude` on the first turn runs the session on Opus
    (`claude-opus-5-5`, effort high, `claude -p`) instead. It is off by default, and resumes keep the
    first turn's engine. Exit 4 below is codex-only: a Claude refusal or limit line is an
-   ordinary wait result. After a review launch the session continues authorized independent work.
-   It never polls for a reader, judge or bot in a development turn. When review is pending and no
-   independent work remains, the session writes a `Review pending` line in `PKT/handoff.md` with the
-   output folder, unit names, exit paths and snapshot commit, and ends with `HANDOFF: partial`.
-   The assistant waits outside the turn and resumes the same session to collect those readers.
+   ordinary wait result. For pending reviews, follow [Review and handoff](#review-and-handoff).
    The session wait uses fastlane's exit codes and adds exit 4 (`CONTENT_FILTER`). On the
    first filter stop, resume the same session once with a plainly worded note. If the resume
    also exits 4, move the packet and its existing work to fastlane with an Opus manager.
    The assistant does this directly and tells the owner in one line.
-   The assistant may append to `PKT/notes.md` during a turn. The session reads it before each
-   review round, each repair and its handoff. The assistant may also edit the worktree itself,
+   The assistant may append to `PKT/notes.md` during a turn. The assistant may also edit the worktree itself,
    carefully, and tells the session through `notes.md` or the next resume note. For an urgent
    change, stop the session unit with `systemctl --user stop UNIT`, then resume with a note. A wait
    exiting 1 after that stop is expected.
@@ -167,18 +200,19 @@ live-run output directories each round; keep earlier findings and judgments for 
    `scripts/meter.py` uses that same path rule. The launcher writes Claude's session ID to
    `err` and sends its final answer to `answer.md`. After 30 quiet minutes, inspect the
    turn before deciding whether to stop it.
-2. **Review** (step 3), by the session, once the candidate is complete (see "Stopping early"):
+2. **Review** (step 3), by the session under [Review and handoff](#review-and-handoff).
    Before each review, put the required check commands and exits for its candidate in
    `PKT/handoff.md`. Refresh checks a repair can affect before re-review.
    `F/make-diff.sh WORKTREE BASE PKT/diff.patch`, where BASE
-   is the commit in `PKT/base`. Fill `PKT/review-brief.md` from the fixed template in our
-   references; never reword reviewer instructions or P0–P3 lines. `scripts/review.sh PKT` checks
+   is the commit in `PKT/base`. Fill `PKT/review-brief.md` using our
+   [review brief instructions](references/prompts.md#review-brief-pktreview-briefmd).
+   `scripts/review.sh PKT` checks
    the fixed instructions and Report section against fastlane's source, and compares the brief's
    diff and SHA-256 with a fresh `make-diff.sh` from `PKT/base` before any reader starts. It records
    the launch in `PKT/review-launches.jsonl` once fastlane confirms a reader started, including
    when the launcher is interrupted during a later seat. Each row includes both launchers' entry paths,
    resolved paths and SHA-256 digests, the snapshot commit and the hash of the frozen reader brief.
-   The launch record includes the weekly Codex quota. A busy grok, neon or fable gets an `OUT/<seat>-busy` marker, and any other busy seat blocks the launch.
+   The launch record includes the weekly Codex quota. Use fastlane's busy-seat rules.
    The matching launch receipt is saved under `$HOME/.local/state/cfastlane/review-briefs/`.
    For a full patch named differently from `PKT/diff.patch`,
    name it in the brief and pass `--diff DIFF_FILE` before the seats. Readers use the frozen inputs
@@ -190,33 +224,18 @@ live-run output directories each round; keep earlier findings and judgments for 
    without `--prepare-delta`. The launcher checks the reference, saves the verified full patch,
    and records the delta path and SHA-256. Restore a missing or changed saved patch from the
    packet backup before re-reviewing. A retry on the same candidate keeps its existing delta.
-   The session runs it; the shared launcher launches opus and sol and probes grok and neon.
-   Let `<review-output>` mean this launch's output: `PKT/review` on the packet's first round.
-   Use fresh `--out` and `--tag` for every later launch, including a new stage's first round.
-   The assistant waits with `F/wait.sh <deadline_seconds> <recorded-seat-directories...>` outside
-   the development turn. Resume the session for judgement when the required seats answer.
-   Collect launched grok and neon readers as their answers arrive, leaving another pending
-   handoff if an extra is still outstanding when the session runs out of independent work.
-   Read `<review-output>/grok-missing` and `<review-output>/neon-missing` if present. Never use an earlier round's exits.
-   astra and fable are seated only when named; to add both, name every seat:
-   `scripts/review.sh PKT opus astra sol grok neon fable`. Fable is optional for judgement.
-   `session.sh` names the packet's seats in the session's prompt: fastlane's default, or `FASTLANE_SEATS` when set (off by default; opus and astra or sol required), for example `FASTLANE_SEATS="opus sol grok"` for quota balancing or `FASTLANE_SEATS="opus astra sol grok neon"` to add astra. The failed-seat rule covers only the seated ones.
-   Fastlane's neon seat (`agy`) is probed and reported missing like grok, and never counts toward the failed-seat rule's two. It reads what the other seats read, with no setting, and agy itself refuses the hidden `~/.*` no-read locations (fastlane's neon row).
-   For a failed seat's one retry, run `scripts/review.sh PKT --out PKT/review-retry-N
-   --tag <fresh-tag> <seat>` and record that output directory for the assistant. Keep active
-   seat directories in place.
-3. **Judge** (step 4), by the session: follow fastlane's judgment rules and round caps and write
-   `PKT/judgement.md` each round. Apply fastlane's [same-user tampering rule](../fastlane/SKILL.md#the-loop)
-   when judging severity, repairs, follow-ups and the cap exception for checks. Apply its deferred-tests
-   and follow-up rules. Batch owner calls under "Stopping early" and resume with their decisions.
-   Repair accepted P0/P1 as fastlane requires and write the handoff for the assistant to commit when
-   the cap calls for it.
-   When a fix needs re-review, keep the old review and judgment and make the new full diff.
-   Use the launcher's `--prepare-delta` with fresh `--out` and `--tag` values and re-review
-   using fastlane's earlier-findings and follow-ups rules.
-   Start judgement as soon as the required seats under that `--out` answer. Read extras before the
-   next launch or final handoff and rewrite the judgement if a late extra finds a P0/P1.
-   No commit yet.
+   Run the first launch command in the session prompt, which writes to `PKT/review` and uses
+   [fastlane's seat selection](../fastlane/SKILL.md#the-loop).
+   For every later launch, including a new stage's first round and a seat retry, use
+   `scripts/review.sh PKT --out <fresh-output> --tag <fresh-tag> [SEAT...]`.
+   Keep active seat directories in place.
+   For a failed seat's one retry, name only that seat and record the retry output for the assistant.
+   The assistant uses `F/wait.sh <deadline_seconds> <recorded-seat-directories...>` to wait under
+   [Review and handoff](#review-and-handoff).
+3. **Judge** (step 4), by the session under [Review and handoff](#review-and-handoff). Write
+   `PKT/judgement.md` each round. Apply [Judgement and owner calls](#judgement-and-owner-calls)
+   and resume with any decisions. When a fix needs re-review, keep the old review and judgement
+   and make the new full diff. Use the delta instructions in step 2.
 4. **Commit** (step 5), by the assistant: read the handoff and final review round; unresolved owner
    calls return to the owner.
    Read the handoff's last line, and if it gives a count, read those `[cap]` entries in
@@ -267,7 +286,8 @@ live-run output directories each round; keep earlier findings and judgments for 
    review, script commit and live test again. Push, open a PR and merge only as the project's
    rules allow. When using GitHub, the assistant can run `scripts/closeout.py PKT open`,
    wait on the printed directories with `F/wait.sh`, and run `scripts/closeout.py PKT land`
-   once the configured gate and the bot watch pass. Read the gate exit and output first.
+   once the configured gate and the bot watch pass. Relative executable paths in `gate_command`
+   run from the gate's checkout. Read the gate exit and output first.
    With an absolute `detached_state` path in `config.json`, open [detached-run holds](../fastlane/SKILL.md#detached-runs)
    block new merge requests. Land a repair with `scripts/closeout.py PKT land --repairs ID[,ID...]`
    using the open hold IDs this PR repairs. Any other hold for the receiving repository still blocks.

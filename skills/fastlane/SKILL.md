@@ -56,9 +56,13 @@ The fast lane removes test gates, never safety gates.
   The lane's wait record shows the assistant the units and hand-offs being watched (see Waits).
 - Without a manager (the owner asked the main session to do it directly), the session plays both roles.
 
-When the environment breaks, append one line per problem to the lane's `problems.md` and keep
-going, naming only the failure and omitting raw commands, output, credential contents, tokens, and
-other secrets. The assistant reads `problems.md` and the readers' `PROBLEM:` lines at each turn end.
+Codex loads project instructions itself. On Claude, read and follow every `AGENTS.md` from the
+repository root down to the working directory.
+
+If the environment breaks (a missing file or tool, a command failure outside the task, or a rule
+you cannot follow), append one line per problem to the lane's `problems.md` and keep going, naming
+only the failure and omitting raw commands, output, credential contents, tokens, and other secrets.
+The assistant reads `problems.md` and the readers' `PROBLEM:` lines at each turn end.
 
 ## Set up once per project
 
@@ -123,6 +127,7 @@ writes an exit file and guards the host and the lane:
    - What the live test showed: the step, what the user saw, and the evidence paths.
    - The diagnosis, if you have one.
    - What to change and what to compile.
+   - When a task passes on a suggested cause or fix, use this form instead of bare advice. `[Source] suggests [cause or fix]. Check it against [specific code path or existing result] before relying on it. If contradicted, cite the evidence in the handoff and pursue the required outcome within scope.`
    - The handoff file codex writes.
 
    Put every failure from the same live run into one task. Fixing them one by one costs a deploy each.
@@ -134,6 +139,8 @@ writes an exit file and guards the host and the lane:
      under the same unit, prompt and timeout instead. It is off by default; any other value is refused.
    - Codex edits and compiles what gets deployed. It doesn't commit, push, deploy or write the tracker, and it doesn't
      change suspended tests. It runs any check the task names as required in full, including its tests.
+   - Finish by writing the handoff file the task names. Follow the implementer's stopping and
+     handoff rules in the [task template](references/prompts.md#task-file-intaskmd).
    - Wait with `scripts/wait.sh <deadline_seconds> iN/impl`, following Waits below.
    - Then read its handoff and build exits. A failed build goes straight back to codex with the error, in a new
      `iN/impl-2`, without review.
@@ -256,7 +263,11 @@ unless an authorised limit or an outside blocker prevents it.
 
 **Review round caps.** Each stage that ends in its own commit has a separate count: three rounds for product
 code, two for test tooling (live-test driver, checkers, smoke, cleanup, gate scripts and lane tools), and two
-for bringing tests back. Keep the count across resumes in the same stage. A repair after a failed live test starts at one.
+for bringing tests back. Before a third test-tooling round, the manager asks “what is the worst outcome in sats or
+data?” (owner, 2026-11-19, skl-mp4). Hold a third tooling round only if the answer names real money, data or a
+secret at risk, or one of the exceptions below applies. Otherwise stop at two and list the open findings in
+`followups.md` for filing as beads. Keep the count across resumes in the same stage. A repair after a failed live
+test starts at one.
 After the last allowed round, put every finding still open in `followups.md` (a P0/P1 at its own priority labelled
 `review-followup`), commit and let the live test judge. A finding that touches money, data loss, machine
 deletion, secrets, broken core function or a check that can pass when it should fail still goes back for a fix
@@ -297,6 +308,12 @@ halt before the next iteration and bring the owner a proposal.
 3. [File the follow-ups](#file-follow-ups) after the tests-back stage and any resulting commit.
 4. Push, PR and merge as the project's rule allows.
    The merge lane uses [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
+
+For the review-alongside pilot, `scripts/pilot-timeline.py packet PKT` reads saved launch and
+reviewer records, the candidate's local Git commit time, and the gate, watch and live evidence.
+Use the IDs in `late` as keys in a JSON file with values `"kept"` or `"rejected"`, then pass
+`--labels FILE` to `packet` or `summary PKT...`. Unlabeled late findings count as unknown.
+The summary counts each packet directory once. The script only measures and prints results.
 
 ## Detached runs
 

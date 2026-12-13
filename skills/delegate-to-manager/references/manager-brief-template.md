@@ -154,6 +154,7 @@ The judge re-rates; lowering a P0/P1 needs file:line evidence, and raising one t
   project actually launches. Spec text has no such path: judge its findings against the scope's requirements.
 - Only a P0/P1 the change introduces, or one that leaves the brief unmet, sends work back. Its fix is the smallest
   change that removes it; anything beyond that is a follow-up.
+- When an implementation or repair task passes on a suggested cause or fix, use this form instead of bare advice. `[Source] suggests [cause or fix]. Check it against [specific code path or existing result] before relying on it. If contradicted, cite the evidence in the handoff and pursue the required outcome within scope.`
 - Never fix a P2/P3 in the same change, not even beside a P0/P1, and never run a review round for them alone. File
   them when the work ends, as the severity rule says: P2 at priority 2 labelled `review-followup`, P3 at priority 3
   labelled `review-nit`, an older P0/P1 at its own priority labelled `review-preexisting`, holding nothing.
