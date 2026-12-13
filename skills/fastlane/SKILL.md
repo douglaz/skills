@@ -166,8 +166,10 @@ writes an exit file and guards the host and the lane:
      astra and fable are seated only when named. To add both, append `opus astra sol grok neon fable`.
    - The launcher freezes the candidate as a detached worktree under the review output and records the
      base and snapshot commit in `snapshot.json`. Point readers at that checkout and its frozen brief,
-     diff and handoff. Edits in the working checkout can continue. After every unit in the launch
-     has ended, run `python3 -I scripts/review-snapshot.py cleanup iN/review` to remove the snapshot.
+     diff and handoff. The launcher also freezes any packet `followups.md` or `judgement*.md` files
+     named by path in the brief and rewrites those references to the copies. Edits in the working
+     checkout can continue. After every unit in the launch has ended, run
+     `python3 -I scripts/review-snapshot.py cleanup iN/review` to remove the snapshot.
    - For quota balancing, `FASTLANE_SEATS="opus sol grok"` sets the default seats of `review.sh` and decision panels (off by default; opus and astra or sol required; a panel may leave out only astra), and the failed-seat rule covers the seated ones. `FASTLANE_SEATS="opus astra sol grok neon"` names astra in.
    - Grok and neon are each available only if its bounded one-word probe answers. Otherwise `iN/review/grok-missing`
      or `iN/review/neon-missing` records the missing seat: name it in the report, never wait on it and never block on it.

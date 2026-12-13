@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline seat and quota checks through both code-review launchers."""
+"""Offline snapshot, seat and quota checks through both code-review launchers."""
 
 import hashlib
 import json
@@ -133,6 +133,62 @@ class ReviewGuardsTest(unittest.TestCase):
 
     def assert_started(self, *units):
         self.assertEqual(self.started.read_text().splitlines(), list(units))
+
+    def test_review_freezes_named_followups_and_judgements(self):
+        inputs = {'followups.md': b'Follow-ups at launch\n',
+                  'judgement-round-1.md': b'Round one at launch\n',
+                  'judgement-round-2.md': b'Round two at launch\n'}
+        reference = ('Review `{folder}/followups.md` and `{folder}/judgement-round-1.md`.\n'
+                     'Also read [round two]({folder}/judgement-round-2.md).\n')
+        for name, contents in inputs.items():
+            (self.packet / name).write_bytes(contents)
+        self.brief.write_text(reference.format(folder=self.packet))
+
+        _, out = self.review('opus')
+
+        with self.subTest('frozen brief'):
+            self.assertEqual((out / 'review-brief.md').read_text(), reference.format(folder=out))
+        for name, contents in inputs.items():
+            with self.subTest(name=name):
+                copy = out / name
+                self.assertTrue(copy.is_file(), f'{name} was not frozen')
+                self.assertEqual(copy.read_bytes(), contents)
+                (self.packet / name).write_bytes(b'Edited after launch\n')
+                self.assertEqual(copy.read_bytes(), contents)
+
+    def test_review_freezes_exact_judgement_paths_with_overlapping_names(self):
+        shorter = self.packet / 'judgement.md'
+        named = self.packet / 'judgement.md (round 2).md'
+        shorter.write_text('Earlier judgement\n')
+        named.write_text('Named judgement\n')
+        for tag, reference in (('backticks', 'Read `{path}`.\n'),
+                               ('link', 'Read [round two](<{path}>).\n')):
+            with self.subTest(tag=tag):
+                self.brief.write_text(reference.format(path=named))
+
+                _, out = self.review('opus', tag=tag)
+
+                frozen = out / named.name
+                self.assertTrue(frozen.is_file(), f'{named.name} was not frozen')
+                self.assertEqual(frozen.read_text(), 'Named judgement\n')
+                self.assertEqual((out / 'review-brief.md').read_text(), reference.format(path=frozen))
+                self.assertFalse((out / shorter.name).exists())
+
+    def test_review_leaves_unnamed_followups_and_judgements_out(self):
+        for name in ('followups.md', 'judgement-round-1.md', 'task.md', 'handoff.md'):
+            (self.packet / name).write_text(f'{name} at launch\n')
+        reference = ('Read `{folder}/task.md` and `{folder}/handoff.md`.\n'
+                     'Consider the archive at `{packet}/followups.md.bak`.\n')
+        self.brief.write_text(reference.format(folder=self.packet, packet=self.packet))
+
+        _, out = self.review('opus')
+
+        self.assertEqual((out / 'review-brief.md').read_text(),
+                         reference.format(folder=out, packet=self.packet))
+        self.assertEqual((out / 'task.md').read_text(), 'task.md at launch\n')
+        self.assertEqual((out / 'handoff.md').read_text(), 'handoff.md at launch\n')
+        self.assertFalse((out / 'followups.md').exists())
+        self.assertFalse((out / 'judgement-round-1.md').exists())
 
     def test_busy_required_stops_before_starting_even_an_earlier_seat(self):
         unit = self.previous('sol', active=True, exited=True)
