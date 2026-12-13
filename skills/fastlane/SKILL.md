@@ -311,6 +311,14 @@ halt before the next iteration and bring the owner a proposal.
 
 For the review-alongside pilot, `scripts/pilot-timeline.py packet PKT` reads saved launch and
 reviewer records, the candidate's local Git commit time, and the gate, watch and live evidence.
+When a packet's worktree is gone, `packet` and `summary` look up the commit time in `--repo PATH`
+and then in `closeout.json`'s `main` repository if needed.
+In shadow and live pilot packets the manager writes an optional `PKT/pilot-ready.json` with
+`{"candidate": "<commit>", "ready_at": "<ISO 8601 UTC>", "sources": ["gate", "smoke"]}`.
+For a valid record, the tool uses its timestamp, reports `ready_source` as `pilot-ready`, and
+includes `ready_sources` and the computed readiness times for comparison. If the record is invalid
+or its candidate cannot be matched to the last launch's `snapshot.json`, the tool lists `pilot-ready`
+in `missing` and uses the computed readiness time.
 Use the IDs in `late` as keys in a JSON file with values `"kept"` or `"rejected"`, then pass
 `--labels FILE` to `packet` or `summary PKT...`. Unlabeled late findings count as unknown.
 The summary counts each packet directory once. The script only measures and prints results.

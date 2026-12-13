@@ -35,16 +35,7 @@ def mtime(path):
         return None
 
 
-def commit_time(packet):
-    candidate = read_text(packet / "candidate").strip()
-    config = json.loads(read_text(packet / "config.json") or "{}")
-    worktree = config.get("worktree")
-    if not CANDIDATE.fullmatch(candidate) or not worktree:
-        return None
-    checkout = packet / worktree
-    if not (checkout / ".git").exists():
-        return None
-
+def git_commit_time(checkout, candidate):
     # Ignore user configuration and forbid fetching a missing object in a partial clone.
     env = {
         "PATH": os.pathsep.join(os.get_exec_path()),
@@ -60,7 +51,28 @@ def commit_time(packet):
     return utc(int(found.stdout.strip())) if found.returncode == 0 else None
 
 
-def ready_times(packet):
+def commit_time(packet, repo, main):
+    candidate = read_text(packet / "candidate").strip()
+    config = json.loads(read_text(packet / "config.json") or "{}")
+    if not CANDIDATE.fullmatch(candidate):
+        return None
+
+    worktree = config.get("worktree")
+    if worktree:
+        checkout = packet / worktree
+        if (checkout / ".git").exists():
+            return git_commit_time(checkout, candidate)
+
+    closeout_repo = packet / main if isinstance(main, str) and main else None
+    for fallback in (repo, closeout_repo):
+        if fallback is not None:
+            timestamp = git_commit_time(fallback, candidate)
+            if timestamp is not None:
+                return timestamp
+    return None
+
+
+def ready_times(packet, repo):
     closeout = json.loads(read_text(packet / "closeout.json") or "{}")
     gate = closeout.get("gate_dir")
     watch = closeout.get("watch_dir")
@@ -72,11 +84,44 @@ def ready_times(packet):
         if verdicts and verdicts[-1] == "verdict: NO_PENDING_EVIDENCE":
             watch_end = mtime(directory / "exit")
     return {
-        "commit": commit_time(packet),
+        "commit": commit_time(packet, repo, closeout.get("main")),
         "gate": mtime(packet / gate / "exit") if gate else None,
         "watch": watch_end,
         "live": mtime(packet / "live/result.md"),
     }
+
+
+def reject_json_constant(constant):
+    raise ValueError(f"invalid JSON constant: {constant}")
+
+
+def pilot_ready(packet, last_launch):
+    try:
+        record = json.loads((packet / "pilot-ready.json").read_text(encoding="utf-8"),
+                            parse_constant=reject_json_constant)
+    except FileNotFoundError:
+        return None
+    if not isinstance(record, dict):
+        raise ValueError("pilot-ready must be a JSON object")
+
+    candidate = record.get("candidate")
+    timestamp = record.get("ready_at")
+    sources = record.get("sources")
+    if not isinstance(candidate, str) or not CANDIDATE.fullmatch(candidate) or not isinstance(timestamp, str):
+        raise ValueError("pilot-ready needs a candidate and ready timestamp")
+    if (not isinstance(sources, list) or not sources
+            or any(not isinstance(source, str) or not source for source in sources)):
+        raise ValueError("pilot-ready needs a non-empty list of source names")
+    ready_at = datetime.fromisoformat(timestamp)
+    if ready_at.tzinfo is None:
+        raise ValueError("pilot-ready timestamp needs a UTC offset")
+
+    if last_launch is None:
+        raise ValueError("pilot-ready needs a review snapshot")
+    snapshot = json.loads((packet / last_launch["out"] / "snapshot.json").read_text(encoding="utf-8"))
+    if not isinstance(snapshot, dict) or candidate != snapshot.get("commit"):
+        raise ValueError("pilot-ready candidate does not match the last snapshot")
+    return ready_at.astimezone(timezone.utc), sources
 
 
 def read_seat(packet, out, seat):
@@ -93,17 +138,27 @@ def read_seat(packet, out, seat):
     return {"end": ended, "exit": read_text(directory / "exit").strip(), "findings": findings}
 
 
-def packet_timeline(packet, labels):
+def packet_timeline(packet, labels, repo=None):
     launches = []
     for line in read_text(packet / "review-launches.jsonl").splitlines():
         launch = json.loads(line)
         seats = {seat: read_seat(packet, launch["out"], seat) for seat in launch["seats"]}
         launches.append({"utc": launch["utc"], "out": launch["out"], "seats": seats})
 
-    times = ready_times(packet)
-    ready_at = max((time for time in times.values() if time is not None), default=None)
+    times = ready_times(packet, repo)
+    computed_ready_at = max((time for time in times.values() if time is not None), default=None)
+    ready_at = computed_ready_at
     missing = [name for name, time in times.items() if time is None]
-    last_seats = launches[-1]["seats"] if launches else {}
+    last_launch = launches[-1] if launches else None
+    try:
+        record = pilot_ready(packet, last_launch)
+    except (OSError, ValueError, OverflowError, RecursionError):
+        record = None
+        missing.append("pilot-ready")
+    if record is not None:
+        ready_at, sources = record
+
+    last_seats = last_launch["seats"] if last_launch else {}
     missing_pair = [seat for seat in PAIR if last_seats.get(seat) is None]
     missing.extend(missing_pair)
     pair_end = None if missing_pair else max(last_seats[seat]["end"] for seat in PAIR)
@@ -119,19 +174,23 @@ def packet_timeline(packet, labels):
                         late.append(dict(finding, seat=seat, kept=labels.get(finding["id"], "unknown")))
 
     exposure = ready_at is not None and pair_end is not None and pair_end > ready_at
-    return {
+    timeline = {
         "launches": launches, "ready_at": ready_at, "missing": missing,
         "pair_end": pair_end, "exposure": exposure,
         "gain_s": min(300, (pair_end - ready_at).total_seconds()) if exposure else 0,
         "late": late,
     }
+    if record is not None:
+        timeline.update(ready_source="pilot-ready", ready_sources=sources,
+                        computed_ready_at=computed_ready_at, ready_times=times)
+    return timeline
 
 
-def summarize(packets, labels):
+def summarize(packets, labels, repo=None):
     gains = []
     late_kept = unknowns = 0
     for packet in packets:
-        timeline = packet_timeline(packet, labels)
+        timeline = packet_timeline(packet, labels, repo)
         if timeline["exposure"]:
             gains.append(timeline["gain_s"])
         late_kept += any(finding["kept"] == "kept" for finding in timeline["late"])
@@ -161,6 +220,7 @@ def main():
     summary.add_argument("packets", nargs="+", type=Path)
     for subparser in (packet, summary):
         subparser.add_argument("--labels", type=Path, metavar="FILE", help="JSON finding dispositions")
+        subparser.add_argument("--repo", type=Path, metavar="PATH", help="repository to use after worktree removal")
 
     args = parser.parse_args()
     try:
@@ -168,10 +228,10 @@ def main():
         if not isinstance(labels, dict) or any(value not in ("kept", "rejected") for value in labels.values()):
             raise ValueError("labels must be a JSON object mapping finding IDs to kept or rejected")
         if args.command == "packet":
-            print(json.dumps(packet_timeline(args.packet, labels), default=datetime.isoformat))
+            print(json.dumps(packet_timeline(args.packet, labels, args.repo), default=datetime.isoformat))
         else:
             packets = list(dict.fromkeys(path.resolve() for path in args.packets))
-            counts, verdict = summarize(packets, labels)
+            counts, verdict = summarize(packets, labels, args.repo)
             print(json.dumps(counts))
             print(verdict)
     except (OSError, ValueError, KeyError) as error:
