@@ -14,6 +14,7 @@ import sys
 
 PAIR = ("opus", "sol")
 FINDING = re.compile(r"^\[(P[0-3])\]\s*\S")
+LIST_MARKER = re.compile(r"^(?:[-*+] |1\. )")
 CANDIDATE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 SUCCESS = "success exited 0"
 
@@ -132,7 +133,7 @@ def pilot_ready(packet, last_launch):
     if not isinstance(candidate, str) or not CANDIDATE.fullmatch(candidate) or not isinstance(timestamp, str):
         raise ValueError("pilot-ready needs a candidate and ready timestamp")
     if (not isinstance(sources, list) or not sources
-            or any(not isinstance(source, str) or not source for source in sources)):
+            or any(not isinstance(source, str) or not source.strip() for source in sources)):
         raise ValueError("pilot-ready needs a non-empty list of source names")
     ready_at = datetime.fromisoformat(timestamp)
     if ready_at.tzinfo is None:
@@ -145,6 +146,18 @@ def pilot_ready(packet, last_launch):
     return ready_at.astimezone(timezone.utc), sources
 
 
+def normalize_answer_line(line):
+    line = LIST_MARKER.sub("", line.strip(), count=1).strip()
+    while True:
+        for wrapper in ("**", "__", "*", "_", "`"):
+            width = len(wrapper)
+            if len(line) >= 2 * width and line.startswith(wrapper) and line.endswith(wrapper):
+                line = line[width:-width].strip()
+                break
+        else:
+            return line
+
+
 def read_seat(packet, out, seat):
     directory = packet / out / seat
     exited_at = mtime(directory / "exit")
@@ -153,13 +166,16 @@ def read_seat(packet, out, seat):
     status = read_text(directory / "exit").strip()
     answer = read_text(directory / "answer.md").splitlines()
     findings = []
+    no_findings = False
     for line in answer:
-        match = FINDING.match(line)
+        normalized = normalize_answer_line(line)
+        if normalized == "No findings.":
+            no_findings = True
+        match = FINDING.match(normalized)
         if match:
             finding_id = sha256("\0".join((out, seat, line)).encode("utf-8")).hexdigest()[:12]
             findings.append({"id": finding_id, "severity": match[1], "text": line})
-    answered = bool(findings) or any(line.strip() == "No findings." for line in answer)
-    ended = exited_at if status == SUCCESS and answered else None
+    ended = exited_at if status == SUCCESS and (findings or no_findings) else None
     result = {"end": ended, "exit": status, "findings": findings}
     if exited_at is None:
         result["unfinished"] = True
@@ -167,11 +183,17 @@ def read_seat(packet, out, seat):
 
 
 def packet_timeline(packet, labels, repo=None):
-    launches = []
+    launch_groups = []
+    last_digest = None
     for line in read_text(packet / "review-launches.jsonl").splitlines():
         launch = json.loads(line)
         seats = {seat: read_seat(packet, launch["out"], seat) for seat in launch["seats"]}
-        launches.append({"utc": launch["utc"], "out": launch["out"], "seats": seats})
+        digest = launch.get("sha256")
+        if not digest or digest != last_digest:
+            launch_groups.append([])
+        launch_groups[-1].append({"utc": launch["utc"], "out": launch["out"], "seats": seats})
+        last_digest = digest
+    launches = [launch for group in launch_groups for launch in group]
 
     closeout = json.loads(read_text(packet / "closeout.json") or "{}")
     checkouts = tuple(commit_checkouts(packet, repo, closeout.get("main")))
@@ -195,12 +217,20 @@ def packet_timeline(packet, labels, repo=None):
     else:
         missing = comparison_missing + missing
 
-    last_seats = last_launch["seats"] if last_launch else {}
-    missing_pair = [seat for seat in PAIR if last_seats.get(seat) is None or last_seats[seat]["end"] is None]
-    incomplete = [seat for launch in launches for seat, result in launch["seats"].items()
-                  if result is not None and result["end"] is None]
+    incomplete = []
+    seat_ends = {}
+    for group in launch_groups:
+        latest_seats = {seat: result for launch in group for seat, result in launch["seats"].items()}
+        seat_ends = {seat: result["end"] for seat, result in latest_seats.items()
+                     if result is not None and result["end"] is not None}
+        # Only a retry in the same group can resolve an exited attempt with no findings.
+        incomplete.extend(seat for launch in group for seat, result in launch["seats"].items()
+                          if result is not None and result["end"] is None
+                          and (seat not in seat_ends or result.get("unfinished") or result["findings"]))
+    # Pair timing uses the last group's required seats.
+    missing_pair = [seat for seat in PAIR if seat not in seat_ends]
     missing.extend(dict.fromkeys(missing_pair + incomplete))
-    pair_end = None if missing_pair else max(last_seats[seat]["end"] for seat in PAIR)
+    pair_end = None if missing_pair else max(seat_ends[seat] for seat in PAIR)
 
     late = []
     if ready_at is not None:

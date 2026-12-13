@@ -317,6 +317,8 @@ When a packet's worktree is gone, `packet` and `summary` look up the commit time
 and then in `closeout.json`'s `main` repository if needed.
 In shadow and live pilot packets the manager writes an optional `PKT/pilot-ready.json` with
 `{"candidate": "<commit>", "ready_at": "<ISO 8601 UTC>", "sources": ["gate", "smoke"]}`.
+Set the record's `candidate` to the `commit` in the last launch's `review*/snapshot.json`.
+The tool reads `PKT/candidate` for computed readiness.
 For a valid record, the tool uses its timestamp, reports `ready_source` as `pilot-ready`, and
 includes `ready_sources` and the computed readiness times for comparison. If the record is invalid
 or its candidate cannot be matched to the last launch's `snapshot.json`, the tool lists `pilot-ready`
@@ -326,10 +328,13 @@ Use the IDs in `late` as keys in a JSON file with values `"kept"` or `"rejected"
 The summary counts each packet directory once. The script only measures and prints results.
 
 A seat ends when its exit reports success and its answer contains a finding line or a line that
-reads `No findings.` after trimming whitespace. A finding line starts with a severity marker
-from `[P0]` through `[P3]` and has non-whitespace text after the marker.
-An invalid readiness record, a missing required reader, an incomplete launched seat or an unlabeled
-late finding makes a packet unknown. Findings from seats with no exit are shown as unfinished.
+reads exactly `No findings.` after stripping whitespace, a leading list marker and surrounding
+emphasis or backticks. A finding line starts with a severity marker from `[P0]` through `[P3]`
+after the same stripping and has non-whitespace text after the marker.
+An invalid readiness record, a missing required reader, unresolved incomplete seat evidence or an
+unlabeled late finding makes a packet unknown. Within a consecutive group of launches for a diff,
+a completed retry can supersede an earlier attempt with an exit and no findings. Findings from
+seats with no exit are shown as unfinished.
 With a valid readiness record, missing commit, gate, watch and live times appear in
 `comparison_missing`. Without the record, missing readiness times and an unreadable or mismatched
 candidate tree make the packet unknown. Gate and watch times require successful exits, and the
