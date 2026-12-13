@@ -239,14 +239,10 @@ live-run output directories each round; keep earlier findings and judgments for 
    anything is staged, any submodule (nested ones too) with uncommitted or untracked files. After a live
    failure, repairs build on its last candidate; reviews still cover the packet from its base,
    with re-reviews focused on the delta.
-5. **Deploy and live test** (step 6): use fastlane's exact rules and `live-test.md`. Start deploy
-   and live units through `F/launch-unit.sh --kind deploy|live …` with output directories under
-   PKT, keeping the work inside the unit for its entire run. Wait, read evidence, clean up what
-   the run created and log the result. A live failure resumes the same session and repeats this
-   loop, including review **before** the next `close.py` commit.
-   After the run, `scripts/receipt.py PKT <summary and exit files>` writes `PKT/manifest.json`.
-   The assistant reads it at close-out to bind the commit and diff to the live evidence; it is
-   not a prerequisite for pre-commit review. Keep each round's receipt with its evidence.
+5. **Deploy and live test.** Follow [fastlane's step 6](../fastlane/SKILL.md#the-loop) and the packet's
+   `live-test.md`, with full-run output under PKT. Keep the packet worktree at the tested commit and preserve
+   the reviewed `PKT/diff.patch` until `scripts/receipt.py PKT <summary and exit files>` writes
+   `PKT/manifest.json` after the run, then keep that receipt with its evidence for close-out.
 6. **Close out**: follow fastlane's end-of-lane records, stops, follow-ups and cleanup. After the
    live test is perfect (or spec writing is done), bring tests and checks back as fastlane says:
    update the task to lift its test ban and include the no-change handoff, then resume with

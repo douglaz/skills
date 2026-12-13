@@ -13,11 +13,16 @@ invoice and expects a working server at the end."
 
 ## The journey
 
-Number each step the user takes, in order, and give what they should see after each one.
+Number each step of the full journey, in order, and give what the user should see after each one.
 Use the user's own actions (open, type, click, pay, wait, read), not internal calls.
 
 1. ...
 2. ...
+
+## Smoke run
+
+Choose a short subset of the journey that a session may run while iterating. List its steps and
+the exact command to run them. The smoke run must finish within two minutes.
 
 ## Where it runs and how the candidate gets there
 
@@ -55,7 +60,10 @@ from one to the other. Leave it empty otherwise.
 
 ## Expected duration
 
-Give a wall-clock estimate. Over 20 minutes, make it faster before iterating (owner's iteration rule).
+Give a wall-clock estimate for each run.
+
+- Allow at most 2 minutes for the smoke run.
+- Allow at most 20 minutes for the full journey under the optimize-then-halt rule.
 
 ## Spec-only projects
 
