@@ -982,8 +982,12 @@ echo task > "$FIX/lane/i1/task.md"
 echo 1767225600 > "$FIX/clock"  # 2026-01-01T00:00:00Z
 echo 30 > "$FIX/launch-delay"
 (cd "$FIX/lane" && "$HERE/implement.sh" "$FIX/lane" i1/task.md i1/impl fl-i1-impl) > "$FIX/launch.out" 2>&1; rc=$?
-check "the implementer leaves work undone only for a named obstacle, never for remaining work" \
-  '[ "$rc" = 0 ] && grep -q "Leave something undone only for a named obstacle.*Work that merely remains is not an obstacle.*if anything is undone, it names the obstacle" "$FIX/runs"' "rc $rc: $(cat "$FIX/launch.out")"
+check "the implementer reads the skill with the shared stopping and handoff rules" \
+  '[ "$rc" = 0 ] && grep -Fq "Read $HERE/../SKILL.md in full and follow its implementer rules." "$FIX/runs" &&
+   grep -Fq "[task template](references/prompts.md#task-file-intaskmd)" "$HERE/../SKILL.md" &&
+   grep -Fq "leave something undone only for a named obstacle" "$HERE/../references/prompts.md"' "rc $rc: $(cat "$FIX/launch.out")"
+check "a named obstacle explains why each attempt failed" \
+  'grep -Fq "each attempt failed, something reserved for the manager or the owner" "$HERE/../references/prompts.md"' ""
 check "the implementer runs named checks in full while other tests are suspended" \
   'grep -q "Run every check the task names as required, in full, including its tests. That is never a reason to stop. Other tests are suspended" "$FIX/runs" &&
    grep -q "For standalone builds, compile only what the task says gets deployed" "$FIX/runs"' "rc $rc: $(cat "$FIX/launch.out")"
@@ -1015,9 +1019,10 @@ fi
 check "the Claude implementer uses Claude with a codex-named PATH entry and keeps its transcript and long-session cache" \
   '[[ "${claude_command##*/}" == claude && "$CLAUDE_RUN" != *"--no-session-persistence"* && "$CLAUDE_RUN" != *"CLAUDE_CODE_PROMPT_CACHE_TTL"* ]]' "$CLAUDE_RUN"
 check "the Claude implementer gets the same prompt, tests-back line included" \
-  '[[ "$CLAUDE_RUN" == *"Tests are back: run, fix, edit or add tests only as the task file says."*"Leave something undone only for a named obstacle"* ]]' "$CLAUDE_RUN"
-check "the Claude implementer is told to follow the project's AGENTS.md, which codex reads itself" \
-  '[[ "$CLAUDE_RUN" == *"Read and follow every AGENTS.md from the repository root down to $FIX/lane."* && "$CODEX_RUN" != *"AGENTS.md"* ]]' "$CLAUDE_RUN"
+  '[[ "$CLAUDE_RUN" == *"Tests are back: run, fix, edit or add tests only as the task file says."*"Read $HERE/../SKILL.md in full and follow its implementer rules."* ]]' "$CLAUDE_RUN"
+check "the skill tells Claude to follow the project's AGENTS.md" \
+  'grep -Fq "On Claude, read and follow every \`AGENTS.md\` from the" "$HERE/../SKILL.md" &&
+   grep -Fq "repository root down to the working directory." "$HERE/../SKILL.md"' "$CLAUDE_RUN"
 for engine in codex claude; do
   for mode in default empty repair; do
     new_fix
@@ -1050,10 +1055,10 @@ check "the codex implementer sees a deadline two hours after launch, including t
   '[[ "$CODEX_RUN" == *"timeout 7200 "*"This turn is stopped at 2026-01-01T02:00:30Z, 7200 seconds after it started"* ]]' "$CODEX_RUN"
 check "the Claude implementer sees a deadline from its override after the next launch" \
   '[[ "$CLAUDE_RUN" == *"timeout 900 "*"This turn is stopped at 2026-01-01T00:16:30Z, 900 seconds after it started"* ]]' "$CLAUDE_RUN"
-problem="As an exception to the worktree boundary, if the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), append one line per problem to $FIX/lane/problems.md and keep going, naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."
 for run in "$CODEX_RUN" "$CLAUDE_RUN"; do
-  check "the implementer reports environment problems at the lane root without secrets" \
-    '[[ "$run" == *"$problem"* ]]' "$run"
+  check "the implementer keeps the work and authority boundaries and names the lane's problem log" \
+    '[[ "$run" == *"Work only in $FIX/lane. Do not commit, push, deploy, change branches, stash, reset, or write any issue tracker."* &&
+       "$run" == *"The lane'"'"'s problem log is $FIX/lane/problems.md, which you may write outside the worktree."* ]]' "$run"
   check "the implementer sees the backstop and time-limit handoff rules" \
     '[[ "$run" == *"(\`date -u\` gives the time). The limit is a backstop sized for the whole task: use the time you need. If you will not finish, write the partial handoff before then; a time-limit stop is resumed."* ]]' "$run"
 done

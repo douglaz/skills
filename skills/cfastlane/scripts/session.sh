@@ -2,8 +2,7 @@
 # session.sh PKT [--restamp REASON] [NOTE_FILE]
 #
 # Start the packet's one combined session (it plans, implements, builds, reviews and judges), or
-# resume it. The prompt tells it to stop early only for a named obstacle and to review only a
-# complete candidate.
+# resume it. The prompt points to the skill's Session rules.
 #
 #   session.sh PKT             first turn: the session reads PKT/task.md
 #   session.sh PKT NOTE_FILE   later turn: resume the same session; it reads NOTE_FILE
@@ -133,7 +132,7 @@ if [ $# -eq 0 ]; then
     "$PY" -I "$H/close.py" --stamp-inputs "$PKT"
   fi
   date +%s > "$PKT/meter-start"
-  P="Read the task file $PKT/task.md in full before doing anything, then do exactly what it says. Work only in $WT and under $PKT. Do not commit, push, deploy, change branches, stash, reset or write any issue tracker. $TESTS"
+  P="Read the task file $PKT/task.md in full before doing anything, then do exactly what it says."
   set --
   if [ "$ENGINE" = claude ]; then
     ID=$("$PY" -I -c 'import uuid; print(uuid.uuid4())')
@@ -146,33 +145,21 @@ else
   ID=$(sed -n 's/^session id: *\([A-Za-z0-9-][A-Za-z0-9-]*\).*/\1/p' "$PKT"/turns/*/session/err | head -n 1)
   [ -n "$ID" ] || { echo "no session id in $PKT/turns/*/session/err" >&2; exit 3; }
   if [ -n "$RESTAMP" ]; then "$PY" -I "$H/close.py" --stamp-inputs "$PKT" "$RESTAMP"; fi
-  P="Read the note $NOTE and the current $PKT/task.md in full. Re-read any corrected packet files the note names, then continue under the same rules. $TESTS"
+  P="Read the note $NOTE and the current $PKT/task.md in full. Re-read any corrected packet files the note names, then continue under the same rules."
   if [ "$ENGINE" = claude ]; then set -- --resume "$ID"; else set -- resume "$ID"; fi
 fi
-P="$P Do all the work the task asks before you stop. End the turn early only for a named obstacle: evidence that a requirement cannot be met as written, one specific step with what you tried and why each attempt failed, a run or decision the task reserves for the assistant or the owner, a pending review once independent work is finished, or the turn's time limit. Work that merely remains is not an obstacle; keep going. On an early stop write the handoff as partial, naming the obstacle. Send contradictions within the packet brief, including task versus live-test instructions, to the assistant. Record preexisting gaps or defects in the handoff and continue. Before proposing a requirement change, run a baseline to determine whether the symptom predates the packet."
-P="$P Review only a complete candidate. If completing tests-back with the no-change handoff above, skip these review steps. Before each review, put the current candidate's required check commands and exits in $PKT/handoff.md. Refresh checks a repair can affect before re-review. Once the candidate is complete, write the review brief from the fixed fastlane template without rewording reviewer instructions or P0-P3 lines. On the packet's first review launch run $H/review.sh $PKT $SEATS$PROBES. The launcher freezes the candidate and review inputs. Continue authorized independent work after launch. Never poll or wait on a reader, judge or bot during a development turn. Judge every finding, repair eligible P0/P1 and re-review the delta. Do not launch models or agents except through that reviewer launcher."
-P="$P Apply fastlane's round caps: three for product code, two for test tooling and two for tests-back. Count each separately committed stage from one, retaining the count across resumes in the stage. Start at one after a failed live test. At the cap, put every open finding in $PKT/followups.md for the assistant to commit the candidate and let the live test judge. Keep P0/P1 at their own priorities with the review-followup label and mark them [cap]. Findings touching money, data loss, machine deletion, secrets, broken core function or a check that can pass when it should fail still get a fix and another round. A finding that requires the author session, running as the same user, to deliberately rewrite, swap or restore files it can write is P2 by default (rate accidental paths on their merits), always gets a P2 bead naming the tamper, may be fixed only when the defense is cheap and in scope, and is exempt from the extra fix and round for a check that can pass when it should fail. Write all follow-ups in the fixed entry format in $F/../references/prompts.md."
-P="$P When the round cap leaves one or more P0/P1 open, end the handoff with 'HANDOFF: complete, N P0/P1 left open at the round cap', where N is the number of [cap] entries you wrote to followups.md for that cap. Use 'HANDOFF: complete' for other complete handoffs and 'HANDOFF: partial' for partial handoffs."
-P="$P Never lower a reviewer's P0/P1 yourself: end the turn with the proposed lowering and its file:line evidence. The assistant may settle a lowering that carries file:line evidence in a resume note, without the owner, or take it to the owner; without that evidence it goes to the owner. Also take a raised P0/P1 to the owner if you believe it should not or cannot be fixed within the task, except when deferring it at the cap. Do the required repairs under the cap rule. The assistant reads $PKT/judgement.md and may overrule any rating in a resume note; apply its rating as given, recorded in $PKT/judgement.md as the assistant's. Before ending for a proposed lowering or an owner call, finish independent work, look ahead for other owner decisions and report all calls together with a recommendation and evidence for each."
-P="$P Read $PKT/notes.md if present before each review round, before each repair and before writing the handoff. If review is pending and no independent work remains, write a Review pending line in $PKT/handoff.md with the launch output folder, unit names, exit paths and snapshot id. End with HANDOFF: partial. The assistant waits outside the turn and resumes this same session when the required readers end. If only extras are pending, the assistant resumes when those extras end. On resume collect the recorded answers without launching duplicates. When the candidate is finished, write the handoff, final review and judgement paths, and commit message files the task names."
-P="$P Read $H/../SKILL.md for the review and wait rules, and read $F/../references/prompts.md for the exact fixed review template. After the packet's first review launch, run $H/review.sh $PKT --out <fresh-output> --tag <fresh-tag> [SEAT...] for each new launch, including a new stage's first round or a seat retry. Use a fresh output directory and tag. Keep active readers' directories in place. Use only the current launch's recorded unit and exit paths, and read grok-missing from that same output."
-P="$P This packet's review seats are $SEATS. Name them on every review.sh launch, after --out and --tag, except a failed seat's one retry, which names only that seat. Start judging when the required seats answer ($WAITS). Read fable if it answers in time. It is never a required review seat."
-P="$P Read any <seat>-busy markers from the current output. Report the skipped seats and omit them from waits and failed-seat retries."
-[ -z "$EXTRAS" ] || P="$P Read answers from $EXTRAS as they arrive. Judge every launched extra before the next review launch or the final handoff. Reopen and rewrite the round's judgement when a late extra reports a P0/P1."
-case " $SEATS " in *' neon '*) P="$P Read neon-missing from the same output as grok-missing, and name a missing neon in the report like grok. Neon never counts toward the failed-seat rule's two." ;; esac
-P="$P The failed-seat rule needs at least two of the seated ones among opus, astra and sol ($WAITS) to answer."
+P="$P Work only in $WT and under $PKT. Do not commit, push, deploy, change branches, stash, reset or write any issue tracker. Never lower a reviewer's P0/P1 yourself. $TESTS"
+P="$P Read $H/../SKILL.md in full before working and follow its Session rules section, using $F/../references/prompts.md as the fixed review template."
+P="$P On the packet's first review launch run $H/review.sh $PKT $SEATS$PROBES. This packet's review seats are $SEATS. Name them on every review.sh launch, after --out and --tag, except a failed seat's one retry, which names only that seat. Start judging when the required seats answer ($WAITS)."
 T=$PKT/turns/$N
 mkdir -p "$T/session"  # the turn exists from here on, whatever the launch does
 printf '%s\n' "$ENGINE" > "$T/session/engine"
 printf '%s\n' "$EFFORT" > "$T/session/effort"
 TO=${CFASTLANE_TIMEOUT:-21600}
-P="$P If the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), append one line per problem to $PKT/problems.md and keep going, naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."
 if [ "$ENGINE" = claude ]; then
   # A long working session: it keeps its transcript and the default prompt cache, and its shell calls
   # may run up to an hour, so a 55-minute wait.sh fits in one call. The wrapper writes the session id
   # to err, where codex prints its own, so the resume above and the meter read either engine.
-  # Codex reads AGENTS.md itself; Claude may load only CLAUDE.md, so name it.
-  P="$P Read and follow every AGENTS.md from the repository root down to $WT."
   FASTLANE_CWD=$WT FASTLANE_PROMPT_DEADLINE=turn:$TO FASTLANE_TIMED_PROMPT=$P \
     "$F/launch-unit.sh" "cfl-$NAME-s$N" "$T/session" --stdout "$T/session/answer.md" -- \
     /bin/sh -c 'printf "session id: %s\n" "$0" >&2; exec "$@"' "$ID" \
@@ -180,7 +167,6 @@ if [ "$ENGINE" = claude ]; then
     "$TIMEOUT" "$TO" "$CLAUDE" -p "$P" "$@" --model "${CFASTLANE_MODEL:-claude-opus-5-5}" --effort "$EFFORT" \
     --dangerously-skip-permissions --strict-mcp-config --mcp-config '{"mcpServers":{}}'
 else
-  P="$P While waiting on a required check or other job that may block the turn, ask your command tool for its longest supported single wait on each call."
   FASTLANE_CWD=$WT FASTLANE_PROMPT_DEADLINE=turn:$TO FASTLANE_TIMED_PROMPT=$P \
     "$F/launch-unit.sh" "cfl-$NAME-s$N" "$T/session" -- \
     "$TIMEOUT" "$TO" "$CODEX" exec --color never "$@" --dangerously-bypass-approvals-and-sandbox \
