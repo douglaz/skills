@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname -- "$0")/session-supervisor-test-lib.sh"
+
+dim=$(new_pane dim dim)
+draft=$(new_pane draft draft)
+multiline=$(new_pane multiline multiline)
+ambiguous=$(new_pane ambiguous ambiguous)
+dialog=$(new_pane dialog dialog)
+remote=$(new_pane empty remote)
+dash=$(new_pane empty dash)
+mixed=$(new_pane mixed mixed)
+inactive=$(new_pane inactive inactive)
+hard_wrap=$(new_pane hard-wrap hard-wrap)
+aligned_wrap=$(new_pane aligned-wrap aligned-wrap)
+moving_echo=$(new_pane moving-echo moving-echo)
+dialog_quote=$(new_pane empty dialog-quote)
+extra_footer=$(new_pane extra-footer extra-footer)
+wait_for_prompt "$empty" 'fixture footer'
+wait_for_prompt "$dim" $'❯\u00a0Try "suggested text"'
+wait_for_prompt "$draft" $'❯\u00a0Owner draft'
+wait_for_prompt "$multiline" 'Owner draft continues below the first row'
+wait_for_prompt "$ambiguous" "$marker"'Owner draft above an inner divider'
+wait_for_prompt "$dialog" 'Enter to select · Esc to cancel'
+wait_for_prompt "$remote" 'fixture footer'
+wait_for_prompt "$dash" 'fixture footer'
+wait_for_prompt "$mixed" $'❯\u00a0Owner draft Suggested suffix'
+wait_for_prompt "$inactive" 'No active composer'
+wait_for_prompt "$hard_wrap" 'fixture footer'
+wait_for_prompt "$aligned_wrap" 'fixture footer'
+wait_for_prompt "$moving_echo" "$marker$expected"
+wait_for_prompt "$dialog_quote" 'fixture footer'
+wait_for_prompt "$extra_footer" 'auto mode on'
+
+expect_delivery 'local relay preserves quoting and joins the newline with a space' local "$empty" empty
+question='Which sample should we use?'
+answer='Use sample B (Recommended)'
+shown='Use the second sample.'
+commentary='Run the checks first.'
+pane=$(new_pane empty owner-answer)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'four-field relay labels the fields in order and quotes only the owner answer' \
+  local "$pane" owner-answer \
+  'Question: Which sample should we use? Owner: "Use sample B (Recommended)" Shown: Use the second sample. Relayer adds: Run the checks first.' \
+  '' --owner-answer "$question" "$answer" "$shown" "$commentary"
+pane=$(new_pane empty owner-answer-no-shown)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'four-field relay omits an empty option description' \
+  local "$pane" owner-answer-no-shown \
+  'Question: Which sample should we use? Owner: "Use sample B (Recommended)" Relayer adds: Run the checks first.' \
+  '' --owner-answer "$question" "$answer" '' "$commentary"
+pane=$(new_pane empty owner-answer-no-commentary)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'four-field relay omits empty commentary' \
+  local "$pane" owner-answer-no-commentary \
+  'Question: Which sample should we use? Owner: "Use sample B (Recommended)" Shown: Use the second sample.' \
+  '' --owner-answer "$question" "$answer" "$shown" ''
+pane=$(new_pane empty plain-owner-option)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'plain relay delivers the owner-answer flag as literal text' local "$pane" plain-owner-option --owner-answer
+pane=$(new_pane empty short-answer)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'plain relay delivers a one-word answer unchanged' local "$pane" short-answer 'Yes'
+expect_delivery 'relay delivers leading hyphens literally' local "$dash" dash "- $payload"
+expect_delivery 'relay types over a dim suggestion' local "$dim" dim
+expect_delivery 'relay confirms a hard-wrapped message' local "$hard_wrap" hard-wrap
+expect_delivery 'relay confirms wraps aligned to the full prompt prefix' local "$aligned_wrap" aligned-wrap "$aligned_payload"
+expect_delivery 'repeat relay confirms when the previous copy scrolls out' local "$moving_echo" moving-echo
+expect_delivery 'dialog footer words inside the composer can be relayed' local "$dialog_quote" dialog-quote 'Quote the words Enter to select in this note.'
+: > "$WORK/dialog-quote.input"
+expect_delivery 'an earlier user quotation does not block the next relay' local "$dialog_quote" dialog-quote
+expect_delivery 'relay recognizes a composer with two footer rows' local "$extra_footer" extra-footer
+expect_refusal 'real draft refuses without typing' "$draft" 3 draft
+expect_refusal 'multiline draft refuses without typing into its empty first row' "$multiline" 3 multiline
+expect_refusal 'a divider inside a draft is not a second composer' "$ambiguous" 3 ambiguous
+expect_refusal 'draft with a dim suffix refuses without typing' "$mixed" 3 mixed
+expect_refusal 'old prompt without an active composer refuses without typing' "$inactive" 3 inactive
+expect_refusal 'open dialog refuses without typing' "$dialog" 1 dialog
+expect_refusal 'open dialog refuses a four-field relay without typing' "$dialog" 1 dialog \
+  'dialog open, not submitting' --owner-answer "$question" "$answer" "$shown" "$commentary"
+bad_pane=0
+"$HERE/relay.sh" local invalid "$payload" > "$WORK/bad-pane.out" || bad_pane=$?
+if [[ $bad_pane -eq 2 ]]; then
+  pass 'invalid pane ID exits 2'
+else
+  fail 'invalid pane ID exits 2' "got exit $bad_pane"
+fi
+bad_pane=0
+"$HERE/relay.sh" fixture@host.invalid '%1suffix' "$payload" > "$WORK/bad-remote-pane.out" || bad_pane=$?
+if [[ $bad_pane -eq 2 && ! -s "$WORK/ssh.calls" ]]; then
+  pass 'remote relay rejects trailing pane ID characters before calling ssh'
+else
+  fail 'remote relay rejects trailing pane ID characters before calling ssh' "got exit $bad_pane"
+fi
+expect_delivery 'remote relay preserves quoting through fake ssh' fixture@host.invalid "$remote" remote
+
+finish_supervisor_test

@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname -- "$0")/session-supervisor-test-lib.sh"
+
+expect_question() {
+  local fixture=$1 width=$2 height=$3 label=$4 pane state
+  pane=$(new_width_pane "$width" "$fixture" "question-${fixture%-wide}" "$height")
+  wait_for_prompt "$pane" "$label"
+  state=$("$HERE/relay-pane.sh" --state "$pane")
+  if [[ $state =~ ^question\ [a-f0-9]{64}$ ]]; then
+    pass "question state for $fixture at ${width}x${height}"
+  else
+    fail "question state for $fixture at ${width}x${height}" "got $state"
+  fi
+}
+
+expect_question single 54 28 'Enter to select · ↑/↓ to navigate · Esc to cancel'
+for fixture in tabbed tab-2 tab-3 tab-4 multi long; do
+  expect_question "$fixture" 54 28 'cancel'
+done
+expect_question long-highlight 54 28 '❯ 1. Sample 1'
+expect_question preview 54 28 'Tab to switch questions · Esc to cancel'
+expect_question multi-clipped 54 16 'cancel'
+expect_question multi-submit-clipped 54 16 'cancel'
+expect_question multi-description-clipped 54 16 '         ❯ Next'
+expect_question multi-next-selected 54 16 '❯ Next'
+expect_question preview-clipped 54 17 'Tab to switch questions · Esc to cancel'
+expect_question last 54 28 '  2. Cancel'
+expect_question tabbed-wide 160 45 'Enter to select · Tab/Arrow keys to navigate · Esc to cancel'
+expect_question split 26 20 'cel'
+
+expect_other_dialog() {
+  local fixture=$1 label=$2 width=${3:-54} height=${4:-28} pane state
+  pane=$(new_width_pane "$width" "question-$fixture" "question-$fixture" "$height")
+  wait_for_prompt "$pane" "$label"
+  state=$("$HERE/relay-pane.sh" --state "$pane")
+  if [[ $state == question\ * ]]; then
+    fail "$fixture at $width columns stays out of question mode" "got $state"
+  else
+    pass "$fixture at $width columns stays out of question mode"
+  fi
+}
+
+expect_other_dialog permission '❯ 2. No'
+expect_other_dialog trust 'Enter to confirm'
+expect_other_dialog login '  2. Cancel'
+expect_other_dialog confirm '  2. Cancel'
+expect_other_dialog status-confirm 'Press Enter to confirm'
+expect_other_dialog composer 'fixture footer'
+expect_other_dialog partial-composer 'cancel'
+expect_other_dialog partial-composer-review '  2. Cancel'
+expect_other_dialog partial-composer-chat 'cancel'
+expect_other_dialog partial-composer-long-highlight '  ⏵⏵ auto mode on'
+expect_other_dialog partial-composer-clipped 'cancel'
+expect_other_dialog partial-composer-prompt '❯ Draft with a quoted dialog' 54 14
+expect_other_dialog partial-composer-numbered '❯ 1. Draft with a quoted dialog' 54 14
+expect_other_dialog partial-composer-numbered-suffix '❯ 1. Draft with a quoted dialog' 54 12
+expect_other_dialog partial-composer-split 'cel' 26
+expect_other_dialog quote '  Enter to select · ↑/↓ to navigate · Esc to cancel'
+expect_other_dialog multi-duplicate '  2. [ ] Sample C' 54 16
+expect_other_dialog multi-two-highlights '❯ 5. Chat about this' 54 16
+expect_other_dialog multi-next-and-chat '❯ 5. Chat about this' 54 16
+expect_other_dialog multi-next-repeated '❯ Next' 54 16
+
+late_dialog=$(new_pane late-dialog late-dialog)
+old_echo=$(new_pane old-echo old-echo)
+edited=$(new_pane edited edited)
+mixed_wrap=$(new_pane mixed-wrap mixed-wrap)
+split_token=$(new_pane split-token split-token)
+leading_edit=$(new_pane leading-edit leading-edit)
+manual_break=$(new_pane manual-break manual-break)
+staged_after_enter=$(new_pane staged-after-enter staged-after-enter)
+unrecognized_after_enter=$(new_pane unrecognized-after-enter unrecognized-after-enter)
+wait_for_prompt "$late_dialog" 'fixture footer'
+wait_for_prompt "$old_echo" "$marker$expected"
+wait_for_prompt "$edited" 'fixture footer'
+wait_for_prompt "$mixed_wrap" 'fixture footer'
+wait_for_prompt "$split_token" 'fixture footer'
+wait_for_prompt "$leading_edit" 'fixture footer'
+wait_for_prompt "$manual_break" 'fixture footer'
+wait_for_prompt "$staged_after_enter" 'fixture footer'
+wait_for_prompt "$unrecognized_after_enter" 'fixture footer'
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$late_dialog" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 1 ]] && cmp -s "$WORK/late-dialog.input" <(printf '%s' "$expected"); then
+  pass 'dialog opened during relay receives no Enter'
+else
+  fail 'dialog opened during relay receives no Enter' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$edited" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/edited.input" <(printf '%s' "$expected"); then
+  pass 'an edited composer receives no Enter'
+else
+  fail 'an edited composer receives no Enter' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$leading_edit" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/leading-edit.input" <(printf '%s' "$expected"); then
+  pass 'a leading-space edit receives no Enter'
+else
+  fail 'a leading-space edit receives no Enter' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$manual_break" 'short owner answer') || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/manual-break.input" <(printf 'short owner answer'); then
+  pass 'an inserted newline on a short message receives no Enter'
+else
+  fail 'an inserted newline on a short message receives no Enter' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$mixed_wrap" "$aligned_payload") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/mixed-wrap.input" <(printf '%s' "$aligned_payload"); then
+  pass 'inconsistent continuation indentation receives no Enter'
+else
+  fail 'inconsistent continuation indentation receives no Enter' "exit $relay_rc: $out"
+fi
+
+printf -v long_token '%038dB' 0
+relay_rc=0
+out=$("$HERE/relay.sh" local "$split_token" "$long_token") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/split-token.input" <(printf '%s' "$long_token"); then
+  pass 'a continuation inside a token receives no Enter'
+else
+  fail 'a continuation inside a token receives no Enter' "exit $relay_rc: $out"
+fi
+
+labelled_dim=$(new_pane labelled-dim labelled-dim)
+labelled_draft=$(new_pane labelled-draft labelled-draft)
+labelled_dialog=$(new_pane labelled-open-dialog labelled-open-dialog)
+labelled_ambiguous=$(new_pane labelled-ambiguous labelled-ambiguous)
+ambiguous_label=$(new_pane labelled-ambiguous-label labelled-ambiguous-label)
+labelled_wrap=$(new_pane labelled-aligned-wrap labelled-aligned-wrap)
+labelled_split=$(new_pane labelled-split-token labelled-split-token)
+labelled_break=$(new_pane labelled-manual-break labelled-manual-break)
+for pane in "$labelled_dim" "$labelled_draft" "$labelled_dialog" "$labelled_ambiguous" \
+            "$ambiguous_label" "$labelled_wrap" "$labelled_split" "$labelled_break"; do
+  wait_for_prompt "$pane" 'fixture footer'
+done
+
+state=$("$HERE/relay-pane.sh" --state "$labelled_dim")
+if [[ $state == idle-empty ]]; then
+  pass 'a labelled composer with a dim suggestion reports idle-empty'
+else
+  fail 'a labelled composer with a dim suggestion reports idle-empty' "got $state"
+fi
+expect_delivery 'relay submits and confirms delivery in a labelled composer' local "$labelled_dim" labelled-dim
+expect_delivery 'relay confirms wraps below a wide-character label' local "$labelled_wrap" labelled-aligned-wrap "$aligned_payload"
+expect_refusal 'real draft in a labelled composer refuses without typing' "$labelled_draft" 3 labelled-draft \
+  'real draft in the box, not typing'
+expect_refusal 'open dialog above a labelled composer refuses without typing' "$labelled_dialog" 1 labelled-open-dialog
+expect_refusal 'plain divider in a labelled draft is not a second composer' "$labelled_ambiguous" 3 labelled-ambiguous \
+  'cannot identify an available Claude Code composer'
+expect_refusal 'labelled divider in a labelled draft is not a second composer' "$ambiguous_label" 3 labelled-ambiguous-label \
+  'cannot identify an available Claude Code composer'
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$labelled_split" "$long_token") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/labelled-split-token.input" <(printf '%s' "$long_token"); then
+  pass 'a continuation inside a token in a labelled composer receives no Enter'
+else
+  fail 'a continuation inside a token in a labelled composer receives no Enter' "exit $relay_rc: $out"
+fi
+
+# The whole message fits exactly in the composer, despite the label's shorter string length.
+printf -v width_edge '%034d B' 0
+relay_rc=0
+out=$("$HERE/relay.sh" local "$labelled_break" "$width_edge") || relay_rc=$?
+if [[ $relay_rc -eq 3 ]] && cmp -s "$WORK/labelled-manual-break.input" <(printf '%s' "$width_edge"); then
+  pass 'an inserted newline at the display-width boundary receives no Enter'
+else
+  fail 'an inserted newline at the display-width boundary receives no Enter' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$staged_after_enter" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 4 ]] && cmp -s "$WORK/staged-after-enter.input" <(printf '%s\r' "$expected"); then
+  pass 'text still staged with another footer does not confirm delivery'
+else
+  fail 'text still staged with another footer does not confirm delivery' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$unrecognized_after_enter" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 4 ]] && cmp -s "$WORK/unrecognized-after-enter.input" <(printf '%s\r' "$expected"); then
+  pass 'staged text in an unrecognized composer does not confirm delivery'
+else
+  fail 'staged text in an unrecognized composer does not confirm delivery' "exit $relay_rc: $out"
+fi
+
+relay_rc=0
+out=$("$HERE/relay.sh" local "$old_echo" "$payload") || relay_rc=$?
+if [[ $relay_rc -eq 4 ]] && cmp -s "$WORK/old-echo.input" <(printf '%s\r' "$expected"); then
+  pass 'an earlier identical message does not confirm a fresh delivery'
+else
+  fail 'an earlier identical message does not confirm a fresh delivery' "exit $relay_rc: $out"
+fi
+
+finish_supervisor_test

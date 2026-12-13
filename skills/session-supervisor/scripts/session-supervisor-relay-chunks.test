@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname -- "$0")/session-supervisor-test-lib.sh"
+
+for length in 800 900 3000; do
+  fixture="burst-$length-wrap"
+  text=$(burst_text "$length")
+  pane=$(new_pane burst-wrap "$fixture" "$text")
+  wait_for_prompt "$pane" 'fixture footer'
+  expect_delivery "relay delivers a $length-character message through the burst-sensitive composer" \
+    local "$pane" "$fixture" "$text"
+done
+
+text=$(burst_text 201)
+pane=$(new_pane burst-delayed burst-delayed-wrap)
+wait_for_prompt "$pane" 'fixture footer'
+printf '%s %s\n' "$pane" "$(wc -l < "$WORK/sends")" > "$WORK/delayed-pane"
+expect_delivery 'relay waits for the first staged piece to redraw' \
+  local "$pane" burst-delayed-wrap "$text" 3
+rm "$WORK/delayed-pane"
+
+text=$(burst_text 900)
+pane=$(new_pane burst-wrap burst-semicolon-wrap)
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'relay preserves a semicolon at a piece boundary' local "$pane" burst-semicolon-wrap \
+  "${text:0:199};${text:200}"
+
+for fixture in burst-placeholder burst-dialog burst-border burst-copy-mode; do
+  pane=$(new_pane "$fixture" "$fixture" "$text")
+  wait_for_prompt "$pane" 'fixture footer'
+  want=3
+  typed=$text
+  if [[ $fixture != burst-placeholder ]]; then
+    typed=${text:0:200}
+  fi
+  if [[ $fixture == burst-dialog ]]; then
+    want=1
+  fi
+  sends=$(wc -l < "$WORK/sends")
+  relay_rc=0
+  out=$("$HERE/relay.sh" local "$pane" "$text") || relay_rc=$?
+  capture=$(tmux capture-pane -p -t "$pane")
+  if [[ $relay_rc -ne $want || $out != *'left in the composer'* ]]; then
+    fail "$fixture refuses and reports remaining text" "exit $relay_rc: $out"
+  elif ! cmp -s "$WORK/$fixture.input" <(printf '%s' "$typed"); then
+    fail "$fixture stops typing without Enter" 'the fixture received different keys than expected'
+  elif [[ $fixture == burst-placeholder && $capture != *'[Pasted text #1]'* ]]; then
+    fail "$fixture rejects a paste placeholder" 'the fixture did not show the paste placeholder'
+  elif [[ $fixture == burst-copy-mode && $(tmux display-message -p -t "$pane" '#{pane_in_mode}') != 1 ]]; then
+    fail "$fixture stops when tmux enters copy mode" 'the pane did not stay in copy mode'
+  elif [[ $fixture == burst-copy-mode && $(wc -l < "$WORK/sends") != "$((sends + 1))" ]]; then
+    fail "$fixture stops when tmux enters copy mode" 'the relay attempted to send keys into copy mode'
+  else
+    pass "$fixture refuses without Enter and reports remaining text"
+  fi
+done
+
+pane=$(new_pane burst-wrap burst-over-limit)
+wait_for_prompt "$pane" 'fixture footer'
+expect_refusal 'an over-limit relay refuses before typing' "$pane" 2 burst-over-limit \
+  'relay text exceeds the 3000-character limit' "$(burst_text 3001)"
+
+finish_supervisor_test

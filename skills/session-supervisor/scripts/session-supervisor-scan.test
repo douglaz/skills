@@ -1,0 +1,506 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname -- "$0")/session-supervisor-test-lib.sh"
+
+dialog=$(new_pane dialog dialog)
+clip_key=$(new_pane clip-key clip-key)
+wait_for_prompt "$dialog" 'Enter to select · Esc to cancel'
+wait_for_prompt "$clip_key" 'clipping fixture'
+
+python3 -I - "$projects/fixture" "$WORK/last-expected" <<'PY'
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+
+root, expected = map(Path, sys.argv[1:])
+now = dt.datetime.now(dt.timezone.utc)
+
+
+def assistant(hours, *content):
+    return {"type": "assistant", "entrypoint": "cli", "message": {"content": content},
+            "timestamp": (now - dt.timedelta(hours=hours)).isoformat()}
+
+
+def text(value):
+    return {"type": "text", "text": value}
+
+
+def transcript(session_id, name, *records):
+    records = ({"type": "custom-title", "customTitle": name}, *records)
+    (root / f"{session_id}.jsonl").write_text(
+        "".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records),
+        encoding="utf-8",
+    )
+
+
+question = "May I pick the fixture?"
+details = "Here are all the details.\nRead both lines."
+last = assistant(0.5, text(question), text(details))
+transcript("00000001", "asking", assistant(3, text("Earlier message")), last)
+expected.write_text(last["timestamp"] + "\n" + question + "\n" + details + "\n", encoding="utf-8")
+tool_call = {"type": "tool_use", "name": "fixture"}
+# Both files have fresh mtimes and old text. Only the tool calls differ in age.
+transcript("00000002", "stopped", assistant(3, text("Finished the fixture.")), assistant(2, tool_call))
+transcript("00000003", "working", assistant(3, text("Still on the fixture.")), assistant(0.25, tool_call))
+transcript("00000004", "clipped", assistant(0.75, text("May I " + "x" * 182 + " transcript@example.invalid?")))
+transcript("00000005", "uppercase", assistant(0.8, text("May I use NSEC1" + "QZ" * 29 + "?")))
+transcript("00000006", "adjacent", assistant(0.9, text("May I use nsec1" + "q" * 54 + "\nnsec1" + "AZQ" * 19 + "Z?")))
+noisy_key = "MJR" * 19 + "N"
+transcript("00000007", "overlap", assistant(0.9, text("May I use NSEC1" + noisy_key[:13] + "\n"
+                                                      + noisy_key[13:] + "\nSEC1 noise?")))
+PY
+
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 0 ]] &&
+   grep -Eq "^=== $dialog .* DIALOG$" <<< "$scan" &&
+   grep -Fxq '  [Q] Fixture question for <email>?' <<< "$scan" &&
+   grep -Fxq '  [D] Waiting on your decision about <npub>.' <<< "$scan" &&
+   grep -Eq '^  \[ASKS\] asking +last msg.*\(00000001\)$' <<< "$scan" &&
+   grep -Fxq '        > May I pick the fixture?' <<< "$scan" &&
+   grep -Fxq '        > May I use <nsec>?' <<< "$scan" &&
+   [[ "$scan" == *'clipping fixture'* && "$scan" != *KMQZKMQZ* &&
+      "$scan" != *'reader@example.invalid'* && "$scan" != *'npub1abcdefghijklmnopqrstuvwxyz02'* &&
+      "$scan" != *'abcdefghijklmnopqrstuvwxyz88'* && "$scan" != *'transcript@'* &&
+      "$scan" != *'NSEC1'* && "$scan" != *QVZQVZQVZ* && "$scan" != *AZQAZQAZQ* ]]; then
+  pass 'scan reports dialog, question, decision and transcript asks with masking'
+else
+  fail 'scan reports dialog, question, decision and transcript asks with masking' "exit $scan_rc: $scan"
+fi
+
+if [[ $scan_rc -eq 0 && "$scan" == *"Overlapping pane key <nsec>"* &&
+      "$scan" != *GYHGYHGYH* ]] &&
+   overlap=$(python3 -I "$HERE/idle-questions.py" "$projects") &&
+   grep -Fq '  [ASKS] overlap ' <<< "$overlap" &&
+   [[ "$overlap" != *MJRMJRMJR* ]]; then
+  pass 'overlapping prefixes do not expose a wrapped key in the pane or transcript'
+else
+  fail 'overlapping prefixes do not expose a wrapped key in the pane or transcript' 'a synthetic key fragment was exposed or its report was missing'
+fi
+
+printf 'remote fixture@host.invalid\n' > "$fleet"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 0 && "$scan" == *"Overlapping pane key <nsec>"* &&
+      "$scan" == *'clipping fixture'* && "$scan" != *KMQZKMQZ* &&
+      "$scan" != *GYHGYHGYH* && "$scan" != *MJRMJRMJR* ]] &&
+   grep -Fq '  [ASKS] overlap ' <<< "$scan"; then
+  pass 'the remote scan masks both panes and transcripts through the POSIX shell fixture'
+else
+  fail 'the remote scan masks both panes and transcripts through the POSIX shell fixture' "exit $scan_rc or synthetic key fragment exposed"
+fi
+
+printf 'unreachable unreachable.invalid\nlocal\n' > "$fleet"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 1 && "$scan" == *'fixture host unavailable'* && "$scan" == *'[ASKS] asking'* ]]; then
+  pass 'a failed host sets the scan exit while later hosts still report'
+else
+  fail 'a failed host sets the scan exit while later hosts still report' "exit $scan_rc: $scan"
+fi
+
+ssh_calls=$(wc -l < "$WORK/ssh.calls")
+scan_rc=0
+scan=$("$HERE/scan-round.sh" "$fleet" '1 hour' 2>&1) || scan_rc=$?
+if [[ $scan_rc -eq 2 && $(wc -l < "$WORK/ssh.calls") == "$ssh_calls" ]]; then
+  pass 'invalid HOURS refuses before starting ssh'
+else
+  fail 'invalid HOURS refuses before starting ssh' "exit $scan_rc: $scan"
+fi
+
+idle_rc=0
+idle=$(python3 -I "$HERE/idle-questions.py" "$projects") || idle_rc=$?
+stopped=$(grep -A1 '^  \[STOPPED\] stopped ' <<< "$idle" || true)
+if [[ $idle_rc -eq 0 && "$stopped" == *$'\n        ends: Finished the fixture.' ]] &&
+   grep -Eq '^  \[idle\] working +last msg.*\(00000003\)$' <<< "$idle"; then
+  pass 'transcript quiet uses assistant records despite fresh mtimes and prints STOPPED ends'
+else
+  fail 'transcript quiet uses assistant records despite fresh mtimes and prints STOPPED ends' "exit $idle_rc: $idle"
+fi
+
+last_rc=0
+python3 -I "$HERE/last-message.py" "$projects" 00000001 > "$WORK/last-actual" || last_rc=$?
+if [[ $last_rc -eq 0 ]] && cmp -s "$WORK/last-actual" "$WORK/last-expected"; then
+  pass 'last-message prints the complete last assistant message'
+else
+  fail 'last-message prints the complete last assistant message' "exit $last_rc: $(cat "$WORK/last-actual")"
+fi
+
+python3 -I - "$projects/fixture" "$WORK" <<'PY'
+import datetime as dt
+import json
+import os
+import sys
+from pathlib import Path
+
+project, work = map(Path, sys.argv[1:])
+now = dt.datetime.now(dt.timezone.utc)
+wrapped_key = "QZ" * 29
+wrapped_keys = ["nsec1" + wrapped_key[:10] + separator + wrapped_key[10:]
+                for separator in ("\n", "\r\n", "\r", "\v", "\f", "\u200b")]
+wrapped_keys.append("n\u2060s\u00adec1" + wrapped_key[:10] + "-" + wrapped_key[10:])
+secret_cwd = "/".join(("/fixture/reader@example.invalid", "nsec1" + "q" * 58, *wrapped_keys))
+
+
+def record(kind, minutes=30, **fields):
+    timestamp = (now - dt.timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
+    return {"type": kind, "timestamp": timestamp, "entrypoint": "sdk-cli", **fields}
+
+
+tool_result = record("user", message={"content": [
+    {"type": "tool_result", "content": "STALLED_PRIVATE_RESULT"},
+]})
+prompt = record("user", message={"content": "STALLED_PRIVATE_PROMPT"})
+finished = record("assistant", message={"content": [
+    {"type": "text", "text": "STALLED_PRIVATE_TEXT"},
+]})
+tool_call = record("assistant", message={"content": [
+    {"type": "tool_use", "input": {"value": "STALLED_PRIVATE_INPUT"}},
+]})
+assistant_error = record("assistant", 5, isApiErrorMessage=True, message={"content": [
+    {"type": "text", "text": "STALLED_PRIVATE_API_MESSAGE"},
+]})
+ended = record("cost-state")
+attachment = record("attachment", attachment={"text": "STALLED_PRIVATE_ATTACHMENT"})
+
+
+def retry(minutes, wait):
+    return record("system", minutes, subtype="api_error", retryInMs=wait,
+                  error={"status": 429, "message": "STALLED_PRIVATE_RETRY", "formatted": "STALLED_PRIVATE_FORMATTED"})
+
+
+def write(file, minutes, *records):
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(''.join(json.dumps(item) + '\n' for item in records) + '{truncated\n', encoding="utf-8")
+    mtime = now.timestamp() - minutes * 60
+    os.utime(file, (mtime, mtime))
+
+
+def call(message_id, tool_id):
+    return record("assistant", message={"id": message_id, "content": [
+        {"type": "tool_use", "id": tool_id, "input": {"value": "STALLED_PRIVATE_INPUT"}},
+    ]})
+
+
+def result(tool_id):
+    return record("user", message={"content": [
+        {"type": "tool_result", "tool_use_id": tool_id, "content": "STALLED_PRIVATE_RESULT"},
+    ]})
+
+
+parallel_calls = (
+    call("earlier-message", "earlier-tool"),
+    call("parallel-message", "first-tool"),
+    {**finished, "message": {**finished["message"], "id": "parallel-message"}},
+    call("parallel-message", "second-tool"),
+)
+partial_results = (*parallel_calls, result("earlier-tool"), result("second-tool"))
+all_results = (*partial_results, result("first-tool"), attachment)
+
+write(project / "pending.jsonl", 35, {**tool_result, "cwd": "/fixture/work"}, attachment)
+write(project / "parent.jsonl", 7, record("attachment", entrypoint="cli"))
+write(project / "parent/subagents/agent-child.jsonl", 40,
+      {**tool_result, "entrypoint": "cli", "cwd": "/fixture/child"})
+write(project / "parallel-working.jsonl", 35, *partial_results)
+write(project / "parallel-pending.jsonl", 35, *all_results)
+write(project / "pending-prompt.jsonl", 35, *parallel_calls, prompt)
+write(project / "parent/subagents/agent-parallel-working.jsonl", 40, *partial_results)
+write(project / "parent/subagents/agent-parallel-pending.jsonl", 40, *all_results)
+write(project / "retry.jsonl", 0, retry(90, 21600000), finished, retry(27, 21600000),
+      record("system", 15, subtype="turn_duration"), retry(0, 13300000), record("api-request", 0))
+write(project / "assistant-error.jsonl", 0, assistant_error)
+write(project / "finished.jsonl", 35, prompt, finished)
+write(project / "ended-pending.jsonl", 35, prompt, ended, attachment)
+write(project / "ended-retry.jsonl", 0, retry(0, 13300000), ended, attachment)
+write(project / "working.jsonl", 35, tool_result, tool_call)
+write(project / "recovered.jsonl", 35, retry(40, 13300000), finished)
+write(project / "too-old.jsonl", 13 * 60, retry(13 * 60, 13300000))
+write(project / "interactive.jsonl", 35, {**tool_result, "entrypoint": "cli"})
+write(project / "recent-user.jsonl", 5, prompt)
+write(project / "masked-local.jsonl", 30, {**prompt, "cwd": secret_cwd})
+write(work / "remote-home/.claude/projects/fixture/masked-remote.jsonl", 30, {**prompt, "cwd": secret_cwd})
+
+outside = work / "outside"
+write(outside / "leaked.jsonl", 30, prompt)
+(project / "linked-file.jsonl").symlink_to(outside / "leaked.jsonl")
+(project.parent / "linked-project").symlink_to(outside, target_is_directory=True)
+PY
+
+stalled_rc=0
+stalled=$(python3 -I - "$projects" < "$HERE/stalled-sessions.py") || stalled_rc=$?
+if [[ $stalled_rc -eq 0 ]]; then
+  pass 'the detector runs with its program on stdin and defaults'
+else
+  fail 'the detector runs with its program on stdin and defaults' "exit $stalled_rc"
+fi
+
+expect_stalled() {
+  local name=$1 pattern=$2
+  if grep -Eq -- "$pattern" <<< "$stalled"; then
+    pass "$name"
+  else
+    fail "$name" 'expected routing row missing'
+  fi
+}
+
+expect_stalled 'quiet headless tool result remains pending after unrelated and malformed records' \
+  '^  \[request pending\] age=35\.[0-9]m cwd="/fixture/work" session="pending" last=user$'
+expect_stalled 'quiet subagent tool result reports its parent ID and write age' \
+  '^  \[request pending\] age=40\.[0-9]m cwd="/fixture/child" agent="child" parent="parent" parent_age=7\.[0-9]m last=user$'
+expect_stalled 'quiet headless result reports pending once every sibling result arrives' \
+  '^  \[request pending\] age=35\.[0-9]m cwd="fixture" session="parallel-pending" last=user$'
+expect_stalled 'quiet subagent result reports pending once every sibling result arrives' \
+  '^  \[request pending\] age=40\.[0-9]m cwd="fixture" agent="parallel-pending" parent="parent" parent_age=7\.[0-9]m last=user$'
+expect_stalled 'quiet prompt reports pending even after a tool call' \
+  '^  \[request pending\] age=35\.[0-9]m cwd="fixture" session="pending-prompt" last=user$'
+expect_stalled 'fresh retry reports the first retry in the current run and the latest wait' \
+  '^  \[limit retry\] age=27\.[0-9]m retry_in=221\.7m cwd="fixture" session="retry" last=system/api_error$'
+expect_stalled 'fresh marked assistant error reports a retry without an announced wait' \
+  '^  \[limit retry\] age=5\.[0-9]m cwd="fixture" session="assistant-error" last=assistant$'
+
+for excluded in finished ended-pending ended-retry working recovered too-old interactive recent-user linked-file leaked; do
+  if grep -Fq "session=\"$excluded\"" <<< "$stalled"; then
+    fail "detector excludes $excluded" 'unexpected routing row'
+  else
+    pass "detector excludes $excluded"
+  fi
+done
+
+for route in session agent; do
+  if grep -Fq "$route=\"parallel-working\"" <<< "$stalled"; then
+    fail "detector excludes $route with an outstanding sibling tool" 'unexpected routing row'
+  else
+    pass "detector excludes $route with an outstanding sibling tool"
+  fi
+done
+
+if [[ $stalled != *STALLED_PRIVATE_* ]]; then
+  pass 'detector output omits message text, tool inputs and results, and retry error text'
+else
+  fail 'detector output omits message text, tool inputs and results, and retry error text' 'private fixture text was printed'
+fi
+
+if [[ $stalled == *'cwd="/fixture/<email>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>" session="masked-local"'* &&
+      $stalled != *'reader@example.invalid'* && $stalled != *'nsec1qqqq'* && $stalled != *QZQZQZ* ]]; then
+  pass 'the standalone detector masks routing secrets before printing'
+else
+  fail 'the standalone detector masks routing secrets before printing' 'redacted row missing or synthetic routing secret exposed'
+fi
+
+stalled_rc=0
+stalled=$(python3 -I "$HERE/stalled-sessions.py" "$projects" 1 0.2) || stalled_rc=$?
+if [[ $stalled_rc -eq 0 ]]; then
+  expect_stalled 'custom MINUTES includes a quiet prompt that the default excludes' \
+    '^  \[request pending\] age=5\.[0-9]m cwd="fixture" session="recent-user" last=user$'
+else
+  fail 'custom MINUTES includes a quiet prompt that the default excludes' "exit $stalled_rc"
+fi
+if [[ $stalled_rc -eq 0 && $stalled != *'session="pending"'* ]]; then
+  pass 'custom HOURS excludes a transcript beyond the lookback'
+else
+  fail 'custom HOURS excludes a transcript beyond the lookback' "exit $stalled_rc or unexpected routing row"
+fi
+
+for argc_fixture in missing-root negative-minutes nonnumeric-hours; do
+  case "$argc_fixture" in
+    missing-root) args=("$WORK/no-projects") ;;
+    negative-minutes) args=("$projects" -1) ;;
+    nonnumeric-hours) args=("$projects" 20 invalid) ;;
+  esac
+  stalled_rc=0
+  python3 -I "$HERE/stalled-sessions.py" "${args[@]}" > "$WORK/stalled-$argc_fixture.out" 2>&1 || stalled_rc=$?
+  if [[ $stalled_rc -eq 2 ]]; then
+    pass "detector rejects $argc_fixture"
+  else
+    fail "detector rejects $argc_fixture" "expected exit 2, got $stalled_rc"
+  fi
+done
+
+visible_retry=$(new_pane limit-retry limit-retry)
+old_retry=$(new_pane retry-scrollback retry-scrollback)
+split_retry=$(new_pane retry-split-rows retry-split-rows)
+wait_for_prompt "$visible_retry" 'retry fixture ready'
+wait_for_prompt "$old_retry" 'fixture footer'
+wait_for_prompt "$split_retry" 'retry fixture ready'
+
+stalled_section() {
+  awk -v heading="##### $1: stalled sessions" '/^##### / { section = ($0 == heading) } section'
+}
+
+brief_section() {
+  awk -v heading="##### $1: manager briefs" '/^##### / { section = ($0 == heading) } section'
+}
+
+briefs="$WORK/local-briefs"
+remote_briefs="$WORK/remote-briefs"
+small="$briefs/compressed/small-manager-copy/manager-brief.md"
+limit="$briefs/limit-manager/manager-brief.md"
+large="$remote_briefs/large-manager/manager-brief.md"
+old="$briefs/old-manager/manager-brief.md"
+ordinary="$briefs/ordinary/manager-brief.md"
+nested="$briefs/nesting-manager/subfolder/manager-brief.md"
+outside="$briefs/fast/outside-manager/manager-brief.md"
+for brief in "$small" "$limit" "$large" "$old" "$ordinary" "$nested" "$outside"; do
+  mkdir -p "$(dirname "$brief")"
+  printf 'BRIEF_CONTENT_FIXTURE\n' > "$brief"
+done
+truncate -s 32768 "$limit"
+truncate -s 32769 "$large"
+touch -d '167 hours ago' "$small"
+touch -d '169 hours ago' "$old"
+
+printf 'local\nremote stalled@host.invalid\n' > "$fleet"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+local_brief_rows=$(brief_section local <<< "$scan")
+remote_brief_rows=$(brief_section remote <<< "$scan")
+if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=22 \"$small\"" <<< "$local_brief_rows"; then
+  pass 'the local round lists a recent small brief under compressed with its byte size'
+else
+  fail 'the local round lists a recent small brief under compressed with its byte size' "exit $scan_rc or brief row differs"
+fi
+if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=32768 \"$limit\"" <<< "$local_brief_rows"; then
+  pass 'a brief at 32768 bytes in a legacy manager folder is listed without a flag'
+else
+  fail 'a brief at 32768 bytes in a legacy manager folder is listed without a flag' "exit $scan_rc or brief row differs"
+fi
+if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=32769 \"$large\" BRIEF_LARGE" <<< "$remote_brief_rows" &&
+   [[ $(grep -c '^  BRIEF .* BRIEF_LARGE$' <<< "$scan") -eq 1 ]]; then
+  pass 'only the oversized brief is marked and it is listed on its remote machine'
+else
+  fail 'only the oversized brief is marked and it is listed on its remote machine' "exit $scan_rc or oversized brief flag differs"
+fi
+if [[ $scan_rc -eq 0 && $local_brief_rows != *"$old"* ]]; then
+  pass 'the round omits briefs modified more than seven days ago'
+else
+  fail 'the round omits briefs modified more than seven days ago' "exit $scan_rc or old brief was listed"
+fi
+if [[ $scan_rc -eq 0 && $local_brief_rows != *"$ordinary"* &&
+      $local_brief_rows != *"$nested"* && $local_brief_rows != *"$outside"* ]]; then
+  pass 'the round omits briefs outside direct manager folders under the two roots'
+else
+  fail 'the round omits briefs outside direct manager folders under the two roots' "exit $scan_rc or out-of-scope brief was listed"
+fi
+
+race_rc=0
+race_rows=$(python3 -I - "$HERE/manager-brief-sizes.py" "$WORK/brief-races" <<'PY'
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from runpy import run_path
+import sys
+from unittest.mock import patch
+
+scan = run_path(sys.argv[1])["main"]
+sandbox = Path(sys.argv[2])
+root = sandbox / "root"
+compressed = root / "compressed"
+swapped = root / "swapped-manager"
+retained = root / "retained-manager"
+outside = sandbox / "outside"
+outside_manager = outside / "outside-root-manager"
+for directory in (compressed, swapped, retained, outside_manager):
+    directory.mkdir(parents=True)
+for directory in (retained, outside, outside_manager):
+    (directory / "manager-brief.md").write_text("x")
+
+
+class SwapAfterDirectoryCheck:
+    def __init__(self, entry):
+        self.entry = entry
+
+    def __getattr__(self, name):
+        return getattr(self.entry, name)
+
+    def is_dir(self, *, follow_symlinks):
+        is_directory = self.entry.is_dir(follow_symlinks=follow_symlinks)
+        if is_directory and self.entry.name == swapped.name:
+            swapped.rename(root / "moved-folder")
+            swapped.symlink_to(outside, target_is_directory=True)
+        return is_directory
+
+
+scandir = os.scandir
+
+
+@contextmanager
+def swap_before_listing(path):
+    if not compressed.is_symlink():
+        compressed.rename(root / "moved-root")
+        compressed.symlink_to(outside, target_is_directory=True)
+    with scandir(path) as entries:
+        yield (SwapAfterDirectoryCheck(entry) for entry in entries)
+
+
+with patch.object(os, "scandir", swap_before_listing):
+    sys.exit(scan(str(root)))
+PY
+) || race_rc=$?
+if [[ $race_rc -eq 0 && $race_rows == *'/retained-manager/manager-brief.md'* &&
+      $race_rows != *'/swapped-manager/manager-brief.md'* && $race_rows != *'/outside-root-manager/manager-brief.md'* ]]; then
+  pass 'brief discovery stays in scope when a root or manager folder is replaced by a symlink'
+else
+  fail 'brief discovery stays in scope when a root or manager folder is replaced by a symlink' "exit $race_rc or unexpected rows: $race_rows"
+fi
+
+for machine in local remote; do
+  section=$(stalled_section "$machine" <<< "$scan")
+  if [[ $scan_rc -eq 0 && "$section" == *"##### $machine: stalled sessions"* &&
+        "$section" == *"cwd=\"/fixture/<email>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>/<nsec>\" session=\"masked-$machine\" last=user"* &&
+        "$section" != *'reader@example.invalid'* && "$section" != *'nsec1qqqq'* && "$section" != *QZQZQZ* ]]; then
+    pass "$machine stalled-session section reports its detector rows with masking"
+  else
+    fail "$machine stalled-session section reports its detector rows with masking" "exit $scan_rc or masked row missing"
+  fi
+done
+section=$(stalled_section remote <<< "$scan")
+if grep -Fxq 'fixture transport <email> <nsec>' <<< "$section" &&
+   [[ $section != *'reader@example.invalid'* && $section != *'nsec1qqqq'* ]]; then
+  pass 'the stalled-session section also masks transport stderr'
+else
+  fail 'the stalled-session section also masks transport stderr' 'redacted transport notice missing or synthetic secret exposed'
+fi
+
+if grep -Eq "^=== $visible_retry .* STALL$" <<< "$scan"; then
+  pass 'scan marks a visible limit retry case-insensitively'
+else
+  fail 'scan marks a visible limit retry case-insensitively' 'pane flag missing'
+fi
+if tmux capture-pane -p -t "$old_retry" -S - > "$WORK/retry-scrollback.out" &&
+   grep -Fxq 'Usage LIMIT Reached · RETRYING IN 3 hours' "$WORK/retry-scrollback.out" &&
+   grep -Eq "^=== $old_retry " <<< "$scan" &&
+   ! grep -Eq "^=== $old_retry .* STALL$" <<< "$scan"; then
+  pass 'scan ignores a retry quoted in scrollback above the visible pane'
+else
+  fail 'scan ignores a retry quoted in scrollback above the visible pane' 'scrollback fixture or pane status incorrect'
+fi
+if grep -Eq "^=== $split_retry " <<< "$scan" &&
+   ! grep -Eq "^=== $split_retry .* STALL$" <<< "$scan"; then
+  pass 'scan requires both retry phrases on the same row'
+else
+  fail 'scan requires both retry phrases on the same row' 'split retry pane status incorrect'
+fi
+
+printf 'broken no-projects.invalid\nlocal\n' > "$fleet"
+mkdir "$WORK/empty-host"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 1 ]] &&
+   grep -Fxq 'cannot read PROJECTS_DIR' <<< "$(stalled_section broken <<< "$scan")" &&
+   grep -Fq 'session="masked-local"' <<< "$(stalled_section local <<< "$scan")"; then
+  pass 'a failing detector sets the scan exit while later machines still report'
+else
+  fail 'a failing detector sets the scan exit while later machines still report' "exit $scan_rc or expected sections missing"
+fi
+
+rm -- "$fleet"
+scan_rc=0
+scan=$("$HERE/scan-round.sh") || scan_rc=$?
+if [[ $scan_rc -eq 2 ]]; then
+  pass 'scan without a fleet file exits 2'
+else
+  fail 'scan without a fleet file exits 2' "exit $scan_rc: $scan"
+fi
+
+finish_supervisor_test
