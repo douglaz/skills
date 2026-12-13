@@ -41,7 +41,14 @@ STUB
 cat > "$WORK/fl/launch-unit.sh" <<'STUB'
 #!/usr/bin/env bash
 . "$(dirname "$0")/deadline.sh"
-log_launch() { echo "$*" >> "$FIX/launches"; }
+log_launch() {
+  echo "$*" >> "$FIX/launches"
+  for arg; do
+    if [[ "$arg" == "$FASTLANE_TIMED_PROMPT"* ]]; then
+      printf '%s\n' "$arg" > "$2/prompt"
+    fi
+  done
+}
 run_with_prompt_deadline log_launch "$@"
 STUB
 # The review stub logs a launch like the launcher; its seat-list check is fastlane's real one.
@@ -579,6 +586,30 @@ review_candidate
 sm_close commit; check "an uninitialized submodule does not block" 'committed'
 
 echo "session launcher"
+check_session_prompt() {
+  local prompt=$1 turn=$2 fastlane=$3
+  check "$turn keeps the work boundary" \
+    '[[ "$prompt" == *"Work only in $FIX/wt and under $FIX/pkt."* ]]'
+  check "$turn keeps the commit, push, deploy, branch, stash, reset and tracker boundaries" \
+    '[[ "$prompt" == *"Do not commit, push, deploy, change branches, stash, reset or write any issue tracker."* ]]'
+  check "$turn forbids lowering a reviewer rating" \
+    '[[ "$prompt" == *"Never lower a reviewer'"'"'s P0/P1 yourself."* ]]'
+  check "$turn points to the full skill and its Session rules" \
+    '[[ "$prompt" == *"Read $HERE/../SKILL.md in full before working and follow its Session rules section,"* ]]'
+  check "$turn uses the fixed review template from the selected fastlane copy" \
+    '[[ "$prompt" == *"using $fastlane/../references/prompts.md as the fixed review template."* ]]'
+}
+
+fixed_first_turn_words() {
+  local fixed=$1 value
+  for value in "$FIX/pkt/task.md" "$FIX/wt" "$FIX/pkt" "$HERE/../SKILL.md" "$HERE/review.sh" \
+      "$WORK/fl/../references/prompts.md" \
+      'opus sol grok neon' 'grok and neon' '(opus sol)' '2026-01-01T06:00:00Z' 21600; do
+    fixed=${fixed//" $value"/}
+  done
+  printf '%s\n' "$fixed" | wc -w
+}
+
 new_fix
 echo task > "$FIX/pkt/task.md"; rm "$FIX/pkt/meter-start" "$FIX/pkt/base"
 echo dirty > "$FIX/wt/src/a.txt"
@@ -591,25 +622,14 @@ check "the session runs sol at effort high" 'sed -n 1p "$FIX/launches" | grep -q
 check "turn timeout permits implementation and review rounds" 'grep -q "21600 .* exec" "$FIX/launches"'
 check "codex first turn sees the default six-hour deadline" \
   'grep -Fq "This turn is stopped at 2026-01-01T06:00:00Z, 21600 seconds after it started" "$FIX/launches"'
-check "session owns review launch, judgment and repairs and continues without polling" 'grep -q "review.sh $FIX/pkt .*Continue authorized independent work after launch.*Never poll or wait on a reader, judge or bot.*Judge every finding, repair eligible P0/P1 and re-review" "$FIX/launches"'
-check "session receives exact fixed-template source and skill rules" 'grep -q "Read .*SKILL.md for the review and wait rules, and read $WORK/fl/../references/prompts.md for the exact fixed review template" "$FIX/launches"'
-check "session receives the fresh retry command and reads units from the current output" 'grep -q -- "review.sh $FIX/pkt --out <fresh-output> --tag <fresh-tag>.*Use only the current launch.s recorded unit and exit paths" "$FIX/launches"'
-check "session stops early only for a named obstacle, never for remaining work" 'grep -q "End the turn early only for a named obstacle.*Work that merely remains is not an obstacle" "$FIX/launches"'
-check "session reviews only a complete candidate" 'grep -q "Review only a complete candidate.*Once the candidate is complete, write the review brief" "$FIX/launches"'
-check "session hands off a pending review and resumes without launching duplicates" \
-  'grep -Fq "If review is pending and no independent work remains, write a Review pending line in $FIX/pkt/handoff.md with the launch output folder, unit names, exit paths and snapshot id. End with HANDOFF: partial. The assistant waits outside the turn and resumes this same session when the required readers end. If only extras are pending, the assistant resumes when those extras end. On resume collect the recorded answers without launching duplicates." "$FIX/launches"'
-check "task and resume templates carry the same pending-review rules" \
-  'template=$HERE/../references/prompts.md
-   grep -q "poll for a reader, judge or bot in a development turn" "$template" &&
-   grep -q "For a pending review, collect the recorded readers before launching a new round." "$template" &&
-   grep -q "pending review, write a Review pending line with the output folder, unit names, exit paths and" "$template" &&
-   ! grep -Eq "wait on every|call and wait on reviewers|Collect and judge every required reader|judge their findings in this turn" "$template"'
-check "without FASTLANE_SEATS the prompt names the default seats, never astra or fable" \
-  'grep -Fq "run $HERE/review.sh $FIX/pkt opus sol grok neon (it probes grok and neon)" "$FIX/launches" &&
-   grep -Fq "This packet'"'"'s review seats are opus sol grok neon. Name them on every review.sh launch" "$FIX/launches" &&
-   grep -Fq "Start judging when the required seats answer (opus sol)." "$FIX/launches" &&
-   grep -Fq "Read answers from grok and neon as they arrive. Judge every launched extra before the next review launch or the final handoff. Reopen and rewrite the round" "$FIX/launches" &&
-   grep -Fq "The failed-seat rule needs at least two of the seated ones among opus, astra and sol (opus sol) to answer." "$FIX/launches"'
+PROMPT=$(cat "$FIX/pkt/turns/1/session/prompt")
+check "the first turn reads the whole task before starting" \
+  '[[ "$PROMPT" == "Read the task file $FIX/pkt/task.md in full before doing anything, then do exactly what it says."* ]]'
+check "the Codex first-turn prompt has under 300 fixed words" \
+  '[[ -n "$PROMPT" ]] && [ "$(fixed_first_turn_words "$PROMPT")" -lt 300 ]'
+check "without FASTLANE_SEATS the prompt names the default seats and required waits" \
+  '[[ "$PROMPT" == *"run $HERE/review.sh $FIX/pkt opus sol grok neon (it probes grok and neon)"* &&
+     "$PROMPT" == *"This packet'"'"'s review seats are opus sol grok neon. Name them on every review.sh launch, after --out and --tag, except a failed seat'"'"'s one retry, which names only that seat. Start judging when the required seats answer (opus sol)."* ]]'
 echo note > "$FIX/note.md"
 sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; check "refuses a resume while the last turn has no exit file" "[ $? = 3 ]"
 mkdir -p "$FIX/pkt/turns/1/session"; echo "success exited 0" > "$FIX/pkt/turns/1/session/exit"
@@ -620,25 +640,11 @@ env CFASTLANE_TIMEOUT=1200 sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /de
 check "a later turn resumes the same session as a new unit" "[ $RC = 0 ] && sed -n 2p '$FIX/launches' | grep -q '^cfl-p1-s2 .* exec --color never resume abc-123 '"
 check "codex resume sees a fresh deadline from the current timeout override" \
   'sed -n 2p "$FIX/launches" | grep -q "timeout 1200 .*This turn is stopped at 2026-01-01T00:30:00Z, 1200 seconds after it started"'
-check "resume retains review ownership and the fixed-brief guard" 'sed -n 2p "$FIX/launches" | grep -q "write the review brief from the fixed fastlane template.*Judge every finding"'
-check "resume retains the early-stop and complete-candidate rules" 'sed -n 2p "$FIX/launches" | grep -q "End the turn early only for a named obstacle.*Review only a complete candidate"'
-
 for turn in 1 2; do
-  PROMPT=$(sed -n "${turn}p" "$FIX/launches")
+  PROMPT=$(cat "$FIX/pkt/turns/$turn/session/prompt")
   CODEX_PROMPTS[turn]=$PROMPT
+  check_session_prompt "$PROMPT" "Codex turn $turn" "$WORK/fl"
   check "turn $turn runs whole named checks with other tests suspended" '[[ "$PROMPT" == *"Run every check the task names as required, in full, including its tests. That is never a reason to stop. Other tests are suspended"* && "$PROMPT" == *"For standalone builds, compile only what the task says gets deployed"* ]]'
-  check "turn $turn counts each stage and live retry separately" '[[ "$PROMPT" == *"three for product code, two for test tooling and two for tests-back"* && "$PROMPT" == *"Count each separately committed stage from one, retaining the count across resumes in the stage. Start at one after a failed live test."* ]]'
-  check "turn $turn hands off capped findings and repairs exceptions" '[[ "$PROMPT" == *"At the cap, put every open finding in $FIX/pkt/followups.md"* && "$PROMPT" == *"Keep P0/P1 at their own priorities with the review-followup label and mark them [cap]. Findings touching money, data loss, machine deletion, secrets, broken core function or a check that can pass when it should fail still get a fix and another round."* ]]'
-  check "turn $turn has the same-user tampering rule beside the cap exceptions" \
-    '[[ "$PROMPT" == *"still get a fix and another round. A finding that requires the author session, running as the same user, to deliberately rewrite, swap or restore files it can write is P2 by default (rate accidental paths on their merits), always gets a P2 bead naming the tamper, may be fixed only when the defense is cheap and in scope, and is exempt from the extra fix and round for a check that can pass when it should fail. Write all follow-ups"* ]]'
-  check "turn $turn sends a proposed P0/P1 lowering to the assistant" '[[ "$PROMPT" == *"Never lower a reviewer"*"P0/P1 yourself: end the turn with the proposed lowering and its file:line evidence. The assistant may settle a lowering that carries file:line evidence in a resume note, without the owner, or take it to the owner; without that evidence it goes to the owner."* && "$PROMPT" != *"P0/P1 without the owner"* ]]'
-  check "turn $turn applies the assistant's overrule of a rating" '[[ "$PROMPT" == *"The assistant reads $FIX/pkt/judgement.md and may overrule any rating in a resume note; apply its rating as given"* ]]'
-  check "turn $turn finishes independent work before relaying owner calls" '[[ "$PROMPT" == *"finish independent work, look ahead for other owner decisions and report all calls together with a recommendation and evidence for each."* ]]'
-  check "turn $turn routes contradictions and runs a baseline before proposing changes" '[[ "$PROMPT" == *"Send contradictions within the packet brief, including task versus live-test instructions, to the assistant. Record preexisting gaps or defects in the handoff and continue. Before proposing a requirement change, run a baseline"* ]]'
-  check "turn $turn reads the notes before each review, repair and handoff" '[[ "$PROMPT" == *"Read $FIX/pkt/notes.md if present before each review round, before each repair and before writing the handoff."* ]]'
-  check "turn $turn uses the fixed follow-up entry format" '[[ "$PROMPT" == *"Write all follow-ups in the fixed entry format in $WORK/fl/../references/prompts.md."* ]]'
-  check "turn $turn uses fresh output for the first review of a new stage" '[[ "$PROMPT" == *"for each new launch, including a new stage"*"first round or a seat retry. Use a fresh output directory and tag."* ]]'
-  check "turn $turn records check evidence before opening each review" '[[ "$PROMPT" == *"Before each review, put the current candidate"*"required check commands and exits in $FIX/pkt/handoff.md. Refresh checks a repair can affect before re-review."* ]]'
 done
 check "resume rereads corrected packet files" '[[ "$PROMPT" == *"the current $FIX/pkt/task.md in full. Re-read any corrected packet files the note names"* ]]'
 mkdir -p "$FIX/pkt/turns/2/session"; echo "success exited 0" > "$FIX/pkt/turns/2/session/exit"
@@ -651,10 +657,10 @@ check "a complete tests-back run at the clean accepted commit skips review and c
    grep -Fq "is complete, HEAD matches" "$HERE/../SKILL.md" &&
    grep -Fq -- "git status --porcelain --untracked-files=all --ignore-submodules=none" "$HERE/../SKILL.md" &&
    grep -Fq "finish the handoff without a new review or close" "$HERE/../SKILL.md"'
-check "the launcher, task and resume note honor the tests-back exception" \
-  '[[ "$PROMPT" == *"If completing tests-back with the no-change handoff above, skip these review steps."* ]] &&
-   grep -Fq "review it unless the tests-back no-change" "$HERE/../references/prompts.md" &&
-   grep -Fq "unless the tests-back no-change handoff applies" "$HERE/../references/prompts.md"'
+check "task and resume templates point to Session rules" \
+  'grep -Fq "[cfastlane'"'"'s Session rules](../SKILL.md#session-rules)" "$HERE/../references/prompts.md" &&
+   grep -Fq "Replace the task template'"'"'s stopping and owner-call instructions in Handoff" "$HERE/../references/prompts.md" &&
+   grep -Fxq "Follow cfastlane'"'"'s Session rules for the next step." "$HERE/../references/prompts.md"'
 check "tests-back keeps tests on across every resume" 'grep -Fq "on every resume within tests-back" "$HERE/../SKILL.md"'
 check "every session turn uses the filter-aware wait" 'grep -Fq "Wait for each session turn with" "$HERE/../SKILL.md" && grep -Fq -- "--wait <deadline_seconds> PKT/turns/N/session" "$HERE/../SKILL.md"'
 
@@ -703,8 +709,9 @@ check "CFASTLANE_ENGINE=claude starts one Opus session at effort high with a fre
   '[ "$RC" = 0 ] && [ "$(wc -l < "$FIX/launches")" = 1 ] && [[ "$SID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]] &&
    [[ "$L" == "cfl-p1-s1 $FIX/pkt/turns/1/session --stdout $FIX/pkt/turns/1/session/answer.md -- /bin/sh -c "*" $SID "*" -u CLAUDE_CODE_AUTO_COMPACT_WINDOW BASH_MAX_TIMEOUT_MS=3600000 "*"timeout 21600 "*"claude -p Read the task file $FIX/pkt/task.md"*" --session-id $SID --model claude-opus-5-5 --effort high --dangerously-skip-permissions --strict-mcp-config --mcp-config"* ]]'
 check "the claude session keeps its transcript and the long-session cache" '[[ "$L" != *"--no-session-persistence"* && "$L" != *"CLAUDE_CODE_PROMPT_CACHE_TTL"* && "$L" != *" exec --color"* ]]'
-check "the claude session gets the same review-owning prompt" '[[ "$L" == *"End the turn early only for a named obstacle"*"Review only a complete candidate"*"Judge every finding, repair eligible P0/P1 and re-review"* ]]'
-check "the claude session is told to follow the project's AGENTS.md" '[[ "$L" == *"Read and follow every AGENTS.md from the repository root down to $FIX/wt."* ]]'
+PROMPT=$(cat "$FIX/pkt/turns/1/session/prompt")
+check "the Claude first-turn prompt has under 300 fixed words" \
+  '[[ -n "$PROMPT" ]] && [ "$(fixed_first_turn_words "$PROMPT")" -lt 300 ]'
 check "the first turn records its engine" '[ "$(cat "$FIX/pkt/turns/1/session/engine")" = claude ]'
 
 # Run the launched command for real, with a stub claude, to see the wrapper record the session id.
@@ -751,20 +758,98 @@ check "a resume without CFASTLANE_ENGINE resumes the same claude session" \
 check "Claude resume sees a fresh deadline from the hexadecimal timeout override" \
   'sed -n 2p "$FIX/launches" | grep -q "timeout 0x4b0 .*This turn is stopped at 2026-01-01T00:30:00Z, 0x4b0 seconds after it started"'
 CLAUDE_PROMPTS=([1]="$(sed -n 1p "$FIX/claude-args")" [2]="$R")
-LONG_WAIT_SENTENCE="While waiting on a required check or other job that may block the turn, ask your command tool for its longest supported single wait on each call."
-CAP_HANDOFF_SENTENCES="When the round cap leaves one or more P0/P1 open, end the handoff with 'HANDOFF: complete, N P0/P1 left open at the round cap', where N is the number of [cap] entries you wrote to followups.md for that cap. Use 'HANDOFF: complete' for other complete handoffs and 'HANDOFF: partial' for partial handoffs."
 for turn in 1 2; do
-  problem="If the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), append one line per problem to $FIX/pkt/problems.md and keep going, naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."
+  check_session_prompt "${CLAUDE_PROMPTS[turn]}" "Claude turn $turn" "$WORK/flx"
   backstop='(`date -u` gives the time). The limit is a backstop sized for the whole task: use the time you need. If you will not finish, write the partial handoff before then; a time-limit stop is resumed.'
-  check "turn $turn tells both engines to report problems at the packet root without secrets" \
-    '[[ "${CODEX_PROMPTS[turn]}" == *"$problem"* && "${CLAUDE_PROMPTS[turn]}" == *"$problem"* ]]'
   check "turn $turn tells both engines about the backstop and time-limit handoff" \
     '[[ "${CODEX_PROMPTS[turn]}" == *"$backstop"* && "${CLAUDE_PROMPTS[turn]}" == *"$backstop"* ]]'
-  check "turn $turn asks for the longest single wait only on codex" \
-    '[[ "${CODEX_PROMPTS[turn]}" == *"$LONG_WAIT_SENTENCE"* && "${CLAUDE_PROMPTS[turn]}" != *"$LONG_WAIT_SENTENCE"* ]]'
-  check "turn $turn gives both engines the cap-count handoff statuses" \
-    '[[ "${CODEX_PROMPTS[turn]}" == *"$CAP_HANDOFF_SENTENCES"* && "${CLAUDE_PROMPTS[turn]}" == *"$CAP_HANDOFF_SENTENCES"* ]]'
 done
+
+echo "session rules"
+# Collapse line wraps so the checks depend on rule text, independent of paragraph formatting.
+read_rules() { awk 'NF { $1=$1; printf "%s ", $0 }' "$@"; }
+SESSION_RULES=$(sed -n '/^## Session rules$/,/^## Set up a packet$/p' "$HERE/../SKILL.md" | read_rules)
+rule() {
+  if [[ "$SESSION_RULES" == *"$2"* ]]; then ok "$1"; else bad "$1"; fi
+}
+rule "notes are read before each review round, repair and handoff" \
+  'Read `PKT/notes.md` if present before each review round, each repair and the handoff.'
+rule "stop only for a named obstacle" \
+  'The session does all the work the task asks before it stops. A partial handoff names the obstacle and one precise remaining goal. Work that merely remains is not an obstacle. Stop early only for one of these **named obstacles**:'
+rule "the baseline is required before proposing a requirement change" \
+  'evidence that a requirement cannot be met as written, with a baseline before proposing a requirement change'
+rule "a failed step needs attempt and failure evidence" \
+  'one specific step, with what was tried and why each attempt failed'
+rule "a reserved run or decision is a named obstacle" \
+  'a run or decision the task reserves for the assistant or the owner'
+rule "a review is an obstacle only after independent work" \
+  'a pending review once independent work is finished'
+rule "the time limit is a named obstacle" "the turn's time limit."
+rule "route contradictions and record preexisting defects" \
+  'Send contradictions within the packet brief, including task versus live-test instructions, to the assistant. Record preexisting gaps or defects in the handoff and continue.'
+rule "review a complete candidate except for the tests-back no-change handoff" \
+  'Review only a complete candidate. Skip review when the tests-back no-change handoff in [step 6](#the-loop-fastlanes-order) applies.'
+rule "the review steps are the source for checks, brief, launches and delta" \
+  '[review steps 2 and 3](#the-loop-fastlanes-order) for check evidence, the fixed brief, review launches and re-review of the delta.'
+rule "only the reviewer launcher may start agents or models" \
+  'Launch models or agents only through the reviewer launcher.'
+rule "follow the review procedure for independent work, polling and answers" \
+  "[fastlane's review step](../fastlane/SKILL.md#the-loop) for independent work after launch, the ban on polling readers, judges or bots during a development turn, and collecting answers."
+rule "the assistant alone waits on reviewers" \
+  'Leave all waits on readers, judges and bots to the assistant outside the development turn.'
+rule "a pending handoff names the launch and keeps the same session" \
+  'When review is pending and independent work is finished, write a `Review pending` line in `PKT/handoff.md` with the launch output folder, unit names, exit paths and snapshot commit. End with `HANDOFF: partial`. The assistant waits outside the turn and resumes the same session when the required readers end, or when the extras end if only extras are pending. On resume collect the recorded answers without launching duplicates.'
+rule "busy markers are read and skipped seats omitted from waits and retries" \
+  "Use only the current launch's recorded unit and exit paths. Read its \`<seat>-busy\` markers. Report skipped seats and omit them from waits and failed-seat retries."
+rule "follow the shared failed-seat rule and report both missing markers" \
+  "Use [fastlane's failed-seat rule](../fastlane/SKILL.md#the-loop). Read \`grok-missing\` and \`neon-missing\` in the current output if present and report the missing seats."
+rule "judge, repair and use the common round caps and follow-up format" \
+  "Judge every finding under [fastlane's judgement rules and review round caps](../fastlane/SKILL.md#the-loop). Repair eligible P0/P1 under those caps, whoever raised them. Use the [fixed entry format](../fastlane/references/prompts.md#follow-ups-followupsmd) for all follow-ups."
+rule "the cap handoff counts only the cap entries and other handoffs have fixed statuses" \
+  'If the round cap leaves P0/P1 open, end with `HANDOFF: complete, N P0/P1 left open at the round cap`. N is the number of `[cap]` entries you wrote to `PKT/followups.md` for that cap. Use `HANDOFF: complete` for other complete handoffs and `HANDOFF: partial` for partial handoffs.'
+rule "final handoff includes review, judgement and commit message files" \
+  'Include the final review and judgement paths, missing seats and any owner call in the handoff. Write the commit message files named in the task.'
+rule "a proposed lowering goes to the assistant with evidence" \
+  "Never lower a reviewer's P0/P1 yourself. End the turn with the proposed lowering and file:line evidence for the assistant."
+rule "an unresolved raised P0/P1 goes to the owner unless deferred at the cap" \
+  'take a raised P0/P1 to the owner if it should not or cannot be fixed within the task, except when deferring it at the cap.'
+rule "finish independent work and batch decisions with evidence" \
+  'Before ending for a proposed lowering or an owner call, finish independent work, look ahead for other owner decisions and report all calls together with a recommendation and evidence for each.'
+rule "apply and record an assistant rating from the resume note" \
+  "It may overrule a rating in a resume note that names the finding, its rating and the reason, with file:line evidence for a lowered P0/P1. Apply that rating as given and record it in \`PKT/judgement.md\` as the assistant's."
+rule "the assistant can settle a lowering with evidence or route it to the owner" \
+  'It may settle a proposed P0/P1 lowering with file:line evidence that way without the owner, telling the owner in one line each time'
+rule "the owner settles a proposed lowering with no evidence" \
+  'It may take that call to the owner instead. A proposal without file:line evidence goes to the owner.'
+rule "project instructions point to the common AGENTS.md rule" \
+  "[fastlane's project instruction rule](../fastlane/SKILL.md#roles) for \`AGENTS.md\`."
+rule "report problems at the packet root under the common reporting rule" \
+  "[fastlane's problem-reporting rule](../fastlane/SKILL.md#roles) to \`PKT/problems.md\`."
+rule "only Codex uses its longest single wait on a blocking job" \
+  'On Codex, while waiting on a required check or other job that may block the turn, ask the command tool for its longest supported single wait on each call.'
+
+CFASTLANE_RULES=$(read_rules "$HERE/../SKILL.md")
+FASTLANE_RULES=$(read_rules "$HERE/../../fastlane/SKILL.md")
+check "the review step records checks and refreshes them before re-review" \
+  '[[ "$CFASTLANE_RULES" == *"Before each review, put the required check commands and exits for its candidate in \`PKT/handoff.md\`. Refresh checks a repair can affect before re-review."* ]]'
+check "each review uses the fixed brief" \
+  '[[ "$CFASTLANE_RULES" == *"[review brief instructions](references/prompts.md#review-brief-pktreview-briefmd)"* ]] &&
+   [[ "$(read_rules "$HERE/../references/prompts.md")" == *"Use the fixed review template at the path named in the session prompt. Copy fastlane'"'"'s review brief verbatim"* ]]'
+check "fastlane defines when and how to report environment problems without secrets" \
+  '[[ "$FASTLANE_RULES" == *"If the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), append one line per problem to the lane'"'"'s \`problems.md\` and keep going, naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."* ]]'
+check "every later launch has fresh output and tag, with active directories kept" \
+  '[[ "$CFASTLANE_RULES" == *"For every later launch, including a new stage'"'"'s first round and a seat retry, use \`scripts/review.sh PKT --out <fresh-output> --tag <fresh-tag> [SEAT...]\`. Keep active seat directories in place."* ]]'
+check "fastlane owns the no-poll and extras rules referenced by Session rules" \
+  '[[ "$FASTLANE_RULES" == *"Continue authorized independent work alongside the readers. Never poll for a reader, judge or bot in a development turn."* &&
+     "$FASTLANE_RULES" == *"Read grok and neon as their answers arrive and collect every launched extra before the next review launch or final handoff. Rewrite the round'"'"'s judgement if a late extra reports a P0/P1. Read fable if its answer has arrived."* ]]'
+check "the failed-seat rule requires two of the seated opus, astra and sol" \
+  '[[ "$FASTLANE_RULES" == *"relaunch it once in a fresh directory and tag. If it fails again, go on only while at least two of the seated opus, astra and sol answered"* ]]'
+check "fastlane owns the review round caps and their exceptions" \
+  '[[ "$FASTLANE_RULES" == *"Each stage that ends in its own commit has a separate count: three rounds for product code, two for test tooling"*"and two for bringing tests back. Keep the count across resumes in the same stage. A repair after a failed live test starts at one."* &&
+     "$FASTLANE_RULES" == *"put every finding still open in \`followups.md\` (a P0/P1 at its own priority labelled \`review-followup\`), commit and let the live test judge."* &&
+     "$FASTLANE_RULES" == *"A finding that touches money, data loss, machine deletion, secrets, broken core function or a check that can pass when it should fail still goes back for a fix and another round."* ]]'
+check "fastlane owns the same-user tampering rule" \
+  '[[ "$FASTLANE_RULES" == *"A finding that requires the author session, running as the same user, to deliberately rewrite, swap or restore files it can write is P2 by default (rate accidental paths on their merits), always gets a P2 bead naming the tamper, may be fixed only when the defense is cheap and in scope, and is exempt from the extra fix and round for a check that can pass when it should fail."* ]]'
 check "the cfastlane assistant reads both problem channels at turn end" \
   'grep -Fq "The assistant reads the packet" "$HERE/../SKILL.md" &&
    grep -Fq "\`problems.md\` and the readers" "$HERE/../SKILL.md" && grep -Fq "\`PROBLEM:\` lines at each turn end" "$HERE/../SKILL.md"'
@@ -844,8 +929,7 @@ env FASTLANE_SEATS="opus sol grok" sh "$HERE/session.sh" "$FIX/pkt" > /dev/null 
 PROMPT=$(sed -n 1p "$FIX/launches")
 check "FASTLANE_SEATS names its seats on the session's first review launch" '[ "$RC" = 0 ] && [[ "$PROMPT" == *"run $HERE/review.sh $FIX/pkt opus sol grok (it probes grok)"* ]]'
 check "the session names the seats on every launch and starts judging with the required seats" \
-  '[[ "$PROMPT" == *"This packet'"'"'s review seats are opus sol grok. Name them on every review.sh launch, after --out and --tag, except a failed seat'"'"'s one retry, which names only that seat. Start judging when the required seats answer (opus sol)."*"Read answers from grok as they arrive."* ]]'
-check "the failed-seat rule counts only the seated ones" '[[ "$PROMPT" == *"The failed-seat rule needs at least two of the seated ones among opus, astra and sol (opus sol) to answer."* ]]'
+  '[[ "$PROMPT" == *"This packet'"'"'s review seats are opus sol grok. Name them on every review.sh launch, after --out and --tag, except a failed seat'"'"'s one retry, which names only that seat. Start judging when the required seats answer (opus sol)."* ]]'
 mkdir -p "$FIX/pkt/turns/1/session"; echo "success exited 0" > "$FIX/pkt/turns/1/session/exit"
 echo 'session id: abc-123' > "$FIX/pkt/turns/1/session/err"; echo note > "$FIX/note.md"
 env FASTLANE_SEATS="opus astra grok" sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; RC=$?
@@ -858,9 +942,8 @@ env FASTLANE_SEATS="opus sol grok neon" sh "$HERE/session.sh" "$FIX/pkt" > /dev/
 PROMPT=$(sed -n 1p "$FIX/launches")
 check "a list with neon names it on launches and says it is probed" '[ "$RC" = 0 ] && [[ "$PROMPT" == *"run $HERE/review.sh $FIX/pkt opus sol grok neon (it probes grok and neon)"* ]]'
 check "neon is read when it answers and reported missing like grok" \
-  '[[ "$PROMPT" == *"Start judging when the required seats answer (opus sol)."*"Read answers from grok and neon as they arrive."*"Read neon-missing from the same output as grok-missing, and name a missing neon in the report like grok."* ]]'
-check "neon never counts toward the failed-seat rule" \
-  '[[ "$PROMPT" == *"Neon never counts toward the failed-seat rule'"'"'s two. The failed-seat rule needs at least two of the seated ones among opus, astra and sol (opus sol) to answer."* ]]'
+  '[[ "$FASTLANE_RULES" == *"Read grok and neon as their answers arrive"* &&
+     "$SESSION_RULES" == *"Read \`grok-missing\` and \`neon-missing\` in the current output if present and report the missing seats."* ]]'
 for seats in '' 'sol grok' 'opus grok' 'opus sol gpt'; do
   new_fix
   echo task > "$FIX/pkt/task.md"; rm "$FIX/pkt/meter-start" "$FIX/pkt/base"

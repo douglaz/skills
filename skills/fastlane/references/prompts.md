@@ -40,7 +40,7 @@ with its exit code;
 anything left undone and the obstacle that stopped it; anything that looked wrong but was out of
 scope. Do all of the Change before you stop: leave something undone only for a named obstacle
 (evidence a requirement cannot be met as written, one specific step with what you tried and why
-it failed, something reserved for the manager or the owner, the time limit), never because work
+each attempt failed, something reserved for the manager or the owner, the time limit), never because work
 remains.
 Report preexisting gaps or defects as observations and continue. Run a baseline before proposing a
 requirement change to see whether the symptom predates this task. Route contradictions within the

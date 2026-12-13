@@ -56,9 +56,13 @@ The fast lane removes test gates, never safety gates.
   The lane's wait record shows the assistant the units and hand-offs being watched (see Waits).
 - Without a manager (the owner asked the main session to do it directly), the session plays both roles.
 
-When the environment breaks, append one line per problem to the lane's `problems.md` and keep
-going, naming only the failure and omitting raw commands, output, credential contents, tokens, and
-other secrets. The assistant reads `problems.md` and the readers' `PROBLEM:` lines at each turn end.
+Codex loads project instructions itself. On Claude, read and follow every `AGENTS.md` from the
+repository root down to the working directory.
+
+If the environment breaks (a missing file or tool, a command failure outside the task, or a rule
+you cannot follow), append one line per problem to the lane's `problems.md` and keep going, naming
+only the failure and omitting raw commands, output, credential contents, tokens, and other secrets.
+The assistant reads `problems.md` and the readers' `PROBLEM:` lines at each turn end.
 
 ## Set up once per project
 
@@ -135,6 +139,8 @@ writes an exit file and guards the host and the lane:
      under the same unit, prompt and timeout instead. It is off by default; any other value is refused.
    - Codex edits and compiles what gets deployed. It doesn't commit, push, deploy or write the tracker, and it doesn't
      change suspended tests. It runs any check the task names as required in full, including its tests.
+   - Finish by writing the handoff file the task names. Follow the implementer's stopping and
+     handoff rules in the [task template](references/prompts.md#task-file-intaskmd).
    - Wait with `scripts/wait.sh <deadline_seconds> iN/impl`, following Waits below.
    - Then read its handoff and build exits. A failed build goes straight back to codex with the error, in a new
      `iN/impl-2`, without review.
