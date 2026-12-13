@@ -289,10 +289,9 @@ live-run output directories each round; keep earlier findings and judgments for 
    once the configured gate and the bot watch pass. Relative executable paths in `gate_command`
    run from the gate's checkout. Read the gate exit and output first.
    With an absolute `detached_state` path in `config.json`, open [detached-run holds](../fastlane/SKILL.md#detached-runs)
-   block new merge requests. Land a repair with `scripts/closeout.py PKT land --repairs ID[,ID...]`
-   using the open hold IDs this PR repairs. Any other hold for the receiving repository still blocks.
-   Stop the detached-run watcher before running or resuming the repair landing. Once `land` confirms
-   the merge, it releases the named holds. Restart the watcher for pending runs after `land` returns.
+   block new merge requests. To land a repair PR, follow [fastlane's repair landing procedure](../fastlane/SKILL.md#detached-runs)
+   exactly, including stopping the detached-run watcher before running or resuming the landing.
+   Any other open hold for the receiving repository still blocks.
    Where the project has no standing merge approval, get the merge decision before calling `land`.
    It calls [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
    Quote the saved gate verdict and observation window in the merge report. After the

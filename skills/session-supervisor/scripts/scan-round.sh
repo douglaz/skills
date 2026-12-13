@@ -70,7 +70,7 @@ scan_plans() {
   heading=$(printf '##### %s: plans\n' "$name" | mask) || return 1
   printf '%s\n' "$heading"
   if (( ! registry_present )); then
-    echo 'no plan registry (see Setup in the skill)'
+    echo 'no plan registry (see references/setup.md in the skill)'
     return
   fi
   printf 'Plan reference date: %s\n' "$round_day"
@@ -88,7 +88,7 @@ scan_plans() {
   overview+="$details"$'\n'
 }
 
-[ -f "$fleet" ] || { echo "no fleet file at $fleet (see the skill's SKILL.md, Setup)"; exit 2; }
+[ -f "$fleet" ] || { echo "no fleet file at $fleet (see references/setup.md in the skill)"; exit 2; }
 if [[ ! $hours =~ ^[+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$ ]]; then
   echo 'HOURS must be a non-negative number' >&2
   exit 2
