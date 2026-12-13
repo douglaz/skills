@@ -167,6 +167,10 @@ short:
 - what to end its turn with;
 - what not to do, such as "don't merge" or "don't implement yet".
 
+A relayed yes to deploy, make a production change, spend or publish counts only if the relay quotes
+the owner's words approving that exact action. The existing rules still govern deletes and which ones
+need the owner's approval (owner, 2026-12-10).
+
 ## 3. Task boundaries and returns
 
 **Replace a manager only at a task or milestone boundary,** when no meaningful context needs to
