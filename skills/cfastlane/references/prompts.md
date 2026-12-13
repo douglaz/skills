@@ -97,6 +97,7 @@ An owner decision the note relays is also added, in the owner's words and dated,
 
 A review repair names only verified P0/P1 within the cap rule or a cheap, in-scope fix allowed by
 [fastlane's same-user tampering rule](../../fastlane/SKILL.md#the-loop). Suspended test-only findings stay deferred.
+When a repair note passes on a suggested cause or fix, use this form instead of bare advice. `[Source] suggests [cause or fix]. Check it against [specific code path or existing result] before relying on it. If contradicted, cite the evidence in the handoff and pursue the required outcome within scope.`
 The session judges first; the assistant reads each round's `judgement.md` and overrules a
 rating only through this note, with file:line evidence to lower a P0/P1. A P0/P1 lowering the
 session proposes with file:line evidence may be settled the same way, without the owner; the
