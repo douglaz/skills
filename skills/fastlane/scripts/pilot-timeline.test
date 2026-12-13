@@ -46,8 +46,8 @@ class PilotTimelineTest(unittest.TestCase):
                          "commit-tree", tree, "-m", "Another commit")
         self.git("-C", self.repo, "update-ref", "HEAD", other)
 
-    def command(self, *args):
-        result = subprocess.run(args, cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+    def command(self, *args, text=True):
+        result = subprocess.run(args, cwd=self.root, env=self.env, capture_output=True, text=text, timeout=15)
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
         return result.stdout
 
@@ -73,10 +73,13 @@ class PilotTimelineTest(unittest.TestCase):
         self.launch(packet, "review", 5, {"opus": (30, ""), "sol": (30 + gain, "")})
         return packet
 
-    def launch(self, packet, name, seconds, seats):
+    def launch(self, packet, name, seconds, seats, *, snapshot_commit=None):
         out = packet / name
+        launch = {"utc": iso(seconds), "out": str(out), "seats": list(seats)}
+        if snapshot_commit is not None:
+            launch["snapshot_commit"] = snapshot_commit
         with (packet / "review-launches.jsonl").open("a", encoding="utf-8") as records:
-            print(json.dumps({"utc": iso(seconds), "out": str(out), "seats": list(seats)}), file=records)
+            print(json.dumps(launch), file=records)
         for seat, (ended, answer) in seats.items():
             self.write(out / seat / "answer.md", answer)
             if ended is not None:
@@ -84,6 +87,13 @@ class PilotTimelineTest(unittest.TestCase):
 
     def timeline(self, packet, *args):
         return json.loads(self.command(sys.executable, "-I", SCRIPT, "packet", packet, *args))
+
+    def pilot_ready(self, packet, *, ready_at=None, sources=None):
+        self.write(packet / "pilot-ready.json", json.dumps({
+            "candidate": self.candidate,
+            "ready_at": iso(25) if ready_at is None else ready_at,
+            "sources": ["gate", "smoke"] if sources is None else sources,
+        }))
 
     def with_labels(self, labels):
         self.write(self.labels, json.dumps(labels))
@@ -156,6 +166,125 @@ class PilotTimelineTest(unittest.TestCase):
         self.assertFalse(timeline["exposure"])
         self.assertEqual(timeline["gain_s"], 0)
         self.assertEqual(timeline["late"], [])
+
+    def test_pilot_ready_record_sets_readiness_and_caps_gain(self):
+        packet = self.packet("pilot-ready", gain=500)
+        self.write(packet / "live/result.md", "done\n", 530)
+        self.write(packet / "review/sol/answer.md", P1 + "\n")
+        snapshot = packet / "review/snapshot.json"
+        self.write(snapshot, json.dumps({"commit": self.candidate}))
+        self.pilot_ready(packet, ready_at=iso(25).replace("+00:00", "Z"))
+
+        timeline = self.timeline(packet)
+        self.assertEqual(timeline["missing"], [])
+        self.assertEqual(timeline["ready_at"], iso(25))
+        self.assertEqual(timeline["ready_source"], "pilot-ready")
+        self.assertEqual(timeline["ready_sources"], ["gate", "smoke"])
+        self.assertEqual(timeline["computed_ready_at"], iso(530))
+        self.assertEqual(timeline["ready_times"], {
+            "commit": iso(0), "gate": iso(30), "watch": iso(20), "live": iso(530),
+        })
+        self.assertTrue(timeline["exposure"])
+        self.assertEqual(timeline["gain_s"], 300)
+        self.assertEqual([finding["text"] for finding in timeline["late"]], [P1])
+
+    def test_pilot_ready_record_must_match_last_snapshot(self):
+        packet = self.packet("mismatched-pilot-ready")
+        self.write(packet / "review/snapshot.json", json.dumps({"commit": self.candidate}))
+        self.launch(packet, "delta", 25, {"opus": (40, ""), "sol": (45, "")})
+        self.write(packet / "delta/snapshot.json", json.dumps({"commit": "a" * 40}))
+        self.pilot_ready(packet)
+
+        timeline = self.timeline(packet)
+        self.assertEqual(timeline["missing"], ["pilot-ready"])
+        self.assertEqual(timeline["ready_at"], iso(30))
+
+    def test_pilot_ready_record_requires_readable_last_snapshot(self):
+        packet = self.packet("missing-last-snapshot")
+        self.write(packet / "review/snapshot.json", json.dumps({"commit": self.candidate}))
+        self.launch(packet, "delta", 25, {"opus": (40, ""), "sol": (45, "")}, snapshot_commit=self.candidate)
+        self.pilot_ready(packet)
+
+        snapshot = packet / "delta/snapshot.json"
+        for data in (None, "{", "{}"):
+            with self.subTest(snapshot=data):
+                if data is not None:
+                    self.write(snapshot, data)
+                timeline = self.timeline(packet)
+                self.assertEqual(timeline["missing"], ["pilot-ready"])
+                self.assertEqual(timeline["ready_at"], iso(30))
+
+    def test_invalid_pilot_ready_records_leave_computed_readiness(self):
+        packet = self.packet("invalid-pilot-ready")
+        self.write(packet / "review/snapshot.json", json.dumps({"commit": self.candidate}))
+        record = packet / "pilot-ready.json"
+        valid = {"candidate": self.candidate, "ready_at": iso(25), "sources": ["gate"]}
+        cases = {
+            "malformed JSON": "{",
+            "empty file": "",
+            "bad time": json.dumps(dict(valid, ready_at="soon")),
+            "empty sources": json.dumps(dict(valid, sources=[])),
+            "missing candidate": json.dumps({"ready_at": iso(25), "sources": ["gate"]}),
+            "NaN in extra field": json.dumps(dict(valid, extra=float("nan"))),
+            "Infinity in extra field": json.dumps(dict(valid, extra=float("inf"))),
+        }
+        for name, data in cases.items():
+            with self.subTest(name=name):
+                self.write(record, data)
+                timeline = self.timeline(packet)
+                self.assertEqual(timeline["missing"], ["pilot-ready"])
+                self.assertEqual(timeline["ready_at"], iso(30))
+
+    def test_absent_pilot_ready_record_keeps_packet_output(self):
+        packet = self.packet("without-pilot-ready")
+        expected = {
+            "launches": [{"utc": iso(5), "out": str(packet / "review"), "seats": {
+                "opus": {"end": iso(30), "exit": "success exited 0", "findings": []},
+                "sol": {"end": iso(120), "exit": "success exited 0", "findings": []},
+            }}],
+            "ready_at": iso(30), "missing": [], "pair_end": iso(120),
+            "exposure": True, "gain_s": 90.0, "late": [],
+        }
+        output = self.command(sys.executable, "-I", SCRIPT, "packet", packet, text=False)
+        self.assertEqual(output, (json.dumps(expected) + "\n").encode("utf-8"))
+
+    def test_invalid_pilot_ready_record_blocks_summary_pass(self):
+        packets = [self.packet(f"sample-{index}") for index in range(30)]
+        snapshot = packets[-1] / "review/snapshot.json"
+        self.write(snapshot, json.dumps({"commit": self.candidate}))
+        self.pilot_ready(packets[-1], sources=[])
+
+        counts, verdict = self.summary(packets)
+        self.assertEqual((counts["exposures"], counts["unknowns"], verdict), (30, 1, "INSUFFICIENT"))
+
+        self.pilot_ready(packets[-1])
+        snapshot.unlink()
+        counts, verdict = self.summary(packets)
+        self.assertEqual((counts["exposures"], counts["unknowns"], verdict), (30, 1, "INSUFFICIENT"))
+
+    def test_commit_time_from_fallback_repo_after_worktree_removal(self):
+        packet = self.packet("removed-worktree")
+        self.write(packet / "config.json", json.dumps({"worktree": "removed"}))
+        self.write(packet / "gate/exit", "success exited 0\n", -30)
+        self.write(packet / "watch/exit", "success exited 0\n", -20)
+        self.write(packet / "live/result.md", "done\n", -10)
+
+        closeout = {"gate_dir": "gate", "watch_dir": "watch"}
+        cases = (
+            ("neither repository", None, (), iso(-10), ["commit"]),
+            ("explicit repository", None, ("--repo", self.repo.name), iso(0), []),
+            ("closeout repository", "../checkout", (), iso(0), []),
+            ("explicit path missing", "../checkout", ("--repo", self.root / "absent"), iso(0), []),
+        )
+        for name, main, args, expected_ready, expected_missing in cases:
+            with self.subTest(name=name):
+                state = dict(closeout, main=main) if main else closeout
+                self.write(packet / "closeout.json", json.dumps(state))
+                timeline = self.timeline(packet, *args)
+                self.assertEqual(timeline["ready_at"], expected_ready)
+                self.assertEqual(timeline["missing"], expected_missing)
+                counts, _ = self.summary([packet], *args)
+                self.assertEqual(counts["unknowns"], int(bool(expected_missing)))
 
     def test_missing_pair_does_not_use_an_earlier_launch(self):
         packet = self.packet("incomplete")
