@@ -367,22 +367,60 @@ class Packet:
         require(path.is_file() and path.read_text().split() == ["success", "exited", "0"],
                 f"{kind} has no successful exit: {path}")
 
-    def check_detached_holds(self, repo):
+    def check_detached_holds(self, repo, repairs):
         if "detached_state" not in self.config:
+            require(not repairs, "--repairs requires detached_state. There are no configured holds to repair.")
             return
         state = self.config["detached_state"]
         require(isinstance(state, str) and Path(state).is_absolute(),
                 "detached_state must be an absolute directory path")
+        state = str(Path(state).resolve())
         script = FAST / "detached.py"
-        result = run(sys.executable, "-I", script, "--state", state, "holds", "--repo", repo,
+        result = run(sys.executable, "-I", script, "--state", state, "holds", "--repo", repo, "--ids",
                      capture=True, check=False)
-        if result.returncode == 3:
-            print(result.stdout, file=sys.stderr, end="")
-            release = shlex.join([str(script), "--state", state, "release", "ID", "--reason", "repair landed"])
-            raise ValueError(f"detached run holds block landing for {repo}. After the repair lands, run {release}")
-        require(result.returncode == 0, f"could not read detached run holds for {repo}")
+        open_holds = result.stdout.splitlines()
+        require(result.returncode == (3 if open_holds else 0)
+                and all(re.fullmatch(r"[0-9a-f]{32}", hold) for hold in open_holds),
+                f"could not read detached run holds for {repo}")
+        invalid = [hold for hold in repairs if hold not in open_holds]
+        blocking = [hold for hold in open_holds if hold not in repairs]
+        problems = []
+        if invalid:
+            problems.append(f"No open detached run hold for {repo}: {', '.join(map(repr, invalid))}.")
+        if blocking:
+            problems.append(f"Detached run holds block landing for {repo}: {', '.join(blocking)}. "
+                            "For a repair PR, pass --repairs ID[,ID...] with the hold IDs it repairs.")
+        require(not problems, " ".join(problems))
+        return state
 
-    def land(self, wait):
+    def check_recorded_repairs(self, repairs):
+        require(repairs is None or set(repairs) == set(self.state.get("repairs", [])),
+                "--repairs does not match the hold IDs recorded for the merge request: "
+                + ", ".join(map(repr, repairs or [])))
+
+    def release_repair_holds(self, pr):
+        state = self.state
+        if not state.get("repairs") or state.get("repair_releases_attempted"):
+            return
+        merge = state.get("merge_commit")
+        reason = f"Repair landed in PR {pr} at {merge or 'MERGE_COMMIT'}"
+        for hold in state["repairs"]:
+            command = [sys.executable, "-I", str(FAST / "detached.py"), "--state", state["repair_state"],
+                       "release", hold, "--reason", reason]
+            failure = "replace MERGE_COMMIT with the PR's merge commit"
+            if merge:
+                try:
+                    run(*command)
+                except (OSError, subprocess.CalledProcessError) as error:
+                    failure = (f"release exited {error.returncode}"
+                               if isinstance(error, subprocess.CalledProcessError) else str(error))
+                else:
+                    continue
+            print(f"Could not release detached run hold {hold} ({failure}). "
+                  f"To finish, run {shlex.join(command)}", file=sys.stderr)
+        self.record(repair_releases_attempted=True)
+
+    def land(self, wait, repairs=None):
         state = self.state
         require(state.get("pr"), "open and wait on the packet's pull request first")
         require(state["gate"] == self.gate and state["path_drop"] == self.drop,
@@ -392,6 +430,8 @@ class Packet:
         main, w = Path(state["main"]), self.worktree
         evidence = self.dir / f"gate-{pr}.json"
         require(not state.get("filed"), "follow-ups already published")
+        if state.get("accepted") or state.get("confirmed"):
+            self.check_recorded_repairs(repairs)
         if not state.get("confirmed"):
             if self.gate:
                 self.require_success("gate")
@@ -405,18 +445,30 @@ class Packet:
                     f"watch did not admit the recorded tip: {watch / 'out'}")
             self.check_landing_checkouts(main, w, base, branch, tip)
             if not state.get("accepted"):
-                self.request_merge(main, watch / "checkout", evidence)
+                self.request_merge(main, watch / "checkout", evidence, repairs)
             else:
                 print(f"Merge request already accepted. Gate evidence: {evidence}", flush=True)
-            run(PR / "confirm-landing", repo, pr, tip, "--expected-base", base, "--wait",
-                str(wait), cwd=main)
-            self.record(confirmed=git(main, "rev-parse", "HEAD"))
+            confirm = (PR / "confirm-landing", repo, pr, tip, "--expected-base", base, "--wait", str(wait))
+            if state.get("repairs"):
+                result = run(*confirm, cwd=main, capture=True, check=False)
+                print(result.stdout, end="", flush=True)
+                result.check_returncode()
+                confirmed = git(main, "rev-parse", "HEAD")
+                # The confirmation reports the verified merge commit separately from the base tip.
+                summary = result.stdout.strip().rpartition("\n")[2]
+                match = re.fullmatch(rf"{re.escape(base)} at {confirmed}; "
+                                     rf"landed tree at ([0-9a-f]{{40}}) equals reviewed tip {tip}", summary)
+                self.record(confirmed=confirmed, merge_commit=match[1] if match else None)
+            else:
+                run(*confirm, cwd=main)
+                self.record(confirmed=git(main, "rev-parse", "HEAD"))
         else:
             clean(main)
             require(git(main, "symbolic-ref", "HEAD") == ref(base)
                     and git(main, "rev-parse", "HEAD") == state["confirmed"],
                     "main checkout moved after confirmation; inspect before continuing cleanup")
 
+        self.release_repair_holds(pr)
         if w != main and w.exists():
             removable(w)
             require(git(w, "symbolic-ref", "HEAD") == ref(branch)
@@ -459,30 +511,51 @@ class Packet:
         if git(main, "branch", "--list", base):
             git(main, "merge-base", "--is-ancestor", ref(base), upstream)
 
-    def request_merge(self, main, checkout, evidence):
+    def gate_verdict(self, evidence):
+        with suppress(OSError, ValueError):
+            gate = json.loads(evidence.read_text())
+            if (isinstance(gate, dict) and gate.get("repo") == self.state["repo"]
+                    and gate.get("tip") == self.state["tip"]):
+                return gate.get("verdict")
+
+    def request_merge(self, main, checkout, evidence, repairs=None):
         state = self.state
+        attempted = state.get("merge_attempted")
+        if attempted:
+            # An earlier request may be queued even while the PR still appears open.
+            self.check_recorded_repairs(repairs)
+            repairs = state.get("repairs", [])
         pr = str(state["pr"])
         pull = gh_json(main, "pr", "view", pr, "-R", state["repo"], "--json", PR_FIELDS)
         check_pr(pull, state["base"], state["branch"], state["tip"])
-        if pull["state"] == "MERGED" and state.get("merge_attempted") and evidence.is_file():
-            gate = json.loads(evidence.read_text())
-            require(gate.get("verdict") == "NO_PENDING_EVIDENCE" and gate.get("repo") == state["repo"]
-                    and gate.get("tip") == state["tip"], "previous merge attempt lacks matching gate admission")
+        if pull["state"] == "MERGED" and attempted and evidence.is_file():
+            require(self.gate_verdict(evidence) == "NO_PENDING_EVIDENCE",
+                    "previous merge attempt lacks matching gate admission")
             print(f"PR already merged after the previous request. Gate evidence: {evidence}", flush=True)
             self.record(accepted=True)
             return
         require(pull["state"] == "OPEN", f"PR is {pull['state']}; inspect the merge evidence")
         clean(checkout)
         require(git(checkout, "rev-parse", "HEAD") == state["tip"], "watch checkout moved")
-        self.check_detached_holds(state["repo"])
+        repairs = repairs or []
+        repair_state = self.check_detached_holds(state["repo"], repairs)
+        if attempted and repairs:
+            require(repair_state == state["repair_state"], "detached_state changed since the merge request")
         # Run from an ordinary clone so gh can delete its local branch without touching
         # the linked packet worktree or switching the main checkout.
-        self.record(merge_attempted=True)
+        self.record(merge_attempted=True, repairs=repairs, repair_state=repair_state)
         with evidence.open("w") as out:
             result = subprocess.run([PR / "gate-and-merge", state["repo"], pr, state["tip"]],
                                     cwd=checkout, stdout=out, stdin=subprocess.DEVNULL,
                                     env=dict(os.environ, GH_REPO=self.watch_repo()))
         print(f"gate-and-merge exited {result.returncode}; gate evidence: {evidence}", flush=True)
+        # gate-and-merge forwards bot-gate's exit 3 before it can call gh pr merge.
+        gate_query_failed = result.returncode == 3
+        refused = {1: "BLOCKED", 4: "BLOCKED_UNATTRIBUTED"}.get(result.returncode)
+        if not attempted and (gate_query_failed or (refused and self.gate_verdict(evidence) == refused)):
+            # The gate refused before contacting the forge to merge. A later refusal
+            # cannot rule out a request from an earlier, unacknowledged attempt.
+            self.record(merge_attempted=False, repairs=[], repair_state=None)
         result.check_returncode()
         self.record(accepted=True)
 
@@ -652,6 +725,8 @@ def main():
     commands.add_parser("open")
     land = commands.add_parser("land")
     land.add_argument("--wait", type=int, default=600, help="seconds to wait for the merge to land")
+    land.add_argument("--repairs", action="append", metavar="ID[,ID...]",
+                      help="open detached-run hold IDs the PR repairs")
     commands.add_parser("file")
     args = parser.parse_args()
     if args.command == "land" and args.wait <= 0:
@@ -664,7 +739,11 @@ def main():
             if args.command == "open":
                 return packet.open()
             if args.command == "land":
-                return packet.land(args.wait)
+                repairs = None
+                if args.repairs is not None:
+                    ids = [hold.strip() for value in args.repairs for hold in value.split(",")]
+                    repairs = list(dict.fromkeys(ids))
+                return packet.land(args.wait, repairs)
             return packet.file_followups()
     except (OSError, ValueError, KeyError, TypeError, re.error, subprocess.SubprocessError) as error:
         print(f"closeout {args.command}: {error}", file=sys.stderr)
