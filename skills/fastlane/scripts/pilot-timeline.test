@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Exercise the pilot timeline CLI with offline packet and Git fixtures."""
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().with_name("pilot-timeline.py")
+EPOCH = 1_700_000_000
+P0 = "[P0] [PRODUCT] example.py:1: First finding"
+P1 = "[P1] [PRODUCT] example.py:2: Second finding"
+P2 = "[P2] [PRODUCT] example.py:3: Follow-up"
+
+
+def iso(seconds):
+    return datetime.fromtimestamp(EPOCH + seconds, timezone.utc).isoformat()
+
+
+class PilotTimelineTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        home = self.root / "home"
+        home.mkdir()
+        self.repo = self.root / "checkout"
+        self.labels = self.root / "labels.json"
+        self.env = {
+            "PATH": os.environ["PATH"], "HOME": str(home),
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_DATE": f"@{EPOCH - 100} +0000", "GIT_COMMITTER_DATE": f"@{EPOCH} +0000",
+        }
+        self.git("init", "--quiet", "--template=", self.repo)
+        tree = self.git("-C", self.repo, "write-tree")
+        self.candidate = self.git("-C", self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture",
+                                  "commit-tree", tree, "-m", "Reviewed candidate")
+        self.env["GIT_COMMITTER_DATE"] = f"@{EPOCH + 900} +0000"
+        other = self.git("-C", self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture",
+                         "commit-tree", tree, "-m", "Another commit")
+        self.git("-C", self.repo, "update-ref", "HEAD", other)
+
+    def command(self, *args):
+        result = subprocess.run(args, cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        return result.stdout
+
+    def git(self, *args):
+        return self.command("git", *args).strip()
+
+    def write(self, path, data, seconds=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data, encoding="utf-8")
+        if seconds is not None:
+            os.utime(path, (EPOCH + seconds, EPOCH + seconds))
+
+    def packet(self, name, *, gain=90, closeout=True):
+        packet = self.root / name
+        self.write(packet / "config.json", json.dumps({"worktree": str(self.repo)}))
+        self.write(packet / "candidate", self.candidate + "\n", 800)
+        if closeout:
+            self.write(packet / "closeout.json", json.dumps({"gate_dir": "gate", "watch_dir": "watch"}))
+            self.write(packet / "gate/exit", "success exited 0\n", 30)
+            self.write(packet / "watch/out", "verdict: NO_PENDING_EVIDENCE\n")
+            self.write(packet / "watch/exit", "success exited 0\n", 20)
+            self.write(packet / "live/result.md", "done\n", 10)
+        self.launch(packet, "review", 5, {"opus": (30, ""), "sol": (30 + gain, "")})
+        return packet
+
+    def launch(self, packet, name, seconds, seats):
+        out = packet / name
+        with (packet / "review-launches.jsonl").open("a", encoding="utf-8") as records:
+            print(json.dumps({"utc": iso(seconds), "out": str(out), "seats": list(seats)}), file=records)
+        for seat, (ended, answer) in seats.items():
+            self.write(out / seat / "answer.md", answer)
+            if ended is not None:
+                self.write(out / seat / "exit", "success exited 0\n", ended)
+
+    def timeline(self, packet, *args):
+        return json.loads(self.command(sys.executable, "-I", SCRIPT, "packet", packet, *args))
+
+    def with_labels(self, labels):
+        self.write(self.labels, json.dumps(labels))
+        return ("--labels", self.labels)
+
+    def summary(self, packets, *args):
+        counts, verdict = self.command(sys.executable, "-I", SCRIPT, "summary", *packets, *args).splitlines()
+        return json.loads(counts), verdict
+
+    def test_late_findings_and_last_launch(self):
+        packet = self.packet("timing")
+        self.write(packet / "review/opus/exit", "success exited 0\n", 18)
+        self.write(packet / "review/opus/answer.md", P0 + "\n")
+        self.write(packet / "review/sol/answer.md", P1 + "\n")
+        self.launch(packet, "delta", 25, {"opus": (31.5, f"{P0}\n{P2}\n  {P1}\n"),
+                                         "sol": (29, P1), "grok": (None, P0)})
+        self.write(packet / "delta/opus/exit", "exit-code exited 1\n", 31.5)
+
+        timeline = self.timeline(packet)
+        self.assertEqual(timeline["ready_at"], iso(30))
+        self.assertEqual(timeline["missing"], [])
+        self.assertEqual(timeline["pair_end"], iso(31.5))
+        self.assertTrue(timeline["exposure"])
+        self.assertEqual(timeline["gain_s"], 1.5)
+        review, delta = timeline["launches"]
+        self.assertEqual((review["utc"], review["out"]), (iso(5), str(packet / "review")))
+        self.assertEqual((delta["utc"], delta["out"]), (iso(25), str(packet / "delta")))
+        self.assertEqual(delta["seats"]["opus"]["end"], iso(31.5))
+        self.assertEqual(delta["seats"]["opus"]["exit"], "exit-code exited 1")
+        self.assertEqual([f["text"] for f in delta["seats"]["opus"]["findings"]], [P0, P2])
+        self.assertIsNone(delta["seats"]["grok"])
+        self.assertEqual([(f["seat"], f["severity"], f["text"], f["kept"]) for f in timeline["late"]],
+                         [("sol", "P1", P1, "unknown"), ("opus", "P0", P0, "unknown")])
+
+    def test_duplicate_finding_labels_apply_per_launch(self):
+        packet = self.packet("duplicate")
+        self.write(packet / "review/sol/answer.md", P1 + "\n")
+        self.launch(packet, "delta", 150, {"opus": (200, ""), "sol": (210, P1)})
+        findings = self.timeline(packet)["late"]
+        first, second = [finding["id"] for finding in findings]
+        self.assertRegex(first, re.compile(r"^[0-9a-f]{12}$"))
+        self.assertNotEqual(first, second)
+        labels = self.with_labels({first: "rejected", second: "kept"})
+        labeled = self.timeline(packet, *labels)["late"]
+        self.assertEqual([(finding["id"], finding["kept"]) for finding in labeled],
+                         [(first, "rejected"), (second, "kept")])
+
+    def test_ready_times_and_blocked_watch(self):
+        packet = self.packet("readiness")
+        self.write(packet / "gate/exit", "success exited 0\n", -30)
+        self.write(packet / "watch/exit", "success exited 0\n", -20)
+        self.write(packet / "live/result.md", "done\n", -10)
+        self.assertEqual(self.timeline(packet)["ready_at"], iso(0))
+        self.write(packet / "live/result.md", "done\n", 35)
+        self.assertEqual(self.timeline(packet)["ready_at"], iso(35))
+        self.write(packet / "watch/exit", "success exited 0\n", 50)
+        self.assertEqual(self.timeline(packet)["ready_at"], iso(50))
+        self.write(packet / "watch/out", "verdict: NO_PENDING_EVIDENCE\nverdict: BLOCKED\nfooter\n")
+        timeline = self.timeline(packet)
+        self.assertEqual(timeline["ready_at"], iso(35))
+        self.assertEqual(timeline["missing"], ["watch"])
+
+    def test_exposure_cap_and_equal_boundary(self):
+        packet = self.packet("cap", gain=500)
+        self.assertEqual(self.timeline(packet)["gain_s"], 300)
+        self.write(packet / "live/result.md", "done\n", 530)
+        self.write(packet / "review/sol/answer.md", P1 + "\n")
+        timeline = self.timeline(packet)
+        self.assertEqual(timeline["pair_end"], timeline["ready_at"])
+        self.assertFalse(timeline["exposure"])
+        self.assertEqual(timeline["gain_s"], 0)
+        self.assertEqual(timeline["late"], [])
+
+    def test_missing_pair_does_not_use_an_earlier_launch(self):
+        packet = self.packet("incomplete")
+        self.launch(packet, "retry", 150, {"opus": (200, P0), "sol": (None, P1)})
+        timeline = self.timeline(packet)
+        self.assertIsNone(timeline["pair_end"])
+        self.assertEqual(timeline["missing"], ["sol"])
+        self.assertFalse(timeline["exposure"])
+        self.assertEqual(timeline["gain_s"], 0)
+        self.assertEqual([finding["text"] for finding in timeline["late"]], [P0])
+
+    def test_summary_thresholds_and_label_dispositions(self):
+        packets = [self.packet(f"sample-{index}") for index in range(30)]
+        stopped = self.packet("no-exposure", gain=0)
+        self.assertEqual(self.summary([*packets, stopped]), (
+            {"packets": 31, "exposures": 30, "late_kept": 0, "unknowns": 0, "mean_gain_s": 90},
+            "PASS",
+        ))
+        self.assertEqual(self.summary(packets[:29])[1], "INSUFFICIENT")
+        self.assertEqual(self.summary([*packets[:29], packets[0]])[1], "INSUFFICIENT")
+        self.write(packets[-1] / "review/sol/exit", "success exited 0\n", 119)
+        self.assertEqual(self.summary(packets)[1], "INSUFFICIENT")
+        self.write(packets[-1] / "review/sol/exit", "success exited 0\n", 120)
+
+        for line in (P1, P0):
+            with self.subTest(finding=line):
+                self.write(packets[-1] / "review/sol/answer.md", line + "\n")
+                finding_id = self.timeline(packets[-1])["late"][0]["id"]
+                counts, verdict = self.summary(packets)
+                self.assertEqual((counts["late_kept"], counts["unknowns"], verdict), (0, 1, "INSUFFICIENT"))
+                counts, verdict = self.summary(packets, *self.with_labels({finding_id: "rejected"}))
+                self.assertEqual((counts["late_kept"], counts["unknowns"], verdict), (0, 0, "PASS"))
+                counts, verdict = self.summary(packets, *self.with_labels({finding_id: "kept"}))
+                self.assertEqual((counts["late_kept"], counts["unknowns"], verdict), (1, 0, "STOP"))
+                self.assertEqual(self.summary([packets[-1]], "--labels", self.labels)[1], "STOP")
+
+    def test_stale_candidate_blocks_pass(self):
+        packets = [self.packet(f"sample-{index}") for index in range(30)]
+        self.write(packets[-1] / "candidate", "a" * 40 + "\n")
+        timeline = self.timeline(packets[-1])
+        self.assertEqual(timeline["missing"], ["commit"])
+        self.assertEqual(timeline["ready_at"], iso(30))
+        counts, verdict = self.summary(packets)
+        self.assertEqual((counts["exposures"], counts["unknowns"], verdict), (30, 1, "INSUFFICIENT"))
+
+    def test_missing_readiness_and_review_records(self):
+        packet = self.packet("missing", closeout=False)
+        self.assertEqual(self.timeline(packet)["missing"], ["gate", "watch", "live"])
+        (packet / "candidate").unlink()
+        (packet / "review-launches.jsonl").unlink()
+        self.assertEqual(self.timeline(packet), {
+            "launches": [], "ready_at": None, "pair_end": None,
+            "missing": ["commit", "gate", "watch", "live", "opus", "sol"],
+            "exposure": False, "gain_s": 0, "late": [],
+        })
+
+
+if __name__ == "__main__":
+    unittest.main()
