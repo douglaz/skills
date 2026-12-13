@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname -- "$0")/session-supervisor-test-lib.sh"
+
+for width in 80 200; do
+  for extra in 1 2; do
+    # The next one-letter word fits with $extra more columns, including its separating space.
+    row_width=$((width - 4 + extra - 2))
+    row=$(python3 -I -c 'import sys
+n = int(sys.argv[1])
+print(("go " * n)[:n - 1] + "x")' "$row_width")
+    text="$row a carefully worded answer for the fixture."
+    for pacing in single paced; do
+      chunk=800
+      if [[ $pacing == paced ]]; then
+        # Cover a prefix ending inside a word and one ending exactly at the row width.
+        chunk=$((row_width + (extra == 1 ? 7 : 0)))
+      fi
+      fixture="layout-$width-$extra-$pacing-wrap"
+      pane=$(new_width_pane "$width" "$fixture")
+      wait_for_prompt "$pane" 'fixture footer'
+      SUPERVISOR_RELAY_CHUNK_CHARS=$chunk expect_delivery \
+        "relay verifies a $pacing $width-column wrap when the next word needs $extra more" \
+        local "$pane" "$fixture" "$text" "$(((${#text} + chunk - 1) / chunk + 1))"
+    done
+  done
+  fixture="layout-$width-long-wrap"
+  pane=$(new_width_pane "$width" "$fixture")
+  wait_for_prompt "$pane" 'fixture footer'
+  expect_delivery "relay delivers 1500 characters in a $width-column pane" \
+    local "$pane" "$fixture" "$(burst_text 1500)"
+done
+
+printf -v row '%073d' 0
+fixture=layout-80-wide-wrap
+pane=$(new_width_pane 80 "$fixture")
+wait_for_prompt "$pane" 'fixture footer'
+expect_delivery 'relay verifies a wide-character wrap at the 80-column boundary' \
+  local "$pane" "$fixture" "$row 雪." 2
+capture=$(tmux capture-pane -p -t "$pane")
+if [[ $capture != *"$marker$row"$'\n雪.'* ]]; then
+  fail 'wide-character fixture wraps by display columns' 'the wide word did not appear on the next row'
+fi
+
+finish_supervisor_test
