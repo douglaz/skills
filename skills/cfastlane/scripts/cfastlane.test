@@ -845,7 +845,8 @@ check "fastlane owns the no-poll and extras rules referenced by Session rules" \
 check "the failed-seat rule requires two of the seated opus, astra and sol" \
   '[[ "$FASTLANE_RULES" == *"relaunch it once in a fresh directory and tag. If it fails again, go on only while at least two of the seated opus, astra and sol answered"* ]]'
 check "fastlane owns the review round caps and their exceptions" \
-  '[[ "$FASTLANE_RULES" == *"Each stage that ends in its own commit has a separate count: three rounds for product code, two for test tooling"*"and two for bringing tests back. Keep the count across resumes in the same stage. A repair after a failed live test starts at one."* &&
+  '[[ "$FASTLANE_RULES" == *"Each stage that ends in its own commit has a separate count: three rounds for product code, two for test tooling"*"and two for bringing tests back."* &&
+     "$FASTLANE_RULES" == *"Keep the count across resumes in the same stage. A repair after a failed live test starts at one."* &&
      "$FASTLANE_RULES" == *"put every finding still open in \`followups.md\` (a P0/P1 at its own priority labelled \`review-followup\`), commit and let the live test judge."* &&
      "$FASTLANE_RULES" == *"A finding that touches money, data loss, machine deletion, secrets, broken core function or a check that can pass when it should fail still goes back for a fix and another round."* ]]'
 check "fastlane owns the same-user tampering rule" \
