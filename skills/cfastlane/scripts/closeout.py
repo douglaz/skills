@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -366,6 +367,21 @@ class Packet:
         require(path.is_file() and path.read_text().split() == ["success", "exited", "0"],
                 f"{kind} has no successful exit: {path}")
 
+    def check_detached_holds(self, repo):
+        if "detached_state" not in self.config:
+            return
+        state = self.config["detached_state"]
+        require(isinstance(state, str) and Path(state).is_absolute(),
+                "detached_state must be an absolute directory path")
+        script = FAST / "detached.py"
+        result = run(sys.executable, "-I", script, "--state", state, "holds", "--repo", repo,
+                     capture=True, check=False)
+        if result.returncode == 3:
+            print(result.stdout, file=sys.stderr, end="")
+            release = shlex.join([str(script), "--state", state, "release", "ID", "--reason", "repair landed"])
+            raise ValueError(f"detached run holds block landing for {repo}. After the repair lands, run {release}")
+        require(result.returncode == 0, f"could not read detached run holds for {repo}")
+
     def land(self, wait):
         state = self.state
         require(state.get("pr"), "open and wait on the packet's pull request first")
@@ -458,6 +474,7 @@ class Packet:
         require(pull["state"] == "OPEN", f"PR is {pull['state']}; inspect the merge evidence")
         clean(checkout)
         require(git(checkout, "rev-parse", "HEAD") == state["tip"], "watch checkout moved")
+        self.check_detached_holds(state["repo"])
         # Run from an ordinary clone so gh can delete its local branch without touching
         # the linked packet worktree or switching the main checkout.
         self.record(merge_attempted=True)

@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""Offline detached-run and landing checks using only fixture state."""
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+HERE = Path(__file__).resolve().parent
+CLOSEOUT = HERE.parent.parent / "cfastlane/scripts/closeout.py"
+REPO = "example/repo"
+HEAD = "a" * 40
+MERGE = "b" * 40
+RUN_LINK = "file:///actions/runs/73"
+GH = """
+import json
+import os
+from pathlib import Path
+import sys
+
+assert sys.argv[1:3] == ['run', 'view'], sys.argv
+root = Path(os.environ['DETACHED_FIXTURE'])
+fields = sys.argv[5]
+assert sys.argv[4:8] == ['--json', fields, '--repo', 'example/repo'], sys.argv
+latest = max(root.glob(f'ci-{sys.argv[3]}-*'), key=lambda p: int(p.name.rsplit('-', 1)[1]),
+             default=root / 'missing')
+if fields == 'attempt':
+    assert len(sys.argv) == 8, sys.argv
+    if not latest.exists():
+        sys.exit(7)
+    print(json.dumps({'attempt': int(latest.name.rsplit('-', 1)[1])}))
+    sys.exit(0)
+assert fields == 'status,conclusion,attempt' and len(sys.argv) == 8, sys.argv
+expected = root / 'expected-hold'
+if expected.exists():
+    state = root / 'state'
+    found = state / 'holds' / (expected.read_text() + '.md')
+    assert found.is_file(), 'earlier failure has no published hold before probing CI'
+if not latest.exists():
+    sys.exit(7)
+data = json.loads(latest.read_text())
+data['attempt'] = int(latest.name.rsplit('-', 1)[1])
+print(json.dumps(data))
+if data.get('status') == 'queued':
+    latest.write_text(json.dumps(dict(status='completed', conclusion='success')))
+"""
+SYSTEMCTL = """
+import os
+from pathlib import Path
+import sys
+
+assert sys.argv[1:6] == ['--user', 'show', '--property=ActiveState', '--value', '--'], sys.argv
+path = Path(os.environ['DETACHED_FIXTURE']) / 'active' / sys.argv[6]
+print(path.read_text() if path.exists() else 'inactive')
+"""
+MERGE_GH = """
+import json
+import os
+from pathlib import Path
+import sys
+
+root = Path(os.environ['DETACHED_FIXTURE'])
+args = sys.argv[1:]
+if args[:2] == ['pr', 'view']:
+    if args[-2:] == ['-q', '.baseRefName']:
+        print('base')
+    else:
+        state = 'MERGED' if (root / 'already-merged').exists() else 'OPEN'
+        print(json.dumps(dict(number=42, url='file:///pulls/42', state=state, baseRefName='base', headRefName='repair',
+                              headRefOid='a' * 40)))
+elif args[:2] == ['repo', 'view']:
+    print('/fixture/upstream')
+elif args[:2] == ['pr', 'merge']:
+    (root / 'merge-called').touch()
+else:
+    sys.exit(f'unexpected gh command: {args!r}')
+"""
+MERGE_GIT = """
+import os
+from pathlib import Path
+import sys
+
+root = Path(os.environ['DETACHED_FIXTURE'])
+command = sys.argv[1]
+if command == 'rev-parse':
+    print('a' * 40)
+elif command == 'symbolic-ref':
+    branch = 'repair' if (root / 'open-checkout').exists() else 'base'
+    print('refs/heads/' + branch)
+elif command == 'worktree':
+    assert sys.argv[2:] == ['list', '--porcelain', '-z'], sys.argv
+    sys.stdout.write(f'worktree {root}\\0branch refs/heads/repair\\0\\0')
+else:
+    assert command in ('status', 'check-ref-format', 'fetch', 'branch', 'merge-base'), sys.argv
+"""
+BOT_GATE = """
+import json
+
+print(json.dumps(dict(verdict='NO_PENDING_EVIDENCE', repo='example/repo', tip='a' * 40)))
+"""
+
+
+class DetachedTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.state = self.root / "state"
+        self.closeout = CLOSEOUT
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.active = self.root / "active"
+        self.active.mkdir()
+        home = self.root / "home"
+        home.mkdir()
+        self.env = {"PATH": f"{self.bin}:{os.defpath}", "HOME": str(home),
+                    "DETACHED_FIXTURE": str(self.root)}
+        self.gh = self.stub("stub-actions", GH)
+        self.stub("systemctl", SYSTEMCTL)
+        self.stub("gh", "raise SystemExit('expected the injected executable')\n")
+
+    def stub(self, name, code):
+        path = self.bin / name
+        path.write_text(f"#!{sys.executable}\n" + code)
+        path.chmod(0o755)
+        return path
+
+    def call(self, script, *args):
+        return subprocess.run([sys.executable, "-I", script, *args], cwd=self.root, env=self.env,
+                              text=True, capture_output=True, timeout=15)
+
+    def detached(self, *args, expected=0):
+        result = self.call(HERE / "detached.py", "--state", self.state, *args)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result
+
+    def register(self, kind, run, *args, repo=REPO):
+        if kind == "ci":
+            args = ("--gh", self.gh, *args)
+        return self.detached("register", kind, run, "--repo", repo, "--head", HEAD, *args).stdout.strip()
+
+    def reconcile(self, *args):
+        return self.detached("reconcile", "--gh", self.gh, *args)
+
+    def unit(self, name, status=None):
+        directory = self.root / name
+        directory.mkdir()
+        (directory / "unit").write_text(f"{name}.service\n")
+        if status is not None:
+            (directory / "exit").write_text(status + "\n")
+        return directory
+
+    def ci(self, run, status, conclusion, *, attempt=1):
+        (self.root / f"ci-{run}-{attempt}").write_text(json.dumps(dict(status=status, conclusion=conclusion)))
+
+    def records(self):
+        rows = (self.state / "register.jsonl").read_text().splitlines()
+        return {row["id"]: row for row in map(json.loads, rows)}
+
+    def hold_files(self):
+        return {path.stem: path for path in (self.state / "holds").glob("*.md")}
+
+    def test_successful_unit_closes_without_hold(self):
+        record_id = self.register("unit", self.unit("passed", "success exited 0"))
+        self.reconcile()
+        self.assertEqual(self.records()[record_id]["outcome"], "success")
+        self.assertEqual(self.hold_files(), {})
+        self.detached("holds", "--repo", REPO)
+
+    def test_failure_and_cancelled_ci_create_one_filer_entry_each(self):
+        unit = self.unit("failed", "exit-code exited 1")
+        unit_id = self.register("unit", unit)
+        self.ci("73", "completed", "cancelled")
+        ci_id = self.register("ci", "73", "--job", "slow gate", "--run-link", RUN_LINK,
+                              "--pr", "42", "--merge", MERGE)
+        self.reconcile()
+        self.assertNotEqual(unit_id, ci_id)
+        holds = self.hold_files()
+        self.assertEqual(set(holds), {unit_id, ci_id})
+        parse = runpy.run_path(str(HERE / "file-followups.py"))["entries_from"]
+        for record_id, location, fields in (
+            (unit_id, "register.jsonl:1", [f"Run: unit {unit}", "Job: failed.service",
+                                          f"Run link: {unit.as_uri()}", "Outcome: failed (exit-code exited 1)"]),
+            (ci_id, "register.jsonl:2", ["Run: ci 73", "Attempt: 1", "Job: slow gate", f"Run link: {RUN_LINK}",
+                                        "PR: 42", f"Merge commit: {MERGE}", "Outcome: failed (cancelled)"]),
+        ):
+            with self.subTest(record=record_id):
+                entries = parse(holds[record_id])
+                self.assertEqual(len(entries), 1)
+                entry = entries[0]
+                self.assertEqual((entry.priority, entry.label), (1, "late-blocking-failure"))
+                self.assertEqual(entry.location, location)
+                self.assertIn(record_id, entry.title)
+                for field in [f"Repository: {REPO}", f"Head: {HEAD}", *fields]:
+                    self.assertIn(field, entry.body.splitlines())
+
+    def test_reconcile_reuses_entry_and_recovers_missing_artifact(self):
+        record_id = self.register("unit", self.unit("failed", "signal killed TERM"))
+        self.reconcile()
+        original = self.hold_files()[record_id]
+        body = original.read_bytes()
+        os.utime(original, (100, 100))
+        self.reconcile()
+        self.assertEqual(self.hold_files(), {record_id: original})
+        self.assertEqual(original.stat().st_mtime, 100)
+        self.assertEqual(original.read_bytes(), body)
+        original.unlink()
+        report = self.detached("holds", "--repo", REPO, expected=3)
+        self.assertIn("run reconcile to restore", report.stdout)
+        self.reconcile()
+        self.assertEqual(original.read_bytes(), body)
+
+    def test_gone_unit_is_unknown(self):
+        record_id = self.register("unit", self.unit("gone"))
+        result = self.reconcile()
+        self.assertIn("no exit status and unit state is inactive", result.stdout)
+        self.assertEqual(self.records()[record_id]["outcome"], "unknown")
+        self.assertIn("Outcome: unknown", self.hold_files()[record_id].read_text())
+
+    def test_unreadable_or_inconsistent_ci_is_unknown(self):
+        missing_id = self.register("ci", "74", "--attempt", "1")
+        self.ci("75", "completed", "")
+        incomplete_id = self.register("ci", "75")
+        result = self.reconcile()
+        self.assertIn("stub-actions exited 7", result.stdout)
+        self.assertIn("unrecognized CI status or conclusion", result.stdout)
+        self.assertEqual(self.records()[missing_id]["outcome"], "unknown")
+        self.assertEqual(self.records()[incomplete_id]["outcome"], "unknown")
+
+    def test_ci_rerun_does_not_reuse_another_attempts_result(self):
+        self.ci("73", "completed", "failure")
+        original = self.register("ci", "73")
+        self.ci("73", "completed", "success", attempt=2)
+        rerun = self.register("ci", "73", "--attempt", "2")
+        result = self.reconcile()
+        self.assertNotEqual(original, rerun)
+        self.assertIn("CI attempt changed from 1 to 2", result.stdout)
+        self.assertEqual(self.records()[original]["outcome"], "unknown")
+        self.assertEqual(self.records()[rerun]["outcome"], "success")
+        self.assertEqual(set(self.hold_files()), {original})
+
+    def test_omitted_attempt_pins_the_current_rerun(self):
+        self.ci("73", "completed", "success")
+        self.ci("73", "completed", "failure", attempt=2)
+        rerun = self.register("ci", "73")
+        self.reconcile()
+        self.assertEqual(self.records()[rerun]["attempt"], 2)
+        self.assertEqual(self.records()[rerun]["outcome"], "failed")
+        self.assertEqual(set(self.hold_files()), {rerun})
+
+    def test_unknown_current_attempt_holds_at_registration(self):
+        result = self.detached("register", "ci", "73", "--repo", REPO, "--head", HEAD, "--gh", self.gh)
+        record_id = result.stdout.strip()
+        self.assertIn("could not identify current CI attempt: stub-actions exited 7", result.stderr)
+        self.assertIn("Attempt: unknown", self.hold_files()[record_id].read_text())
+        self.ci("73", "completed", "success")
+        self.reconcile()
+        self.assertIsNone(self.records()[record_id]["attempt"])
+        self.assertEqual(self.records()[record_id]["outcome"], "unknown")
+        self.detached("holds", "--repo", REPO, expected=3)
+
+    def test_unknown_ci_registration_after_release_creates_a_new_hold(self):
+        first = self.register("ci", "73")
+        self.detached("release", first, "--reason", "verified the first run independently")
+        self.detached("holds", "--repo", REPO)
+
+        later = self.register("ci", "73")
+        self.assertNotEqual(later, first, "an unidentifiable rerun needs its own hold after release")
+        self.assertEqual(self.register("ci", "73"), later)
+        self.reconcile()
+        self.assertEqual(set(self.hold_files()), {later})
+        report = self.detached("holds", "--repo", REPO, expected=3)
+        self.assertIn(later, report.stdout)
+        self.assertNotIn(first, report.stdout)
+
+    def test_registration_retry_reuses_the_same_record_and_hold(self):
+        unit = self.unit("retry", "exit-code exited 1")
+        record_id = self.register("unit", unit)
+        retried = self.register("unit", unit, repo=REPO.upper())
+        self.assertEqual(retried, record_id)
+        self.reconcile()
+        self.assertEqual(set(self.records()), {record_id})
+        self.assertEqual(set(self.hold_files()), {record_id})
+        self.assertEqual(self.register("unit", unit), record_id)
+
+    def test_failure_is_published_before_probing_the_next_run(self):
+        unit_id = self.register("unit", self.unit("failed", "exit-code exited 1"))
+        (self.root / "expected-hold").write_text(unit_id)
+        self.ci("73", "completed", "success")
+        ci_id = self.register("ci", "73")
+        self.reconcile()
+        self.assertEqual(self.records()[unit_id]["outcome"], "failed")
+        self.assertEqual(self.records()[ci_id]["outcome"], "success")
+
+    def test_interval_checks_until_the_run_stops(self):
+        self.ci("73", "queued", "")
+        record_id = self.register("ci", "73")
+        self.reconcile("--interval", "1")
+        self.assertEqual(self.records()[record_id]["outcome"], "success")
+        self.assertEqual(self.hold_files(), {})
+
+    def test_deactivating_unit_waits_for_exit_file(self):
+        unit = self.unit("finishing", "")
+        (self.active / "finishing.service").write_text("deactivating")
+        record_id = self.register("unit", unit)
+        self.reconcile()
+        self.assertIsNone(self.records()[record_id]["outcome"])
+        self.assertEqual(self.hold_files(), {})
+        (unit / "exit").write_text("success exited 0\n")
+        self.reconcile()
+        self.assertEqual(self.records()[record_id]["outcome"], "success")
+
+    def test_holds_and_release_are_scoped_and_durable(self):
+        record_id = self.register("unit", self.unit("failed", "exit-code exited 1"))
+        other = self.register("unit", self.unit("another", "timeout"), repo="example/other")
+        self.reconcile()
+        report = self.detached("holds", "--repo", REPO.upper(), expected=3)
+        self.assertIn(record_id, report.stdout)
+        self.assertNotIn(other, report.stdout)
+        self.detached("release", record_id, "--reason", "repair landed")
+        self.reconcile()
+        self.detached("holds", "--repo", REPO)
+        self.detached("holds", "--repo", "example/other", expected=3)
+        self.assertEqual(set(self.hold_files()), {other})
+        released = self.records()[record_id]
+        self.assertEqual(released["outcome"], "failed")
+        self.assertEqual(released["release_reason"], "repair landed")
+        self.assertIsNotNone(datetime.fromisoformat(released["released_at"]).utcoffset())
+
+    def packet(self, *, state=None, **config):
+        packet = self.root / "packet"
+        packet.mkdir(exist_ok=True)
+        (packet / "config.json").write_text(json.dumps(dict(worktree=str(self.root), **config)))
+        initial = dict(repo=REPO, pr=42, tip=HEAD, base="base", branch="repair", main=str(self.root),
+                       gate=None, path_drop=None, upstream="/fixture/upstream")
+        initial.update(state or {})
+        (packet / "closeout.json").write_text(json.dumps(initial))
+        return packet
+
+    def land(self, **config):
+        return self.call(self.closeout, self.packet(**config), "land")
+
+    def ready_to_land(self):
+        self.stub("git", MERGE_GIT)
+        self.stub("gh", MERGE_GH)
+        (self.root / "open-checkout").touch()
+        skills = self.root / "skills"
+        self.closeout = skills / "cfastlane/scripts/closeout.py"
+        self.closeout.parent.mkdir(parents=True)
+        shutil.copy2(CLOSEOUT, self.closeout)
+        detached = skills / "fastlane/scripts/detached.py"
+        detached.parent.mkdir(parents=True)
+        detached.symlink_to(HERE / "detached.py")
+        gate = skills / "pr-with-codex-bot-review/scripts/gate-and-merge"
+        gate.parent.mkdir(parents=True)
+        self.stub("stub-gate-and-merge", "raise SystemExit('fixture merge command reached')\n").rename(gate)
+        watch = self.root / "packet/watch"
+        (watch / "checkout").mkdir(parents=True)
+        (watch / "exit").write_text("success exited 0\n")
+        (watch / "out").write_text(f"tip {HEAD[:10]}\nverdict: NO_PENDING_EVIDENCE\n")
+        return dict(watch_dir="watch", watch_started=True)
+
+    def test_land_refuses_if_configured_and_keeps_original_path_if_omitted(self):
+        record_id = self.register("unit", self.unit("failed", "exit-code exited 1"))
+        self.reconcile()
+        state = self.ready_to_land()
+        refused = self.land(state=state, detached_state=str(self.state))
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn(record_id, refused.stderr)
+        self.assertIn("release ID --reason", refused.stderr)
+        self.assertNotIn("fixture merge command reached", refused.stderr)
+        original = self.land(state=state)
+        self.assertEqual(original.returncode, 1, original.stdout + original.stderr)
+        self.assertIn("fixture merge command reached", original.stderr)
+
+    def test_land_fails_closed_when_the_register_is_unreadable(self):
+        self.state.mkdir()
+        state = self.ready_to_land()
+        missing = self.land(state=state, detached_state=str(self.state))
+        self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
+        self.assertIn("could not read detached run holds", missing.stderr)
+        (self.state / "register.jsonl").write_text("{\n")
+        malformed = self.land(state=state, detached_state=str(self.state))
+        self.assertEqual(malformed.returncode, 1, malformed.stdout + malformed.stderr)
+        self.assertIn("could not read detached run holds", malformed.stderr)
+
+    def merge_fixture(self, *, state=None):
+        self.stub("git", MERGE_GIT)
+        self.stub("gh", MERGE_GH)
+        pr = self.root / "pr-scripts"
+        pr.mkdir()
+        source = HERE.parent.parent / "pr-with-codex-bot-review/scripts/gate-and-merge"
+        shutil.copy2(source, pr / source.name)
+        self.stub("bot-gate", BOT_GATE).rename(pr / "bot-gate")
+        self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}")
+        Packet = runpy.run_path(str(CLOSEOUT))["Packet"]
+        Packet.request_merge.__globals__["PR"] = pr
+        return Packet(self.packet(state=state, detached_state=str(self.state)))
+
+    def test_merge_dispatch_proceeds_when_the_repository_has_no_holds(self):
+        self.register("unit", self.unit("passed", "success exited 0"))
+        self.reconcile()
+        packet = self.merge_fixture()
+        with patch.dict(os.environ, self.env, clear=True):
+            packet.request_merge(self.root, self.root, self.root / "evidence.json")
+        self.assertTrue(packet.state["accepted"])
+        self.assertTrue((self.root / "merge-called").is_file())
+
+    def test_merge_attempt_that_already_landed_is_recovered_despite_a_hold(self):
+        self.register("unit", self.unit("failed", "exit-code exited 1"))
+        self.reconcile()
+        packet = self.merge_fixture(state={"merge_attempted": True})
+        (self.root / "already-merged").touch()
+        evidence = self.root / "evidence.json"
+        evidence.write_text(json.dumps(dict(verdict="NO_PENDING_EVIDENCE", repo=REPO, tip=HEAD)))
+        with patch.dict(os.environ, self.env, clear=True):
+            packet.request_merge(self.root, self.root, evidence)
+        self.assertTrue(packet.state["accepted"])
+        self.assertFalse((self.root / "merge-called").exists())
+
+    def test_confirmed_landing_can_finish_cleanup_with_a_hold(self):
+        record_id = self.register("unit", self.unit("failed", "exit-code exited 1"))
+        self.reconcile()
+        self.stub("git", MERGE_GIT)
+        result = self.land(state={"confirmed": HEAD, "branch": "base"}, detached_state=str(self.state))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Landed PR 42", result.stdout)
+        self.assertIn(record_id, self.hold_files())
+
+
+if __name__ == "__main__":
+    unittest.main()

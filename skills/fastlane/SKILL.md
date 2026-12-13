@@ -262,6 +262,38 @@ the owner a proposal.
 4. Push, PR and merge as the project's rule allows.
    The merge lane uses [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
 
+## Detached runs
+
+Keep each project's detached-run state in a lasting directory outside `/var/tmp`. Use a fresh output
+directory for each unit. Register it after `launch-unit.sh` starts it and before leaving it to run.
+For GitHub Actions, register the run ID and supply the job name and run link when available. Use the
+receiving `OWNER/REPO` for both kinds and include `--pr` and `--merge` when known. A CI registration
+pins the current attempt when `--attempt N` is omitted. It records an unknown hold if the current
+attempt cannot be read or has changed since registration. Registering the same unit or CI attempt again
+returns the original record ID and preserves its metadata. If the attempt is still unknown after its
+hold was released, the next registration creates a new hold. The first registration initializes the register.
+
+With `fast` set to the absolute path to fastlane's scripts, use these commands with your run details.
+
+```sh
+"$fast/detached.py" --state "$state_dir" register unit "$unit_output" --repo "$repo" --head "$head"
+"$fast/detached.py" --state "$state_dir" register ci "$run_id" --repo "$repo" --head "$head" \
+  --job "$job" --run-link "$run_link" --pr "$pr" --merge "$merge"
+"$fast/launch-unit.sh" --kind other "$watch_unit" "$watch_output" -- \
+  "$fast/detached.py" --state "$state_dir" reconcile --interval 30
+```
+
+The watcher exits after all registered runs have an outcome. Restart it with a fresh unit and output
+directory to resume reconciliation. Keep one writer per state directory. Stop the watcher before
+registering or releasing manually, then restart it for any pending runs. Run a one-shot `reconcile`
+to refresh outcomes before landing.
+
+Failures and unknown outcomes create holds. `detached.py --state "$state_dir" holds --repo "$repo"`
+lists open holds and exits 3 when any exist. Reopen the affected work and use `file-followups.py`
+from the repository with the hold's Markdown file to file its P1 `late-blocking-failure` entry.
+After the repair lands, use `detached.py --state "$state_dir" release ID --reason TEXT` to close the
+hold and retain the reason and time in the register.
+
 ## File follow-ups
 
 Keep only surviving entries, plus the P2 entries required by the same-user tampering rule.

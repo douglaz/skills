@@ -59,7 +59,12 @@ def entries_from(path):
             raise ValueError(f"invalid entry heading: {heading}")
         priority = int(match[1])
         title = match[2]
-        if priority <= 1:
+        if priority == 1 and title.startswith("[late-blocking-failure] "):
+            label = "late-blocking-failure"
+            title = title.removeprefix("[late-blocking-failure] ")
+            if not title.strip():
+                raise ValueError(f"missing title: {heading}")
+        elif priority <= 1:
             disposition = re.fullmatch(r"\[(preexisting|cap)\] (\S.*)", title)
             if not disposition:
                 raise ValueError(f"invalid disposition: {heading}")

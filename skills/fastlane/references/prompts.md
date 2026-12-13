@@ -117,6 +117,7 @@ Existing: <bead ID if you verified an existing bead is the same defect>
 ```
 
 Use `[preexisting]` for an older P0/P1 and `[cap]` for a P0/P1 left open by the round cap.
+Detached runs generate P1 entries with `[late-blocking-failure]` for the `late-blocking-failure` label.
 Omit the disposition on P2/P3. Omit the `Existing:` line unless naming a confirmed match.
 Keep the body below a blank line and use `###` or deeper headings in prose.
 Put literal lines starting with `## ` in a closed block with left-aligned fences.

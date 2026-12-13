@@ -261,6 +261,7 @@ live-run output directories each round; keep earlier findings and judgments for 
    rules allow. When using GitHub, the assistant can run `scripts/closeout.py PKT open`,
    wait on the printed directories with `F/wait.sh`, and run `scripts/closeout.py PKT land`
    once the configured gate and the bot watch pass. Read the gate exit and output first.
+   With an absolute `detached_state` path in `config.json`, `land` refuses new merge requests while the receiving repository has [open detached-run holds](../fastlane/SKILL.md#detached-runs).
    Where the project has no standing merge approval, get the merge decision before calling `land`.
    It calls [gate-and-merge](../pr-with-codex-bot-review-merge/SKILL.md#normal-merge).
    Quote the saved gate verdict and observation window in the merge report. After the
