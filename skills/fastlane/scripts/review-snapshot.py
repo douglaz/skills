@@ -97,11 +97,96 @@ def checkout_submodules(worktree, snapshot, commit, index):
         checkout_submodules(source, destination, revision, index)
 
 
-def create(worktree, base, brief, out):
+def review_history(brief, out):
+    packet = os.environ.get('FASTLANE_REVIEW_PACKET')
+    if packet:
+        lane = Path(packet)
+    else:
+        folder = brief.parent.resolve()
+        lane = next((parent for parent in (folder, *folder.parents) if (parent / 'waits').is_file()),
+                    folder)
+    outputs = set()
+    for name in ('review-launches.jsonl', 'review-outputs.jsonl'):
+        try:
+            with (lane / name).open(encoding='utf-8') as log:
+                for line in log:
+                    row = json.loads(line)
+                    outputs.add(Path(row['out'] if name == 'review-launches.jsonl' else row))
+        except FileNotFoundError:
+            continue
+    # cfastlane registers its output before calling fastlane; only check earlier outputs.
+    return sorted(outputs - {out}), None if packet else lane / 'review-outputs.jsonl'
+
+
+def pending_unit(unit_file):
+    unit = unit_file.read_text().strip()
+    exit_file = unit_file.with_name('exit')
+    if not unit or not exit_file.is_file() or not exit_file.stat().st_size:
+        return f'{unit or unit_file.parent} (no exit file: {exit_file})'
+    try:
+        result = subprocess.run(['systemctl', '--user', 'show', '--property=ActiveState',
+                                 '--value', '--', unit], capture_output=True, timeout=5)
+        if not result.returncode and result.stdout.strip() in (b'inactive', b'failed'):
+            return None
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return f'{unit} (active or state unknown: {exit_file})'
+
+
+def seat_skips(outputs, out, seats):
+    busy = {}
+    for seat in seats:
+        for earlier in outputs:
+            for directory in (seat, f'{seat}-probe'):
+                unit = earlier / directory / 'unit'
+                if unit.is_file() and (reason := pending_unit(unit)):
+                    busy[seat] = reason
+                    break
+            if seat in busy:
+                break
+    blocked = [f'{seat}: {reason}' for seat, reason in busy.items()
+               if seat not in ('grok', 'neon', 'fable')]
+    if blocked:
+        print('review seats are busy; collect or stop the units first:\n' + '\n'.join(blocked),
+              file=sys.stderr)
+        sys.exit(3)
+
+    for seat, reason in busy.items():
+        with (out / f'{seat}-busy').open('x', encoding='utf-8') as marker:
+            print(reason, file=marker)
+    return busy
+
+
+def warn_codex_quota(quota, reading, seats):
+    codex_seats = [seat for seat in seats if seat in ('astra', 'sol')]
+    if quota == 'unknown' or not codex_seats:
+        return
+    try:
+        guard = float(os.environ.get('FASTLANE_CODEX_GUARD_PERCENT', '80'))
+        if not 0 <= guard <= 100:
+            raise ValueError
+    except ValueError:
+        print('warning: FASTLANE_CODEX_GUARD_PERCENT must be a number from 0 to 100; using 80',
+              file=sys.stderr)
+        guard = 80
+    if quota['used_percent'] >= guard:
+        print(f'warning: Codex weekly quota at or above {guard:g}% for '
+              f'{", ".join(codex_seats)}: {reading}', file=sys.stderr)
+
+
+def create(worktree, base, brief, out, reading, seats):
     snapshot = out / 'snapshot'
     record = out / 'snapshot.json'
     if os.path.lexists(record) or os.path.lexists(snapshot):
         sys.exit(f'{out} already has a review snapshot; use a fresh output directory')
+    for seat in seats:
+        if seat not in ('opus', 'sol', 'astra', 'fable', 'grok', 'neon'):
+            sys.exit(f'unknown seat {seat} (opus, astra, sol, grok, neon, fable)')
+    if len(set(seats)) != len(seats):
+        sys.exit('a review seat was named more than once')
+    quota = 'unknown' if reading == 'unknown' else json.loads(reading)
+    earlier, output_log = review_history(brief, out)
+    busy = seat_skips(earlier, out, seats)
     if not base:
         try:
             base = git(worktree, 'merge-base', 'HEAD', 'refs/remotes/origin/HEAD',
@@ -115,7 +200,8 @@ def create(worktree, base, brief, out):
                  '-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', base,
                  '-m', 'Frozen review candidate').decode()
     with record.open('x') as output:
-        json.dump(dict(worktree=str(worktree), snapshot=str(snapshot), commit=commit, base=base), output)
+        json.dump(dict(worktree=str(worktree), snapshot=str(snapshot), commit=commit, base=base,
+                       codex_quota=quota), output)
         print(file=output)
     git(worktree, '-c', 'core.hooksPath=/dev/null', '-c', 'core.sparseCheckout=false',
         '-c', 'submodule.recurse=false', 'worktree', 'add', '--quiet', '--detach', snapshot, commit)
@@ -124,7 +210,12 @@ def create(worktree, base, brief, out):
     for name, data in inputs.items():
         with (out / name).open('xb') as output:
             output.write(data)
-    print(commit)
+    if output_log:
+        with output_log.open('a', encoding='utf-8') as log:
+            print(json.dumps(str(out)), file=log)
+    admitted = [seat for seat in seats if seat not in busy]
+    warn_codex_quota(quota, reading, admitted)
+    print(commit, *admitted)
 
 
 def require_ended(outputs):
@@ -133,19 +224,8 @@ def require_ended(outputs):
         for unit_file in sorted(out.glob('*/unit')):
             if unit_file.parent.name == 'snapshot':
                 continue
-            unit = unit_file.read_text().strip()
-            exit_file = unit_file.with_name('exit')
-            if not unit or not exit_file.is_file() or not exit_file.stat().st_size:
-                pending.append(f'{unit or unit_file.parent} (no exit file: {exit_file})')
-                continue
-            try:
-                result = subprocess.run(['systemctl', '--user', 'show', '--property=ActiveState',
-                                         '--value', '--', unit], capture_output=True, timeout=5)
-                if not result.returncode and result.stdout.strip() in (b'inactive', b'failed'):
-                    continue
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            pending.append(f'{unit} (active or state unknown: {exit_file})')
+            if reason := pending_unit(unit_file):
+                pending.append(reason)
     if pending:
         sys.exit('blocked: review units have not ended:\n' + '\n'.join(pending))
 
@@ -169,8 +249,8 @@ def cleanup(out):
 
 def main():
     match sys.argv[1:]:
-        case ['create', worktree, base, brief, out]:
-            create(Path(worktree).resolve(strict=True), base, Path(brief), Path(out))
+        case ['create', worktree, base, brief, out, reading, *seats]:
+            create(Path(worktree).resolve(strict=True), base, Path(brief), Path(out), reading, seats)
         case ['cleanup', out]:
             cleanup(Path(out).resolve(strict=True))
         case ['check-units', *outputs]:

@@ -162,6 +162,11 @@ writes an exit file and guards the host and the lane:
    - For quota balancing, `FASTLANE_SEATS="opus sol grok"` sets the default seats of `review.sh` and decision panels (off by default; opus and astra or sol required; a panel may leave out only astra), and the failed-seat rule covers the seated ones. `FASTLANE_SEATS="opus astra sol grok neon"` names astra in.
    - Grok and neon are each available only if its bounded one-word probe answers. Otherwise `iN/review/grok-missing`
      or `iN/review/neon-missing` records the missing seat: name it in the report, never wait on it and never block on it.
+   - A packet allows one active read per seat. A busy grok, neon or fable is skipped with an `OUT/<seat>-busy`
+     marker naming its unit. Every other seat blocks the launch if its earlier unit is active or lacks an exit file.
+     Each code review prints and records the weekly Codex quota from the most recently updated rollout, or `unknown`.
+     At or above `FASTLANE_CODEX_GUARD_PERCENT` (default 80), the launcher warns with the reading and names
+     every Codex-backed seat it is launching.
    - Continue authorized independent work alongside the readers. Never poll for a reader, judge or bot
      in a development turn. When no independent work remains, return control with the pending review
      recorded, including its output folder, unit names, exit paths and snapshot commit.

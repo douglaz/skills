@@ -214,7 +214,8 @@ def launch_readers(launch, log_path, requested_mode, base, kept_brief, launch_re
                 frozen = json.loads((out / 'snapshot.json').read_text())
                 reader_brief = out / 'review-brief.md'
                 launch.update(snapshot_commit=frozen['commit'], snapshot=frozen['snapshot'],
-                              verified_brief=str(reader_brief), brief_sha256=sha(reader_brief.read_bytes()))
+                              verified_brief=str(reader_brief), brief_sha256=sha(reader_brief.read_bytes()),
+                              codex_quota=frozen.get('codex_quota', 'unknown'))
                 with tempfile.NamedTemporaryFile(mode='w', dir=launch_receipt.parent, delete=False) as receipt:
                     json.dump(launch, receipt)
                 Path(receipt.name).replace(launch_receipt)

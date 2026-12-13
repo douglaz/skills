@@ -172,6 +172,7 @@ live-run output directories each round; keep earlier findings and judgments for 
    the launch in `PKT/review-launches.jsonl` once fastlane confirms a reader started, including
    when the launcher is interrupted during a later seat. Each row includes both launchers' entry paths,
    resolved paths and SHA-256 digests, the snapshot commit and the hash of the frozen reader brief.
+   The launch record includes the weekly Codex quota. A busy grok, neon or fable gets an `OUT/<seat>-busy` marker, and any other busy seat blocks the launch.
    The matching launch receipt is saved under `$HOME/.local/state/cfastlane/review-briefs/`.
    For a full patch named differently from `PKT/diff.patch`,
    name it in the brief and pass `--diff DIFF_FILE` before the seats. Readers use the frozen inputs

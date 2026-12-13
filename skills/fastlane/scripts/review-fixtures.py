@@ -478,7 +478,7 @@ print("  external review: snapshot parent supplies no trusted rules when no revi
 
 stub_scripts = scratch / "review-mode-stub"
 stub_scripts.mkdir()
-for name in ("review.sh", "review-snapshot.py", "review-context.sh", "review-mode.py",
+for name in ("review.sh", "review-snapshot.py", "codex-quota.py", "review-context.sh", "review-mode.py",
              "launch-unit.sh", "deadline.sh", "wait.sh", "neon.py"):
     (stub_scripts / name).symlink_to(scripts / name)
 mode_stub = stub_scripts / "review-mode.sh"
