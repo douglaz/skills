@@ -52,6 +52,7 @@ obstacle**, never for work that merely remains:
   requirement change;
 - one specific step, with what was tried and why each attempt failed;
 - a run or decision the task reserves for the assistant or the owner;
+- a pending review once independent work is finished;
 - the turn's time limit.
 
 A task's own stop condition ("if X cannot be finished, stop") means one of these, so write it that
@@ -61,8 +62,8 @@ finished it within the hour once resumed.
 
 Two rules follow:
 
-- **No review of a partial candidate.** On an early stop the session launches no reviewers and
-  writes the handoff. A panel on a candidate its own handoff calls unfinished mostly reports the
+- **No review of a partial candidate.** When the candidate is incomplete, write the handoff
+  without launching reviewers. A panel on a candidate its own handoff calls unfinished mostly reports the
   omissions the handoff already lists; in that packet it cost more new tokens than the session.
 - **A required fix is not an owner call.** A P0/P1 the task already requires fixing is repaired in
   the turn under the round-cap rule, whoever rated it. For owner calls, finish independent work,
@@ -77,6 +78,7 @@ What the assistant does with a partial handoff depends on what it names:
 | No obstacle: work merely remains | Resumes the same session with a note that says so and lists the remaining work. No owner call. |
 | The turn's time limit | Resumes the same session to continue. No owner call. |
 | A run or decision reserved for the assistant | Does the run or makes the decision, then resumes with the result. |
+| Review pending | Waits on the recorded units, then resumes the same session. No owner call. |
 | A contradiction within the packet brief, including task versus live-test instructions | Resolves it and resumes with the corrected brief. |
 | A run or decision reserved for the owner, or evidence that a requirement cannot be met as written | Takes it to the owner with the session's evidence and resumes only with the owner's result or decision. Never resumes against the unchanged requirement. |
 | One specific step that failed | Resumes once if it can add something the session lacked (a fact, a pointer, a different approach). Otherwise, or if the same step fails again, takes it to the owner. |
@@ -132,16 +134,17 @@ live-run output directories each round; keep earlier findings and judgments for 
    obstacles go to the owner before any resume. Otherwise, on a build failure, write a short note
    and run `scripts/session.sh PKT NOTE_FILE`, resuming the same session; wait on
    `PKT/turns/N/session`. Keep `FASTLANE_TESTS=on` on every resume within tests-back.
-   Never start a separate implementer. The session performs
-   steps 2–3 inside its turn before writing its final handoff. The default turn timeout is six
-   hours (`CFASTLANE_TIMEOUT` overrides). This is a wall-clock limit, never a token limit.
+   Never start a separate implementer. The same session owns review and judgement across resumes
+   before writing its final handoff. The default turn timeout is six hours
+   (`CFASTLANE_TIMEOUT` overrides). This is a wall-clock limit, never a token limit.
    For quota balancing, `CFASTLANE_ENGINE=claude` on the first turn runs the session on Opus
    (`claude-opus-5-5`, effort high, `claude -p`) instead. It is off by default, and resumes keep the
    first turn's engine. Exit 4 below is codex-only: a Claude refusal or limit line is an
-   ordinary wait result. The session collects and judges
-   every required reader it launched before it ends, unless that wait would pass the limit; if it
-   still ends with readers active, it reports their units and exit paths and the assistant resumes
-   the same session to collect them, without duplicates.
+   ordinary wait result. After a review launch the session continues authorized independent work.
+   It never polls for a reader, judge or bot in a development turn. When review is pending and no
+   independent work remains, the session writes a `Review pending` line in `PKT/handoff.md` with the
+   output folder, unit names, exit paths and snapshot commit, and ends with `HANDOFF: partial`.
+   The assistant waits outside the turn and resumes the same session to collect those readers.
    The session wait uses fastlane's exit codes and adds exit 4 (`CONTENT_FILTER`). On the
    first filter stop, resume the same session once with a plainly worded note. If the resume
    also exits 4, move the packet and its existing work to fastlane with an Opus manager.
@@ -168,11 +171,11 @@ live-run output directories each round; keep earlier findings and judgments for 
    diff and SHA-256 with a fresh `make-diff.sh` from `PKT/base` before any reader starts. It records
    the launch in `PKT/review-launches.jsonl` once fastlane confirms a reader started, including
    when the launcher is interrupted during a later seat. Each row includes both launchers' entry paths,
-   resolved paths and SHA-256 digests and the hash of the per-launch brief snapshot in the packet.
+   resolved paths and SHA-256 digests, the snapshot commit and the hash of the frozen reader brief.
    The matching launch receipt is saved under `$HOME/.local/state/cfastlane/review-briefs/`.
    For a full patch named differently from `PKT/diff.patch`,
-   name it in the brief and pass `--diff DIFF_FILE` before the seats. Keep the brief and diff in
-   place while readers are active.
+   name it in the brief and pass `--diff DIFF_FILE` before the seats. Readers use the frozen inputs
+   in the review output while the working checkout stays available for edits.
    For a re-review, first run `scripts/review.sh PKT --out OUT --tag TAG --prepare-delta` with
    the same full diff option as the launch. It verifies the current patch, builds both trees
    from the packet base using the previous launch's saved patch, and prints the delta path.
@@ -183,20 +186,18 @@ live-run output directories each round; keep earlier findings and judgments for 
    The session runs it; the shared launcher launches opus and sol and probes grok and neon.
    Let `<review-output>` mean this launch's output: `PKT/review` on the packet's first round.
    Use fresh `--out` and `--tag` for every later launch, including a new stage's first round.
-   Wait with `F/wait.sh <deadline_seconds> <review-output>/opus <review-output>/sol`, adding
-   `<review-output>/grok` and `<review-output>/neon` each only if that reader launched
-   (`<review-output>/grok/unit` or `<review-output>/neon/unit` exists).
-   While waiting on reviewers, a required check or any other running job, a session on the codex
-   engine asks its command tool for the longest single wait it accepts on each call to spend fewer
-   turns re-reading context.
+   The assistant waits with `F/wait.sh <deadline_seconds> <recorded-seat-directories...>` outside
+   the development turn. Resume the session for judgement when the required seats answer.
+   Collect launched grok and neon readers as their answers arrive, leaving another pending
+   handoff if an extra is still outstanding when the session runs out of independent work.
    Read `<review-output>/grok-missing` and `<review-output>/neon-missing` if present. Never use an earlier round's exits.
    astra and fable are seated only when named; to add both, name every seat:
-   `scripts/review.sh PKT opus astra sol grok neon fable`; wait on astra too, never on fable.
-   `session.sh` names the packet's seats in the session's prompt: fastlane's default, or `FASTLANE_SEATS` when set (off by default; opus and astra or sol required), for example `FASTLANE_SEATS="opus sol grok"` for quota balancing or `FASTLANE_SEATS="opus astra sol grok neon"` to add astra. Its waits and the failed-seat rule then cover only the seated ones.
-   Fastlane's neon seat (`agy`) is probed, waited on and reported missing like grok, and never counts toward the failed-seat rule's two. It reads what the other seats read, with no setting, and agy itself refuses the hidden `~/.*` no-read locations (fastlane's neon row).
+   `scripts/review.sh PKT opus astra sol grok neon fable`. Fable is optional for judgement.
+   `session.sh` names the packet's seats in the session's prompt: fastlane's default, or `FASTLANE_SEATS` when set (off by default; opus and astra or sol required), for example `FASTLANE_SEATS="opus sol grok"` for quota balancing or `FASTLANE_SEATS="opus astra sol grok neon"` to add astra. The failed-seat rule covers only the seated ones.
+   Fastlane's neon seat (`agy`) is probed and reported missing like grok, and never counts toward the failed-seat rule's two. It reads what the other seats read, with no setting, and agy itself refuses the hidden `~/.*` no-read locations (fastlane's neon row).
    For a failed seat's one retry, run `scripts/review.sh PKT --out PKT/review-retry-N
-   --tag <fresh-tag> <seat>` and wait on that output directory's seat. Keep active seats in
-   place; do not move their directories or wait for optional fable to end.
+   --tag <fresh-tag> <seat>` and record that output directory for the assistant. Keep active
+   seat directories in place.
 3. **Judge** (step 4), by the session: follow fastlane's judgment rules and round caps and write
    `PKT/judgement.md` each round. Apply fastlane's [same-user tampering rule](../fastlane/SKILL.md#the-loop)
    when judging severity, repairs, follow-ups and the cap exception for checks. Apply its deferred-tests
@@ -206,7 +207,8 @@ live-run output directories each round; keep earlier findings and judgments for 
    When a fix needs re-review, keep the old review and judgment and make the new full diff.
    Use the launcher's `--prepare-delta` with fresh `--out` and `--tag` values and re-review
    using fastlane's earlier-findings and follow-ups rules.
-   Wait on the required seats under that new `--out`, as step 2 says.
+   Start judgement as soon as the required seats under that `--out` answer. Read extras before the
+   next launch or final handoff and rewrite the judgement if a late extra finds a P0/P1.
    No commit yet.
 4. **Commit** (step 5), by the assistant: read the handoff and final review round; unresolved owner
    calls return to the owner.
@@ -217,6 +219,8 @@ live-run output directories each round; keep earlier findings and judgments for 
    a successful exit with a nonempty review answer from every required seat in the matching panel's output
    folder. Close uses the resolved `make-diff.sh` recorded for that panel and refuses if the copy is missing
    or its SHA-256 has changed. Older launch rows use the installed script with a note.
+   Close also names and refuses any active unit or missing exit file across the packet's review launches,
+   including extras. After all units in a launch end, use fastlane's snapshot cleanup command for that output.
    Close checks the launcher paths and hashes, launch receipt and brief snapshot, and notes launcher changes since
    review. It refuses launchers inside the worktree or packet and prints a note when an unstamped packet has a legacy launch row.
    Close refuses changes to the stamped config or base and a missing stamp or locator for a stamped packet.

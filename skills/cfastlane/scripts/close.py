@@ -23,6 +23,7 @@ PKT/commit-body.txt, which the session writes. After a repair turn, run it again
 at the commit it made last (PKT/candidate) and scans only the work added since.
 The review comparison always starts at PKT/base. The latest panel for the recorded diff in
 PKT/review-launches.jsonl must have finished answers from all its required readers in its output folder.
+Every unit in any review launch for the packet must have ended and written its exit file.
 Its launch record must identify the launchers and brief unless both the packet and launch record predate stamping.
 Both recorded launchers must be outside the worktree and packet.
 An explicit override is printed and recorded in PKT/review-overrides.jsonl.
@@ -239,6 +240,19 @@ def review_launches(pkt):
     except FileNotFoundError:
         return []
     return [json.loads(row) for row in rows]
+
+
+def require_review_units_ended(pkt):
+    outputs = {launch['out'] for launch in review_launches(pkt)}
+    try:
+        outputs.update(json.loads(row) for row in (pkt / 'review-outputs.jsonl').read_text().splitlines())
+    except FileNotFoundError:
+        pass
+    if outputs:
+        script = Path(__file__).resolve().parents[2] / 'fastlane/scripts/review-snapshot.py'
+        result = subprocess.run([sys.executable, '-I', script, 'check-units', *sorted(outputs)])
+        if result.returncode:
+            sys.exit(result.returncode)
 
 
 def review_seat_failure(directory):
@@ -565,6 +579,16 @@ def main():
             sys.exit('use --allow-unreviewed with a nonempty reason')
         reason = sys.argv[4]
     pkt, mode = Path(sys.argv[1]).resolve(), sys.argv[2]
+    with (pkt / 'review-launches.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit('blocked: review launch is still starting units')
+        require_review_units_ended(pkt)
+        return close_packet(pkt, mode, reason)
+
+
+def close_packet(pkt, mode, reason):
     config, base_contents = packet_input(pkt, 'config.json'), packet_input(pkt, 'base')
     values = input_values(config, base_contents)
     reference = stamp_reference(pkt)

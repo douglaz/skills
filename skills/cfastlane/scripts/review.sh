@@ -187,12 +187,17 @@ def launch_readers(launch, log_path, requested_mode, base, kept_brief, launch_re
     reader_dirs = {str(out / seat) for seat in seats}
     launched = False
     mode_prefix = 'review mode: '
-    env = dict(os.environ, FASTLANE_REVIEW_MODE=requested_mode, FASTLANE_REVIEW_BASE=base)
+    env = dict(os.environ, FASTLANE_REVIEW_MODE=requested_mode, FASTLANE_REVIEW_BASE=base,
+               FASTLANE_VERIFIED_PATCH=launch['verified_diff'],
+               FASTLANE_REVIEW_PACKET=str(packet))
     fastlane_path = fastlane_entry.resolve(strict=True)
     launch.update(cfastlane_launcher=str(cfastlane_path), cfastlane_launcher_sha256=cfastlane_sha,
                   cfastlane_launcher_entry=str(cfastlane_entry), fastlane_launcher=str(fastlane_path),
-                  fastlane_launcher_sha256=sha(fastlane_path.read_bytes()), fastlane_launcher_entry=str(fastlane_entry),
-                  verified_brief=str(kept_brief), brief_sha256=sha(brief_bytes))
+                  fastlane_launcher_sha256=sha(fastlane_path.read_bytes()), fastlane_launcher_entry=str(fastlane_entry))
+    # Register the output before invoking fastlane. A reader or probe may start even if the launcher
+    # dies before the first reader confirmation that admits this output as a review round.
+    with (packet / 'review-outputs.jsonl').open('a', encoding='utf-8') as outputs:
+        outputs.write(json.dumps(str(out)) + '\n')
     with subprocess.Popen([fastlane_entry, worktree, kept_brief, out, tag, *seats],
                           stdout=subprocess.PIPE, text=True, env=env) as process:
         for line in process.stdout:
@@ -206,6 +211,10 @@ def launch_readers(launch, log_path, requested_mode, base, kept_brief, launch_re
             if not launched and line.startswith('started ') and line.rstrip('\n').partition(' -> ')[2] in reader_dirs:
                 if 'mode' not in launch:
                     sys.exit('fastlane launcher did not print the review mode')
+                frozen = json.loads((out / 'snapshot.json').read_text())
+                reader_brief = out / 'review-brief.md'
+                launch.update(snapshot_commit=frozen['commit'], snapshot=frozen['snapshot'],
+                              verified_brief=str(reader_brief), brief_sha256=sha(reader_brief.read_bytes()))
                 with tempfile.NamedTemporaryFile(mode='w', dir=launch_receipt.parent, delete=False) as receipt:
                     json.dump(launch, receipt)
                 Path(receipt.name).replace(launch_receipt)

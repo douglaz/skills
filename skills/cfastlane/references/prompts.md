@@ -15,15 +15,15 @@ Copy fastlane's task template, changing only these combined-session details:
   `- 2026-12-05, owner: "<words>"`.
 - Prepend: "You are one session doing this whole bounded packet: plan, code, build and write
   the handoff. There is no separate manager or implementer. Work in <worktree> and <PKT>; read
-  AGENTS.md. A script commits. You call the reviewers and judge their findings in this turn."
+  AGENTS.md. A script commits. You launch reviews and start judging when the required readers answer."
 - Keep its constraints, including running every task-required check in full while other tests
   are suspended. Add "Launch models only through cfastlane's reviewer launcher;
   don't start other agents or models."
 - Add: "Do all the work this task asks before you stop. End early only for a named obstacle:
   evidence that a requirement cannot be met as written, one specific step with what you tried and
-  why each attempt failed, a run or decision reserved for the assistant or the owner, or the
-  turn's time limit. Work that merely remains is not an obstacle. On an early stop call no
-  reviewers on a partial candidate; write the handoff as partial and name the obstacle. Send contradictions
+  why each attempt failed, a run or decision reserved for the assistant or the owner, a pending
+  review once independent work is finished, or the turn's time limit. Work that merely remains is
+  not an obstacle. Review only a complete candidate. Write a partial handoff naming the obstacle. Send contradictions
   within the packet brief to the assistant. Apply the baseline and preexisting-observation rules."
   If the task has its own stop
   condition, write it as one of these obstacles, never as "if X cannot be finished".
@@ -35,27 +35,30 @@ Copy fastlane's task template, changing only these combined-session details:
   Refresh checks a repair can affect before re-review.
   Make the diff with fastlane's make-diff.sh. Fill that template without rewording reviewer
   instructions or P0–P3 lines. On the packet's first round run cfastlane's review.sh PKT
-  (it runs the grok and neon probes), wait on every launched required seat with fastlane's wait.sh, and
-  judge every finding and use fastlane's round caps. Count three for product code and two each for
+  (it runs the grok and neon probes). Continue authorized independent work after launch. Never
+  poll for a reader, judge or bot in a development turn. Judge every finding under fastlane's
+  round caps. Count three for product code and two each for
   test tooling and tests-back. Each separately committed stage and each failed-live-test repair
-  starts at one. Follow fastlane's cap exceptions and disposition. Repair eligible P0/P1 and re-review the delta in
-  this turn, retaining earlier findings and follow-ups. For each later launch, including the first
+  starts at one. Follow fastlane's cap exceptions and disposition. Repair eligible P0/P1 and re-review
+  the delta, retaining earlier findings and follow-ups. For each later launch, including the first
   round of a new stage or a seat retry, use review.sh PKT --out <fresh-output> --tag <fresh-tag>
-  [SEAT...]. Never move
-  active readers' directories. Wait on every required seat under the --out just launched;
-  detect grok and neon and read grok-missing and neon-missing in that same output. Never wait on an earlier round's
-  exit files or on fable. Put suspended test-only findings in deferred-tests.md and P2/P3 in
+  [SEAT...]. Keep active readers' directories in place. Start judging when the current launch's
+  required seats answer. Read grok and neon when they answer and before the next launch or final
+  handoff. Rewrite the round's judgement if a late extra reports a P0/P1. Read grok-missing and
+  neon-missing in the current output. Put suspended test-only findings in deferred-tests.md and P2/P3 in
   followups.md. Use fastlane's fixed entry format for all follow-ups.
   Never lower a reviewer's P0/P1 yourself: end the turn with the proposed lowering and its
   file:line evidence for the assistant, who may settle it or take it to the owner. Take owner calls
   before leaving a raised P0/P1 open outside the cap rule. Finish independent work, look ahead for other owner decisions, and batch the calls with
   a recommendation and evidence for each. Read <PKT>/notes.md if present before each review round,
-  each repair and the handoff. Collect and judge every required reader
-  you launched before ending, unless that wait would pass the turn's limit."
+  each repair and the handoff. If a review is pending when independent work runs out, record it
+  and return control. The assistant waits outside the development turn and resumes the same
+  session when the required seats end. If only extras are pending, resume when those seats end."
 - Append to Handoff: "Write <PKT>/commit-subject.txt (one line) and <PKT>/commit-body.txt.
   Include the final review and judgement paths, missing seats and any owner call. Leave the
-  worktree uncommitted. If partial, name the obstacle and one precise remaining goal; if readers remain active,
-  name their units and exit paths so a resume collects them without launching duplicates.
+  worktree uncommitted. If partial, name the obstacle and one precise remaining goal. For a
+  pending review, write a Review pending line with the output folder, unit names, exit paths and
+  snapshot id so the same session collects those readers without launching duplicates.
   When the round cap leaves one or more P0/P1 open, end with
   `HANDOFF: complete, N P0/P1 left open at the round cap`, where N is the number of `[cap]` entries
   you wrote to `followups.md` for that cap. Use `HANDOFF: complete` for other complete handoffs
@@ -75,8 +78,10 @@ named here. Re-read <PKT>/task.md and any corrected packet files.
 <Any rating the assistant overrules: the finding, the session's rating, the assistant's rating and
 why, with file:line evidence for a lowered P0/P1. Apply it as given.>
 <Next step.> Continue in the same session; reuse what you already learned.
-For a complete candidate, call and wait on reviewers, judge, repair and re-review under fastlane's
-round caps unless the tests-back no-change handoff applies. Keep the count in the same stage. Follow the task's rules for
+For a pending review, collect the recorded readers before launching a new round. For a complete
+candidate, launch reviewers and continue independent work under the task's pending-review
+rules. Judge, repair and re-review under fastlane's round caps
+unless the tests-back no-change handoff applies. Keep the count in the same stage. Follow the task's rules for
 notes, named checks and batching owner calls. Stop early only for a named obstacle.
 Do not reword the fixed review brief.
 ```

@@ -33,6 +33,9 @@ chmod +x "$WORK/bin/date"
 cat > "$WORK/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$FIX/systemctl"
+if [ "$1 $2 $3 $4 $5" = "--user show --property=ActiveState --value --" ]; then
+  if [ -e "$FIX/active/$6" ]; then echo active; else echo inactive; fi
+fi
 STUB
 cat > "$WORK/fl/launch-unit.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -58,10 +61,20 @@ esac
 printf 'review mode: %s\n' "\$line"
 [ "\${REVIEW_STUB_OUTCOME:-}" != empty ] || exit 0
 out=\$3
+tag=\$4
+if [ "\${REVIEW_STUB_OUTCOME:-}" = probe-active ]; then
+  mkdir -p "\$out/grok-probe"
+  printf 'fastlane-%s-grok-probe\n' "\$tag" > "\$out/grok-probe/unit"
+  exit 3
+fi
+mkdir -p "\$out"
+cp "\$2" "\$out/review-brief.md"
+printf '{"commit":"%s","snapshot":"%s"}\n' "\$FASTLANE_REVIEW_BASE" "\$out/snapshot" > "\$out/snapshot.json"
 shift 4
 for seat; do
   case \$seat in opus|sol|astra) ;; *) continue ;; esac
   mkdir -p "\$out/\$seat"
+  printf 'fastlane-%s-%s\n' "\$tag" "\$seat" > "\$out/\$seat/unit"
   printf 'success exited 0\n' > "\$out/\$seat/exit"
   printf 'No findings.\n' > "\$out/\$seat/answer.md"
   printf 'started stub -> %s/%s\n' "\$out" "\$seat"
@@ -336,6 +349,32 @@ JSON
 check "snapshot-only restarts count the first call and preserve the final counter" \
   '[ "$RC" = 0 ] && grep -qF "sol 260 new, 260 total (snapshot 150 new, 150 total), 4 turns, \$0.000600" "$FIX/restart-cost-line"'
 
+echo "frozen reviewer transcripts"
+new_fix
+OUT=$FIX/pkt/review
+mkdir -p "$OUT/snapshot" "$OUT/opus" "$FIX/pkt/turns/1/session"
+echo 'session id: combined' > "$FIX/pkt/turns/1/session/err"
+printf '{"snapshot":"%s"}\n' "$OUT/snapshot" > "$OUT/snapshot.json"
+echo unit > "$OUT/opus/unit"
+echo 'tracked file named unit' > "$OUT/snapshot/unit"
+touch -d '2026-01-01T00:00:00Z' "$OUT/opus/unit"
+claude_session frozen-opus "$OUT/snapshot"
+transcript=$(printf '%s\n' "$CFASTLANE_CLAUDE_PROJECTS"/*/frozen-opus.jsonl)
+printf '{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"content":"You are a code reviewer in a fast lane. Read the review brief %s/review-brief.md in full first and follow it."}}\n' \
+  "$OUT" >> "$transcript"
+python3 -I "$HERE/meter.py" "$FIX/pkt" --phase review > "$FIX/frozen-review-reading"; RC=$?
+check "meter attributes Claude usage to the frozen review and skips the snapshot files" \
+  '[ "$RC" = 0 ] && python3 -I - "$FIX/frozen-review-reading" "$OUT" <<"PY"
+import json
+import sys
+from pathlib import Path
+
+reading = json.loads(Path(sys.argv[1]).read_text())
+row, = reading["participants"]
+assert row["cwd"] == str(Path(sys.argv[2]) / "snapshot")
+assert row["seat"] == "opus" and row["review_output"] == "review" and row["new"] == 200
+PY'
+
 echo "commit and receipt"
 new_fix
 echo "a forbidden word" > "$FIX/wt/src/b.txt"
@@ -541,16 +580,24 @@ check "the session runs sol at effort high" 'sed -n 1p "$FIX/launches" | grep -q
 check "turn timeout permits implementation and review rounds" 'grep -q "21600 .* exec" "$FIX/launches"'
 check "codex first turn sees the default six-hour deadline" \
   'grep -Fq "This turn is stopped at 2026-01-01T06:00:00Z, 21600 seconds after it started" "$FIX/launches"'
-check "session owns review launch, waits, judgment and repairs" 'grep -q "review.sh $FIX/pkt .*Wait on required seats.*judge every finding, repair eligible P0/P1 and re-review" "$FIX/launches"'
+check "session owns review launch, judgment and repairs and continues without polling" 'grep -q "review.sh $FIX/pkt .*Continue authorized independent work after launch.*Never poll or wait on a reader, judge or bot.*Judge every finding, repair eligible P0/P1 and re-review" "$FIX/launches"'
 check "session receives exact fixed-template source and skill rules" 'grep -q "Read .*SKILL.md for the review and wait rules, and read $WORK/fl/../references/prompts.md for the exact fixed review template" "$FIX/launches"'
-check "session receives fresh retry command and waits on current output" 'grep -q -- "review.sh $FIX/pkt --out <fresh-output> --tag <fresh-tag>.*Wait on the required seat directories under the --out just launched" "$FIX/launches"'
+check "session receives the fresh retry command and reads units from the current output" 'grep -q -- "review.sh $FIX/pkt --out <fresh-output> --tag <fresh-tag>.*Use only the current launch.s recorded unit and exit paths" "$FIX/launches"'
 check "session stops early only for a named obstacle, never for remaining work" 'grep -q "End the turn early only for a named obstacle.*Work that merely remains is not an obstacle" "$FIX/launches"'
 check "session reviews only a complete candidate" 'grep -q "Review only a complete candidate.*Once the candidate is complete, write the review brief" "$FIX/launches"'
-check "session collects its readers before ending" 'grep -q "Before ending, collect and judge every required reader you launched unless that wait would pass the turn.s limit" "$FIX/launches"'
+check "session hands off a pending review and resumes without launching duplicates" \
+  'grep -Fq "If review is pending and no independent work remains, write a Review pending line in $FIX/pkt/handoff.md with the launch output folder, unit names, exit paths and snapshot id. End with HANDOFF: partial. The assistant waits outside the turn and resumes this same session when the required readers end. If only extras are pending, the assistant resumes when those extras end. On resume collect the recorded answers without launching duplicates." "$FIX/launches"'
+check "task and resume templates carry the same pending-review rules" \
+  'template=$HERE/../references/prompts.md
+   grep -q "poll for a reader, judge or bot in a development turn" "$template" &&
+   grep -q "For a pending review, collect the recorded readers before launching a new round." "$template" &&
+   grep -q "pending review, write a Review pending line with the output folder, unit names, exit paths and" "$template" &&
+   ! grep -Eq "wait on every|call and wait on reviewers|Collect and judge every required reader|judge their findings in this turn" "$template"'
 check "without FASTLANE_SEATS the prompt names the default seats, never astra or fable" \
   'grep -Fq "run $HERE/review.sh $FIX/pkt opus sol grok neon (it probes grok and neon)" "$FIX/launches" &&
    grep -Fq "This packet'"'"'s review seats are opus sol grok neon. Name them on every review.sh launch" "$FIX/launches" &&
-   grep -Fq "Wait only on the seats a round launched: opus sol, plus grok and neon, each only when that round launched it;" "$FIX/launches" &&
+   grep -Fq "Start judging when the required seats answer (opus sol)." "$FIX/launches" &&
+   grep -Fq "Read answers from grok and neon as they arrive. Judge every launched extra before the next review launch or the final handoff. Reopen and rewrite the round" "$FIX/launches" &&
    grep -Fq "The failed-seat rule needs at least two of the seated ones among opus, astra and sol (opus sol) to answer." "$FIX/launches"'
 echo note > "$FIX/note.md"
 sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; check "refuses a resume while the last turn has no exit file" "[ $? = 3 ]"
@@ -562,7 +609,7 @@ env CFASTLANE_TIMEOUT=1200 sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /de
 check "a later turn resumes the same session as a new unit" "[ $RC = 0 ] && sed -n 2p '$FIX/launches' | grep -q '^cfl-p1-s2 .* exec --color never resume abc-123 '"
 check "codex resume sees a fresh deadline from the current timeout override" \
   'sed -n 2p "$FIX/launches" | grep -q "timeout 1200 .*This turn is stopped at 2026-01-01T00:30:00Z, 1200 seconds after it started"'
-check "resume retains review ownership and the fixed-brief guard" 'sed -n 2p "$FIX/launches" | grep -q "write the review brief from the fixed fastlane template.*judge every finding"'
+check "resume retains review ownership and the fixed-brief guard" 'sed -n 2p "$FIX/launches" | grep -q "write the review brief from the fixed fastlane template.*Judge every finding"'
 check "resume retains the early-stop and complete-candidate rules" 'sed -n 2p "$FIX/launches" | grep -q "End the turn early only for a named obstacle.*Review only a complete candidate"'
 
 for turn in 1 2; do
@@ -645,7 +692,7 @@ check "CFASTLANE_ENGINE=claude starts one Opus session at effort high with a fre
   '[ "$RC" = 0 ] && [ "$(wc -l < "$FIX/launches")" = 1 ] && [[ "$SID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]] &&
    [[ "$L" == "cfl-p1-s1 $FIX/pkt/turns/1/session --stdout $FIX/pkt/turns/1/session/answer.md -- /bin/sh -c "*" $SID "*" -u CLAUDE_CODE_AUTO_COMPACT_WINDOW BASH_MAX_TIMEOUT_MS=3600000 "*"timeout 21600 "*"claude -p Read the task file $FIX/pkt/task.md"*" --session-id $SID --model claude-opus-5-5 --effort high --dangerously-skip-permissions --strict-mcp-config --mcp-config"* ]]'
 check "the claude session keeps its transcript and the long-session cache" '[[ "$L" != *"--no-session-persistence"* && "$L" != *"CLAUDE_CODE_PROMPT_CACHE_TTL"* && "$L" != *" exec --color"* ]]'
-check "the claude session gets the same review-owning prompt" '[[ "$L" == *"End the turn early only for a named obstacle"*"Review only a complete candidate"*"judge every finding, repair eligible P0/P1 and re-review"* ]]'
+check "the claude session gets the same review-owning prompt" '[[ "$L" == *"End the turn early only for a named obstacle"*"Review only a complete candidate"*"Judge every finding, repair eligible P0/P1 and re-review"* ]]'
 check "the claude session is told to follow the project's AGENTS.md" '[[ "$L" == *"Read and follow every AGENTS.md from the repository root down to $FIX/wt."* ]]'
 check "the first turn records its engine" '[ "$(cat "$FIX/pkt/turns/1/session/engine")" = claude ]'
 
@@ -693,7 +740,7 @@ check "a resume without CFASTLANE_ENGINE resumes the same claude session" \
 check "Claude resume sees a fresh deadline from the hexadecimal timeout override" \
   'sed -n 2p "$FIX/launches" | grep -q "timeout 0x4b0 .*This turn is stopped at 2026-01-01T00:30:00Z, 0x4b0 seconds after it started"'
 CLAUDE_PROMPTS=([1]="$(sed -n 1p "$FIX/claude-args")" [2]="$R")
-LONG_WAIT_SENTENCE="While waiting on reviewers, a required check or any other running job, ask your command tool for its longest supported single wait on each call instead of checking every minute."
+LONG_WAIT_SENTENCE="While waiting on a required check or other job that may block the turn, ask your command tool for its longest supported single wait on each call."
 CAP_HANDOFF_SENTENCES="When the round cap leaves one or more P0/P1 open, end the handoff with 'HANDOFF: complete, N P0/P1 left open at the round cap', where N is the number of [cap] entries you wrote to followups.md for that cap. Use 'HANDOFF: complete' for other complete handoffs and 'HANDOFF: partial' for partial handoffs."
 for turn in 1 2; do
   problem="If the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), append one line per problem to $FIX/pkt/problems.md and keep going, naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."
@@ -744,22 +791,22 @@ echo task > "$FIX/pkt/task.md"; rm "$FIX/pkt/meter-start" "$FIX/pkt/base"
 env FASTLANE_SEATS="opus sol grok" sh "$HERE/session.sh" "$FIX/pkt" > /dev/null 2>&1; RC=$?
 PROMPT=$(sed -n 1p "$FIX/launches")
 check "FASTLANE_SEATS names its seats on the session's first review launch" '[ "$RC" = 0 ] && [[ "$PROMPT" == *"run $HERE/review.sh $FIX/pkt opus sol grok (it probes grok)"* ]]'
-check "the session names the seats on every launch and waits only on launched seats" \
-  '[[ "$PROMPT" == *"This packet'"'"'s review seats are opus sol grok. Name them on every review.sh launch, after --out and --tag, except a failed seat'"'"'s one retry, which names only that seat. Wait only on the seats a round launched: opus sol, plus grok only when that round launched it; never wait on a seat that was not launched."* ]]'
+check "the session names the seats on every launch and starts judging with the required seats" \
+  '[[ "$PROMPT" == *"This packet'"'"'s review seats are opus sol grok. Name them on every review.sh launch, after --out and --tag, except a failed seat'"'"'s one retry, which names only that seat. Start judging when the required seats answer (opus sol)."*"Read answers from grok as they arrive."* ]]'
 check "the failed-seat rule counts only the seated ones" '[[ "$PROMPT" == *"The failed-seat rule needs at least two of the seated ones among opus, astra and sol (opus sol) to answer."* ]]'
 mkdir -p "$FIX/pkt/turns/1/session"; echo "success exited 0" > "$FIX/pkt/turns/1/session/exit"
 echo 'session id: abc-123' > "$FIX/pkt/turns/1/session/err"; echo note > "$FIX/note.md"
 env FASTLANE_SEATS="opus astra grok" sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; RC=$?
 PROMPT=$(sed -n 2p "$FIX/launches")
-check "a resume carries the switch's seats too" '[ "$RC" = 0 ] && [[ "$PROMPT" == *"review seats are opus astra grok."*"Wait only on the seats a round launched: opus astra,"* ]]'
+check "a resume carries the switch's seats too" '[ "$RC" = 0 ] && [[ "$PROMPT" == *"review seats are opus astra grok."*"Start judging when the required seats answer (opus astra)."* ]]'
 check "without neon in the list the prompt never mentions it" '! grep -qi " neon" "$FIX/launches"'
 new_fix
 echo task > "$FIX/pkt/task.md"; rm "$FIX/pkt/meter-start" "$FIX/pkt/base"
 env FASTLANE_SEATS="opus sol grok neon" sh "$HERE/session.sh" "$FIX/pkt" > /dev/null 2>&1; RC=$?
 PROMPT=$(sed -n 1p "$FIX/launches")
 check "a list with neon names it on launches and says it is probed" '[ "$RC" = 0 ] && [[ "$PROMPT" == *"run $HERE/review.sh $FIX/pkt opus sol grok neon (it probes grok and neon)"* ]]'
-check "neon is waited on like grok, only when launched, and reported missing like grok" \
-  '[[ "$PROMPT" == *"Wait only on the seats a round launched: opus sol, plus grok and neon, each only when that round launched it; never wait on a seat that was not launched. Read neon-missing from the same output as grok-missing, and name a missing neon in the report like grok."* ]]'
+check "neon is read when it answers and reported missing like grok" \
+  '[[ "$PROMPT" == *"Start judging when the required seats answer (opus sol)."*"Read answers from grok and neon as they arrive."*"Read neon-missing from the same output as grok-missing, and name a missing neon in the report like grok."* ]]'
 check "neon never counts toward the failed-seat rule" \
   '[[ "$PROMPT" == *"Neon never counts toward the failed-seat rule'"'"'s two. The failed-seat rule needs at least two of the seated ones among opus, astra and sol (opus sol) to answer."* ]]'
 for seats in '' 'sol grok' 'opus grok' 'opus sol gpt'; do
@@ -1359,7 +1406,7 @@ check "commit path scan sees an ignored gitlink outside the allowed paths" \
 echo "per-launch review admission"
 review_fixture
 review_candidate; RC=$?
-check "a launch records its patch, seats, timing, launcher paths and hashes, and brief hash" \
+check "a launch records its patch, snapshot commit, seats, timing, launcher paths and hashes, and brief hash" \
   '[ "$RC" = 0 ] && python3 -I - "$FIX/pkt" "$HERE/review.sh" "$WORK/fl/review.sh" <<"PY"
 import hashlib
 import json
@@ -1374,8 +1421,7 @@ patch = packet / "diff.patch"
 kept = Path(entry.pop("verified_diff"))
 assert kept.parent.parent == packet / "review-inputs" and kept.read_bytes() == patch.read_bytes()
 brief = Path(entry["verified_brief"])
-assert brief.parent == packet
-assert brief.name.startswith("1-") and brief.name.endswith("-review-brief.md")
+assert brief == packet / "review/review-brief.md"
 assert brief.read_bytes() == (packet / "review-brief.md").read_bytes()
 assert datetime.fromisoformat(entry.pop("utc")).utcoffset() == timedelta(0)
 assert entry == dict(number=1, out=str(packet / "review"), tag="p1", seats=["opus", "sol", "grok", "neon"],
@@ -1387,7 +1433,9 @@ assert entry == dict(number=1, out=str(packet / "review"), tag="p1", seats=["opu
                      fastlane_launcher_entry=sys.argv[3],
                      make_diff=str(fastlane.with_name("make-diff.sh")),
                      make_diff_sha256=hashlib.sha256(fastlane.with_name("make-diff.sh").read_bytes()).hexdigest(),
-                     verified_brief=str(brief), brief_sha256=hashlib.sha256(brief.read_bytes()).hexdigest()), entry
+                     verified_brief=str(brief), brief_sha256=hashlib.sha256(brief.read_bytes()).hexdigest(),
+                     snapshot=str(packet / "review/snapshot"),
+                     snapshot_commit=(packet / "base").read_text().strip()), entry
 PY'
 close_candidate check
 check "matching tracked and untracked changes pass check without staging" '[ "$RC" = 0 ] && close_preserved'
@@ -1512,12 +1560,41 @@ review_candidate || exit 1
 close_candidate check
 check "admission allows missing grok and neon" \
   '[ "$RC" = 0 ] && close_preserved && [ ! -e "$FIX/pkt/review/grok" ] && [ ! -e "$FIX/pkt/review/neon" ]'
+extra=$FIX/pkt/review/neon
+mkdir -p "$extra" "$FIX/active"
+echo fastlane-p1-neon > "$extra/unit"
+touch "$FIX/active/fastlane-p1-neon"
+close_candidate check --allow-unreviewed 'fixture exception'
+check "close refuses an extra with no exit file even with a review override" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "fastlane-p1-neon (no exit file:" "$FIX/close.err"'
+echo 'exit-code exited 1' > "$extra/exit"
+close_candidate check
+check "close refuses an active extra even if it already wrote its exit file" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "fastlane-p1-neon (active or state unknown:" "$FIX/close.err"'
+rm "$FIX/active/fastlane-p1-neon"
+close_candidate check
+check "the same candidate passes after the extra ends" '[ "$RC" = 0 ] && close_preserved'
 for seat in grok neon; do
   mkdir -p "$FIX/pkt/review/$seat"
   echo 'exit-code exited 1' > "$FIX/pkt/review/$seat/exit"
 done
 close_candidate commit
 check "admission allows failed grok and neon" 'committed && [ -s "$FIX/pkt/candidate" ]'
+
+review_fixture
+review_candidate || exit 1
+probe_out=$FIX/other-review
+review_brief "$FIX/pkt/diff.patch" --out "$probe_out" --tag probe-active || exit 1
+REVIEW_STUB_OUTCOME=probe-active sh "$HERE/review.sh" "$FIX/pkt" \
+  --out "$probe_out" --tag probe-active grok > /dev/null; RC=$?
+check "a probe started without a reader confirmation does not count as an admitted panel" \
+  '[ "$RC" = 3 ] && [ "$(wc -l < "$FIX/pkt/review-launches.jsonl")" = 1 ]'
+close_candidate check
+check "close names an unfinished probe even when that output is outside the packet and has no admitted panel" \
+  '[ "$RC" = 1 ] && close_preserved && grep -Fq "fastlane-probe-active-grok-probe (no exit file:" "$FIX/close.err"'
+echo 'exit-code exited 1' > "$probe_out/grok-probe/exit"
+close_candidate check
+check "close admits the required panel when the other output's probe has ended" '[ "$RC" = 0 ] && close_preserved'
 
 review_fixture
 review_brief && sh "$HERE/review.sh" "$FIX/pkt" opus astra > /dev/null || exit 1

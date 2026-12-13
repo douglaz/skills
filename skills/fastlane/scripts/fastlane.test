@@ -14,9 +14,20 @@ trap 'rm -rf "$WORK"; if [[ -n "$OUTSIDE_BRIEF" ]]; then rm -rf "$OUTSIDE_BRIEF"
 PASS=0; FAIL=0
 unset FASTLANE_SEATS  # the default seats unless a check sets the switch
 
-mkdir -p "$WORK/bin"
+mkdir -p "$WORK/bin" "$WORK/home"
+export HOME="$WORK/home"
 cat > "$WORK/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
+# Report states for the exit guard, including an active unit that already wrote an exit file.
+if [ "$1 $2 $3 $4 $5" = "--user show --property=ActiveState --value --" ]; then
+  if [ -e "$FIX/active/$6" ]; then echo active; else echo inactive; fi
+  exit 0
+fi
+if [ "$1 $2 $3 $4 $5" = "--user show --property=LoadState --value --" ]; then
+  [ ! -e "$FIX/unknown-submission" ] || exit 1
+  if [ -e "$FIX/active/$6" ]; then echo loaded; else echo not-found; fi
+  exit 0
+fi
 # systemctl --user is-active --quiet UNIT
 [ "$1 $2 $3" = "--user is-active --quiet" ] || { echo "unexpected systemctl call: $*" >&2; exit 9; }
 case $4 in *-grok-probe)
@@ -40,7 +51,10 @@ fi
 unit= out=
 for a in "$@"; do
   case $a in
-    --unit=*) unit=${a#--unit=}; touch "$FIX/active/$unit" ;;
+    --unit=*)
+      unit=${a#--unit=}
+      [ ! -e "$FIX/reject-submission" ] || exit 6
+      touch "$FIX/active/$unit" ;;
     StandardOutput=file:*) out=${a#StandardOutput=file:} ;;
   esac
 done
@@ -329,6 +343,121 @@ check "probe wait removes only its line; required reviewers stay recorded" \
   '! grep -q "grok-probe" "$FIX/lane/waits" && [ "$(wc -l < "$FIX/lane/waits")" = 4 ]' "$(cat "$FIX/lane/waits")"
 check "reader prompt names grok config in the no-read list" \
   'grep -q "~/.grok" "$FIX/runs"' "$(cat "$FIX/runs")"
+
+new_fix
+WT=$FIX/lane
+OUT=$FIX/review
+: > "$FIX/waits"
+printf 'ignored\n' > "$WT/.gitignore"
+echo base > "$WT/tracked"
+git -C "$WT" add .gitignore tracked && git -C "$WT" commit -qm tracked || exit 1
+base=$(git -C "$WT" rev-parse HEAD)
+echo candidate > "$WT/tracked"
+echo new > "$WT/untracked"
+echo local > "$WT/ignored"
+echo staged > "$WT/staged"
+git -C "$WT" add staged || exit 1
+cp "$WT/.git/index" "$FIX/index.before"
+branch=$(git -C "$WT" symbolic-ref HEAD)
+git -C "$WT" show-ref > "$FIX/refs.before"
+"$HERE/make-diff.sh" "$WT" "$base" "$FIX/diff.patch" > /dev/null || exit 1
+digest=$(sha256sum "$FIX/diff.patch" | cut -d' ' -f1)
+echo 'check exited 0' > "$FIX/handoff.md"
+echo 'accepted scope' > "$FIX/task.md"
+printf -- '- The diff: `%s` (sha256 %s).\n- The repository at `%s` for context.\n- The task and its handoff: `%s`, `%s`.\n' \
+  "$FIX/diff.patch" "$digest" "$WT" "$FIX/task.md" "$FIX/handoff.md" > "$FIX/brief.md"
+env FASTLANE_REVIEW_BASE="$base" "$HERE/review.sh" "$WT" "$FIX/brief.md" "$OUT" frozen opus > "$FIX/review.out" 2>&1; rc=$?
+check "snapshot holds tracked and untracked candidate files and excludes ignored files" \
+  '[ "$rc" = 0 ] && [ "$(cat "$OUT/snapshot/tracked")" = candidate ] &&
+   [ "$(cat "$OUT/snapshot/untracked")" = new ] && [ "$(cat "$OUT/snapshot/staged")" = staged ] &&
+   [ ! -e "$OUT/snapshot/ignored" ]' "$(cat "$FIX/review.out")"
+check "snapshotting leaves the worktree branch, refs, index and files unchanged" \
+  '[ "$(git -C "$WT" symbolic-ref HEAD)" = "$branch" ] &&
+   cmp -s "$FIX/refs.before" <(git -C "$WT" show-ref) && cmp -s "$FIX/index.before" "$WT/.git/index" &&
+   [ "$(cat "$WT/tracked")" = candidate ] && [ "$(cat "$WT/untracked")" = new ] &&
+   [ "$(cat "$WT/ignored")" = local ] && [ "$(cat "$WT/staged")" = staged ]' ""
+cwd=$(sed -n 's/.*--working-directory=\([^ ]*\).*/\1/p' "$FIX/runs")
+check "the reader starts in the detached snapshot, whose commit names the pinned base as parent" \
+  '[ "$cwd" = "$OUT/snapshot" ] && ! git -C "$cwd" symbolic-ref -q HEAD &&
+   [ "$(git -C "$cwd" rev-parse HEAD^)" = "$base" ] &&
+   grep -Fq "\"commit\": \"$(git -C "$cwd" rev-parse HEAD)\"" "$OUT/snapshot.json"' "$cwd"
+echo changed > "$WT/tracked"
+echo changed > "$WT/untracked"
+echo changed > "$FIX/diff.patch"
+echo 'new round' > "$FIX/handoff.md"
+echo 'new decision' > "$FIX/task.md"
+check "a stub reader still sees the frozen files, patch and handoff after live edits" \
+  '(cd "$cwd" && [ "$(cat tracked)" = candidate ] && [ "$(cat untracked)" = new ]) &&
+   [ "$(sha256sum "$OUT/diff.patch" | cut -d" " -f1)" = "$digest" ] &&
+   [ "$(cat "$OUT/handoff.md")" = "check exited 0" ] &&
+   grep -Fq "$OUT/snapshot" "$OUT/review-brief.md" && grep -Fq "$OUT/diff.patch" "$OUT/review-brief.md" &&
+   grep -Fq "$OUT/handoff.md" "$OUT/review-brief.md"' ""
+check "the frozen brief and task preserve the acceptance criteria from the launch" \
+  '[ "$(cat "$OUT/task.md")" = "accepted scope" ] &&
+   grep -Fq "$OUT/task.md" "$OUT/review-brief.md"' ""
+echo 'success exited 0' > "$OUT/opus/exit"
+out=$(python3 -I "$HERE/review-snapshot.py" cleanup "$OUT" 2>&1); rc=$?
+check "cleanup refuses to remove a snapshot while its reader is still active" \
+  '[ "$rc" = 1 ] && [[ "$out" == *fastlane-frozen-opus* ]] && [ -d "$OUT/snapshot" ]' "$out"
+rm "$FIX/active/fastlane-frozen-opus"
+out=$(python3 -I "$HERE/review-snapshot.py" cleanup "$OUT" 2>&1); rc=$?
+check "cleanup removes the detached worktree after all units end and keeps the launch record" \
+  '[ "$rc" = 0 ] && [ ! -e "$OUT/snapshot" ] &&
+   ! git -C "$WT" worktree list --porcelain | grep -Fq "$OUT/snapshot" && [ -s "$OUT/snapshot.json" ]' "$out"
+cp "$OUT/diff.patch" "$FIX/diff.patch"
+out=$(env FASTLANE_REVIEW_BASE="$base" "$HERE/review.sh" "$WT" "$FIX/brief.md" "$FIX/drift" drift opus 2>&1); rc=$?
+check "a verified patch that no longer matches the worktree starts no reader" \
+  '[ "$rc" = 1 ] && [[ "$out" == *"review diff does not describe the frozen candidate"* ]] &&
+   [ ! -e "$FIX/drift/opus/unit" ]' "$out"
+
+new_fix
+WT=$FIX/lane OUT=$FIX/review
+: > "$FIX/waits"
+git init -q "$FIX/module" || exit 1
+echo base > "$FIX/module/subfile"
+git -C "$FIX/module" add subfile &&
+  git -C "$FIX/module" -c user.name=Fixture -c user.email=fixture commit -qm base || exit 1
+git -C "$WT" -c protocol.file.allow=always submodule add -q "$FIX/module" module &&
+  git -C "$WT" commit -qm 'Track submodule' || exit 1
+base=$(git -C "$WT" rev-parse HEAD)
+echo reviewed > "$WT/module/subfile"
+git -C "$WT/module" -c user.name=Fixture -c user.email=fixture commit -qam reviewed || exit 1
+"$HERE/make-diff.sh" "$WT" "$base" "$FIX/diff.patch" > /dev/null || exit 1
+digest=$(sha256sum "$FIX/diff.patch" | cut -d' ' -f1)
+printf -- '- The diff: `%s` (sha256 %s).\n' "$FIX/diff.patch" "$digest" > "$FIX/brief.md"
+out=$(env FASTLANE_REVIEW_BASE="$base" "$HERE/review.sh" "$WT" "$FIX/brief.md" "$OUT" module opus 2>&1); rc=$?
+echo later > "$WT/module/subfile"
+check "an initialized submodule is readable at its frozen gitlink after the source changes" \
+  '[ "$rc" = 0 ] && [ "$(cat "$OUT/snapshot/module/subfile")" = reviewed ]' "$out"
+echo 'success exited 0' > "$OUT/opus/exit"
+rm "$FIX/active/fastlane-module-opus"
+out=$(python3 -I "$HERE/review-snapshot.py" cleanup "$OUT" 2>&1); rc=$?
+check "cleanup removes the frozen submodule files along with the snapshot" \
+  '[ "$rc" = 0 ] && [ ! -e "$OUT/snapshot" ] && [ "$(cat "$WT/module/subfile")" = later ]' "$out"
+
+for submission in rejected unknown; do
+  new_fix
+  WT=$FIX/lane OUT=$FIX/review
+  : > "$FIX/waits"
+  echo brief > "$FIX/brief.md"
+  touch "$FIX/reject-submission"
+  if [ "$submission" = unknown ]; then touch "$FIX/unknown-submission"; fi
+  out=$("$HERE/review.sh" "$WT" "$FIX/brief.md" "$OUT" "$submission" opus 2>&1); rc=$?
+  check "a failed review submission exits before confirming the reader" \
+    '[ "$rc" = 6 ] && [[ "$out" != *"started fastlane-"* ]] &&
+     grep -Fq "test -s $OUT/opus/unit" "$FIX/runs"' "$out"
+  out=$(python3 -I "$HERE/review-snapshot.py" cleanup "$OUT" 2>&1); rc=$?
+  case $submission in
+    rejected)
+      check "a definitively rejected submission does not leave a unit to block cleanup" \
+        '[ "$rc" = 0 ] && [ ! -e "$OUT/snapshot" ] && [ ! -e "$OUT/opus/unit" ] &&
+         [ "$(cat "$OUT/opus/submission-rejected")" = 6 ]' "$out" ;;
+    unknown)
+      check "a failed submission with unknown unit state keeps the guard closed" \
+        '[ "$rc" = 1 ] && [[ "$out" == *fastlane-unknown-opus* ]] && [ -d "$OUT/snapshot" ]' "$out" ;;
+  esac
+done
+
 for mode in failed empty; do
   new_fix
   echo "$mode" > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
@@ -424,13 +553,13 @@ check "a named neon seat is probed, then launched beside opus and sol, and waite
    grep -qx NEON_OK "$FIX/lane/review/neon-probe/answer.md" && [ "$(wc -l < "$FIX/lane/waits")" = 3 ] && grep -q "| fastlane-panel-neon |" "$FIX/lane/waits"' "rc $rc: $(cat "$FIX/review.out")"
 check "the neon probe runs agy headless with JSON output, the high model id and a 90 s bound" \
   '[[ "$NEON_PROBE" == *"MemoryMax=8G -p MemorySwapMax=0 -p OOMPolicy=continue -p StandardInput=null -p StandardOutput=file:$FIX/lane/review/neon-probe/answer.md "* &&
-     "$NEON_PROBE" == *" -I $HERE/neon.py $FIX/lane/review/neon-probe $LR $LR -- "*"timeout 90 $WORK/bin/agy -p Reply with exactly one word: NEON_OK --model gemini-4-neon-high --output-format json --print-timeout 80s --add-dir $FIX/lane --settings $FIX/lane/review/neon-probe/neon-settings.json" ]]' "$NEON_PROBE"
-check "the neon reader gets the review prompt, the lane folder (a whole work dir or packet) and the 5400 s seat bound" \
+     "$NEON_PROBE" == *" -I $HERE/neon.py $FIX/lane/review/neon-probe $LR/review/snapshot $LR/review -- "*"timeout 90 $WORK/bin/agy -p Reply with exactly one word: NEON_OK --model gemini-4-neon-high --output-format json --print-timeout 80s --add-dir $FIX/lane/review --settings $FIX/lane/review/neon-probe/neon-settings.json" ]]' "$NEON_PROBE"
+check "the neon reader gets the frozen review prompt, the review output and the 5400 s seat bound" \
   '[[ "$NEON_RUN" == *"StandardOutput=file:$FIX/lane/review/neon/answer.md "* &&
-     "$NEON_RUN" == *" -I $HERE/neon.py $FIX/lane/review/neon --web-search $LR $LR -- "*"timeout 5400 $WORK/bin/agy -p You are a code reviewer in a fast lane. Read the review brief $FIX/lane/brief.md"*"~/.gemini."*" --model gemini-4-neon-high --output-format json --print-timeout 5390s --add-dir $FIX/lane --settings $FIX/lane/review/neon/neon-settings.json" ]]' "$NEON_RUN"
-check "both neon calls end with the reader settings neon.py writes in their own unit, given the worktree and lane as open folders" \
-  '[[ "$NEON_PROBE" == *" $LR $LR -- "*" --settings $FIX/lane/review/neon-probe/neon-settings.json" &&
-     "$NEON_RUN" == *" $LR $LR -- "*" --settings $FIX/lane/review/neon/neon-settings.json" ]]' "$NEON_RUN"
+     "$NEON_RUN" == *" -I $HERE/neon.py $FIX/lane/review/neon --web-search $LR/review/snapshot $LR/review -- "*"timeout 5400 $WORK/bin/agy -p You are a code reviewer in a fast lane. Read the review brief $FIX/lane/review/review-brief.md"*"~/.gemini."*" --model gemini-4-neon-high --output-format json --print-timeout 5390s --add-dir $FIX/lane/review --settings $FIX/lane/review/neon/neon-settings.json" ]]' "$NEON_RUN"
+check "both neon calls give neon.py only the snapshot and review output when the lane is the live checkout" \
+  '[[ "$NEON_PROBE" == *" $LR/review/snapshot $LR/review -- "*" --settings $FIX/lane/review/neon-probe/neon-settings.json" &&
+     "$NEON_RUN" == *" $LR/review/snapshot $LR/review -- "*" --settings $FIX/lane/review/neon/neon-settings.json" ]]' "$NEON_RUN"
 check "neon never skips permissions, plans, or sets a separate effort" \
   '[[ "$NEON_PROBE$NEON_RUN" != *"--dangerously-skip-permissions"* && "$NEON_PROBE$NEON_RUN" != *" --mode "* && "$NEON_PROBE$NEON_RUN" != *"--effort"* ]]' "$NEON_RUN"
 check "every reader prompt names ~/.gemini in the no-read list" \
@@ -453,7 +582,7 @@ for where in i3 i3/deep elsewhere; do
     brief=$OUTSIDE_BRIEF/review-brief.md want=$OUTSIDE_BRIEF
   else
     mkdir -p "$FIX/lane/$where"
-    brief=$FIX/lane/$where/review-brief.md want=$FIX/lane
+    brief=$FIX/lane/$where/review-brief.md want=$FIX/lane/review
   fi
   echo brief > "$brief"
   "$HERE/review.sh" "$FIX/lane" "$brief" "$FIX/lane/review" reach neon > "$FIX/review.out" 2>&1; rc=$?
@@ -466,7 +595,7 @@ echo good > "$FIX/probe-mode"; mkdir -p "$FIX/lane/sub" "$FIX/lane/i4"; echo bri
 rm -f "$WORK/cur"; ln -s "$FIX/lane/sub" "$WORK/cur"
 (cd "$WORK/cur" && timeout 60 "$HERE/review.sh" "$FIX/lane" ../i4/review-brief.md "$FIX/lane/review" sym neon) > "$FIX/review.out" 2>&1; rc=$?
 check "a brief reached through a symlink and .. still finds its lane, without hanging" \
-  '[ "$rc" = 0 ] && [ "$(grep -c -- "--add-dir $FIX/lane --settings $FIX/lane/review/neon" "$FIX/runs")" = 2 ]' "rc $rc: $(cat "$FIX/review.out")"
+  '[ "$rc" = 0 ] && [ "$(grep -c -- "--add-dir $FIX/lane/review --settings $FIX/lane/review/neon" "$FIX/runs")" = 2 ]' "rc $rc: $(cat "$FIX/review.out")"
 # The stubs without agy, then PATH without any folder that has one (agy may be installed here).
 mkdir -p "$WORK/noagy"
 for f in "$WORK/bin"/*; do [ "${f##*/}" = agy ] || ln -s "$f" "$WORK/noagy/"; done

@@ -126,6 +126,11 @@ printf '%s\n' "$UNIT" > "$DIR/unit"
 printf '%s\n' "$KIND" > "$DIR/kind"
 printf '%s\n' "$MANAGER" > "$DIR/manager"
 NPM_BIN=$HOME/.npm-global/bin
+set -- -p "ExecStopPost=/bin/sh -c 'printenv SERVICE_RESULT EXIT_CODE EXIT_STATUS | xargs > $DIR/exit'" "$@"
+if [ "${FASTLANE_REVIEW_SUBMISSION:-}" = 1 ]; then
+  # Leave evidence before a reader can start, and fail a late submission after its marker is withdrawn.
+  set -- -p "ExecStartPre=/bin/sh -c 'test -s $DIR/unit && printf started > $DIR/started'" "$@"
+fi
 set -- systemd-run --user --unit="$UNIT" --collect --expand-environment=no \
   --working-directory="$CWD" \
   -E PATH="$NPM_BIN:$PATH" -E GIT_OPTIONAL_LOCKS=0 \
@@ -134,13 +139,23 @@ set -- systemd-run --user --unit="$UNIT" --collect --expand-environment=no \
   -p MemoryMax="${FASTLANE_MEM:-16G}" -p MemorySwapMax=0 -p OOMPolicy=continue \
   -p StandardInput=null \
   -p "StandardOutput=file:$OUT" -p "StandardError=file:$DIR/err" \
-  -p "ExecStopPost=/bin/sh -c 'printenv SERVICE_RESULT EXIT_CODE EXIT_STATUS | xargs > $DIR/exit'" \
   "$@"
+submit_rc=0
 if [ -n "${FASTLANE_PROMPT_DEADLINE:-}" ]; then
   . "$(dirname "$0")/deadline.sh"
-  run_with_prompt_deadline "$@"
+  run_with_prompt_deadline "$@" || submit_rc=$?
 else
-  "$@"
+  "$@" || submit_rc=$?
+fi
+if [ "$submit_rc" -ne 0 ]; then
+  # Keep the unit marker when submission is ambiguous or the reader could already have run.
+  if [ "${FASTLANE_REVIEW_SUBMISSION:-}" = 1 ] &&
+     load=$(timeout 5 systemctl --user show --property=LoadState --value -- "$UNIT" 2>/dev/null) &&
+     [ "$load" = not-found ] && [ ! -e "$DIR/started" ] && [ ! -e "$DIR/exit" ]; then
+    printf '%s\n' "$submit_rc" > "$DIR/submission-rejected"
+    rm -- "$DIR/unit"
+  fi
+  exit "$submit_rc"
 fi
 if [ -n "$LANE" ]; then
   printf '%s\n' "$LANE/waits" > "$DIR/record"
