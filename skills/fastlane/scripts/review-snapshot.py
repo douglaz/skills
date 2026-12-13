@@ -72,6 +72,22 @@ def review_inputs(brief, worktree, out, snapshot):
         if source.is_file():
             files[name] = source.read_bytes()
             body = body.replace(str(source), str(out / name))
+    sources = (packet / 'followups.md', *packet.glob('judgement*.md'))
+    sources_by_path = {str(source): source for source in sources if source.is_file()}
+    if sources_by_path:
+        # Match the whole delimited path, or prefer the longest path in plain text.
+        paths = '|'.join(re.escape(path) for path in sorted(sources_by_path, key=len, reverse=True))
+        reference = (rf'(?<=`)(?:{paths})(?=`)|'
+                     rf'(?<=<)(?:{paths})(?=>)|'
+                     rf'(?:^|(?<=[\s(]))(?:{paths})(?=$|[\s)>]|[.,;:!?](?=\s|$))')
+
+        def freeze_reference(match):
+            source = sources_by_path[match[0]]
+            if source.name not in files:
+                files[source.name] = source.read_bytes()
+            return str(out / source.name)
+
+        body = re.sub(reference, freeze_reference, body)
     files['review-brief.md'] = body.encode()
     return files
 
