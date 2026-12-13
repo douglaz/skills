@@ -1478,7 +1478,7 @@ assert brief.read_bytes() == (packet / "review-brief.md").read_bytes()
 assert datetime.fromisoformat(entry.pop("utc")).utcoffset() == timedelta(0)
 assert entry == dict(number=1, out=str(packet / "review"), tag="p1", seats=["opus", "sol", "grok", "neon"],
                      diff=str(patch), sha256=hashlib.sha256(patch.read_bytes()).hexdigest(),
-                     delta=None, delta_sha256=None, mode="internal", mode_reason="own-history",
+                     delta=None, delta_sha256=None, mode="internal", mode_reason="own-history", codex_quota="unknown",
                      cfastlane_launcher=str(cfastlane), cfastlane_launcher_sha256=hashlib.sha256(cfastlane.read_bytes()).hexdigest(),
                      cfastlane_launcher_entry=sys.argv[2],
                      fastlane_launcher=str(fastlane), fastlane_launcher_sha256=hashlib.sha256(fastlane.read_bytes()).hexdigest(),

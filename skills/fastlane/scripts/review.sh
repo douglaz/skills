@@ -80,7 +80,12 @@ if [ "$DECISION" = no ]; then
   if [ -n "$BASE" ]; then
     BASE=$(git -C "$LIVE_WT" rev-parse --verify --end-of-options "$BASE^{commit}")
   fi
-  COMMIT=$(python3 -I "$H/review-snapshot.py" create "$LIVE_WT" "$BASE" "$BRIEF" "$OUT")
+  QUOTA=$(python3 -I "$H/codex-quota.py")
+  printf 'Codex weekly quota: %s\n' "$QUOTA"
+  LAUNCH=$(python3 -I "$H/review-snapshot.py" create "$LIVE_WT" "$BASE" "$BRIEF" "$OUT" "$QUOTA" "$@")
+  # The snapshot helper prints the commit followed by validated seat names.
+  set -- $LAUNCH
+  COMMIT=$1; shift
   WT=$OUT/snapshot BRIEF=$OUT/review-brief.md
   export FASTLANE_REVIEW_SUBMISSION=1
   printf 'review snapshot: %s -> %s\n' "$COMMIT" "$WT"

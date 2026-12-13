@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Offline seat and quota checks through both code-review launchers."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPTS = Path(__file__).resolve().parent
+CFASTLANE = SCRIPTS.parents[1] / 'cfastlane/scripts'
+
+SYSTEMCTL = '''
+case "$*" in
+  '--user show --property=ActiveState --value -- '*)
+    if [ -e "$REVIEW_FIXTURE/active/$6" ]; then echo active; else echo inactive; fi ;;
+  '--user is-active --quiet '*) [ -e "$REVIEW_FIXTURE/active/$4" ] ;;
+  *) exit 99 ;;
+esac
+'''
+SYSTEMD_RUN = '''
+for arg; do
+  case $arg in
+    --unit=*) unit=${arg#--unit=} ;;
+    StandardOutput=file:*) output=${arg#StandardOutput=file:} ;;
+  esac
+done
+printf '%s\\n' "$unit" >> "$REVIEW_FIXTURE/started"
+dir=$(dirname "$output")
+case $unit in
+  *-grok-probe) echo GROK_OK > "$output" ;;
+  *) echo 'No findings.' > "$dir/answer.md" ;;
+esac
+echo 'success exited 0' > "$dir/exit"
+'''
+
+
+class ReviewGuardsTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.fixture = Path(temporary.name)
+        self.repo = self.fixture / 'checkout'
+        self.packet = self.fixture / 'packet'
+        self.active = self.fixture / 'active'
+        self.started = self.fixture / 'started'
+        self.bin = self.fixture / 'bin'
+        fixture_home = self.fixture / 'home'
+        self.sessions = fixture_home / '.codex/sessions'
+        for folder in (self.repo, self.packet, self.active, self.bin, fixture_home):
+            folder.mkdir()
+        self.started.touch()
+        self.env = {
+            'PATH': f'{self.bin}:{os.environ["PATH"]}', 'HOME': str(fixture_home),
+            'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_SYSTEM': '/dev/null',
+            'TMPDIR': str(self.fixture), 'REVIEW_FIXTURE': str(self.fixture),
+            'FASTLANE_REVIEW_MODE': 'external', 'FASTLANE_MIN_FREE_GB': '0',
+            'FASTLANE_CODEX_SESSIONS': str(self.sessions),
+            'CFASTLANE_REVIEW_MARKER_DIR': str(self.fixture),
+        }
+        self.stub('systemctl', SYSTEMCTL)
+        self.stub('systemd-run', SYSTEMD_RUN)
+        self.stub('sleep', 'exit 0\n')
+        for executable in ('claude', 'codex', 'grok', 'agy', 'gh'):
+            self.stub(executable, 'exit 99\n')
+        self.run_command('git', 'init', '-q', self.repo)
+        (self.repo / 'candidate').write_text('base\n')
+        self.git('add', 'candidate')
+        tree = self.git('write-tree')
+        self.base = self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture',
+                             'commit-tree', tree, '-m', 'base')
+        self.git('update-ref', 'HEAD', self.base)
+        (self.packet / 'waits').touch()
+        self.brief = self.packet / 'review-brief.md'
+        self.brief.write_text('Read the candidate.\n')
+
+    def stub(self, name, body):
+        executable = self.bin / name
+        executable.write_text('#!/bin/sh\nset -eu\n' + body)
+        executable.chmod(0o755)
+
+    def run_command(self, *args, status=0):
+        result = subprocess.run(args, cwd=self.fixture, env=self.env, capture_output=True,
+                                text=True, timeout=25)
+        self.assertEqual(result.returncode, status, (args, result.stdout, result.stderr))
+        return result
+
+    def git(self, *args):
+        return self.run_command('git', '-C', self.repo, *args).stdout.strip()
+
+    def log(self, name, records, modified):
+        path = self.sessions / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(''.join(json.dumps(record) + '\n' for record in records) + '{partial')
+        os.utime(path, (modified, modified))
+
+    def quota_record(self, percent, reset=2000000000, window='primary'):
+        limits = {'primary': {'window_minutes': 300, 'used_percent': 99},
+                  window: {'window_minutes': 10080, 'used_percent': percent, 'resets_at': reset}}
+        return {'type': 'event_msg', 'payload': {'type': 'token_count', 'rate_limits': limits}}
+
+    def write_quota(self, percent):
+        self.log('2026/01/01/rollout-new.jsonl', [self.quota_record(percent)], modified=2)
+        return {'used_percent': percent, 'resets_at': 2000000000}
+
+    def quota(self):
+        return self.run_command(sys.executable, '-I', SCRIPTS / 'codex-quota.py').stdout.strip()
+
+    def previous(self, seat, *, active, exited, registry='review-launches.jsonl'):
+        old = self.fixture / f'earlier-{seat}'
+        directory = old / seat
+        directory.mkdir(parents=True)
+        unit = f'fastlane-old-{seat}'
+        (directory / 'unit').write_text(unit + '\n')
+        if active:
+            (self.active / unit).touch()
+        if exited:
+            (directory / 'exit').write_text('exit-code exited 1\n')
+        entry = {'out': str(old), 'seats': [seat]} if registry == 'review-launches.jsonl' else str(old)
+        with (self.packet / registry).open('a') as log:
+            print(json.dumps(entry), file=log)
+        return unit
+
+    def review(self, *seats, tag='next', status=0):
+        out = self.packet / tag
+        result = self.run_command(SCRIPTS / 'review.sh', self.repo, self.brief, out, tag, *seats,
+                                  status=status)
+        return result, out
+
+    def assert_started(self, *units):
+        self.assertEqual(self.started.read_text().splitlines(), list(units))
+
+    def test_busy_required_stops_before_starting_even_an_earlier_seat(self):
+        unit = self.previous('sol', active=True, exited=True)
+        result, out = self.review('grok', 'opus', 'sol', status=3)
+        self.assertIn(unit, result.stderr)
+        self.assertIn('collect or stop', result.stderr)
+        self.assertFalse((out / 'snapshot.json').exists())
+        self.assert_started()
+
+    def test_missing_exit_blocks_even_when_systemd_reports_inactive(self):
+        unit = self.previous('opus', active=False, exited=False)
+        result, _ = self.review('opus', 'sol', status=3)
+        self.assertIn(unit, result.stderr)
+        self.assertIn('no exit file', result.stderr)
+        self.assert_started()
+
+    def test_busy_astra_refuses_even_with_sol(self):
+        unit = self.previous('astra', active=True, exited=True)
+        result, _ = self.review('opus', 'astra', 'sol', status=3)
+        self.assertIn(unit, result.stderr)
+        self.assertIn('collect or stop', result.stderr)
+        self.assert_started()
+
+    def test_busy_extras_skip_even_an_unconfirmed_probe(self):
+        grok = self.previous('grok', active=True, exited=False)
+        neon = self.previous('neon-probe', active=True, exited=False, registry='review-outputs.jsonl')
+        fable = self.previous('fable', active=True, exited=False)
+        _, out = self.review('grok', 'neon', 'fable', 'opus', 'sol', tag='mrl-fixture-p01')
+        self.assert_started('fastlane-mrl-fixture-p01-opus', 'fastlane-mrl-fixture-p01-sol')
+        self.assertTrue((out / 'grok-busy').is_file())
+        self.assertTrue((out / 'neon-busy').is_file())
+        self.assertIn(grok, (out / 'grok-busy').read_text())
+        self.assertIn(neon, (out / 'neon-busy').read_text())
+        self.assertIn(fable, (out / 'fable-busy').read_text())
+
+    def test_busy_extra_with_review_output_inside_worktree(self):
+        unit = self.previous('grok', active=True, exited=True)
+        self.prepare_packet()
+        self.env['FASTLANE_REVIEW_BASE'] = self.base
+        out = self.repo / 'review-output'
+        self.run_command(SCRIPTS / 'review.sh', self.repo, self.brief, out, 'inside',
+                         'grok', 'opus', 'sol')
+        self.assertIn(unit, (out / 'grok-busy').read_text())
+        self.assertFalse((out / 'snapshot/review-output/grok-busy').exists())
+        self.assert_started('fastlane-inside-opus', 'fastlane-inside-sol')
+
+    def test_ended_seat_can_retry(self):
+        self.previous('opus', active=False, exited=True)
+        _, out = self.review('opus')
+        self.assertFalse((out / 'opus-busy').exists())
+        self.assert_started('fastlane-next-opus')
+
+    def test_standalone_launch_is_visible_to_the_next_round(self):
+        _, first = self.review('opus', tag='first')
+        (first / 'opus/exit').unlink()
+        result, _ = self.review('sol', 'opus', status=3)
+        self.assertIn('fastlane-first-opus', result.stderr)
+        self.assert_started('fastlane-first-opus')
+
+    def test_quota_reads_latest_record_in_newest_log(self):
+        self.log('2026/01/02/rollout-other.jsonl', [self.quota_record(99)], modified=1)
+        self.log('2026/01/01/rollout-new.jsonl', [self.quota_record(25),
+                 self.quota_record(57.5, reset=2000000001, window='secondary'),
+                 {'payload': {'rate_limits': None}}], modified=2)
+        reading = self.quota()
+        self.assertNotEqual(reading, 'unknown')
+        self.assertEqual(json.loads(reading), {'used_percent': 57.5, 'resets_at': 2000000001})
+
+    def test_quota_unknown_without_logs_or_latest_record(self):
+        self.assertEqual(self.quota(), 'unknown')
+        self.write_quota(95)
+        self.log('2026/01/02/rollout-no-limits.jsonl', [{'type': 'session_meta'}], modified=3)
+        self.assertEqual(self.quota(), 'unknown')
+
+    def test_unknown_quota_is_printed_and_recorded(self):
+        self.env['FASTLANE_SEATS'] = 'opus astra sol'
+        result, out = self.review()
+        self.assertIn('Codex weekly quota: unknown', result.stdout)
+        self.assertEqual(json.loads((out / 'snapshot.json').read_text())['codex_quota'], 'unknown')
+        self.assert_started('fastlane-next-opus', 'fastlane-next-astra', 'fastlane-next-sol')
+
+    def test_under_the_guard_launches_all_seats(self):
+        reading = self.write_quota(79.9)
+        self.env['FASTLANE_SEATS'] = 'opus astra sol'
+        result, _ = self.review()
+        self.assert_started('fastlane-next-opus', 'fastlane-next-astra', 'fastlane-next-sol')
+        self.assertIn(f'Codex weekly quota: {json.dumps(reading)}', result.stdout)
+        self.assertNotIn('warning:', result.stderr)
+
+    def test_warns_at_an_overridden_threshold(self):
+        reading = self.write_quota(75)
+        self.env['FASTLANE_CODEX_GUARD_PERCENT'] = '74.5'
+        self.env['FASTLANE_SEATS'] = 'opus astra'
+        result, _ = self.review()
+        self.assertIn(f'warning: Codex weekly quota at or above 74.5% for astra: {json.dumps(reading)}',
+                      result.stderr)
+        self.assert_started('fastlane-next-opus', 'fastlane-next-astra')
+
+    def prepare_packet(self):
+        (self.packet / 'config.json').write_text(json.dumps({
+            'name': 'fixture', 'worktree': str(self.repo), 'allowed_paths': ['candidate'],
+        }))
+        (self.packet / 'base').write_text(self.base + '\n')
+        (self.packet / 'commit-subject.txt').write_text('fix(review): guard reader launches\n')
+        (self.packet / 'commit-body.txt').write_text('Use the weekly quota at launch.\n')
+        (self.repo / 'candidate').write_text('reviewed\n')
+        diff = self.packet / 'diff.patch'
+        self.run_command(SCRIPTS / 'make-diff.sh', self.repo, self.base, diff)
+        digest = hashlib.sha256(diff.read_bytes()).hexdigest()
+        source = (SCRIPTS.parent / 'references/prompts.md').read_text()
+        template = source.split('## Review brief (', 1)[1].split('```markdown\n', 1)[1].split('\n```', 1)[0]
+        header, report = template.split('\n## Report\n', 1)
+        header = header.split('\n- (Re-review)', 1)[0].replace('<abs path>/iN/diff.patch', str(diff))
+        self.brief.write_text(header.replace('<sha>', digest) + '\n\n## Report\n' + report + '\n')
+
+    def test_at_the_guard_warns_for_both_codex_seats_and_records_quota(self):
+        reading = self.write_quota(80)
+        self.prepare_packet()
+        result = self.run_command(CFASTLANE / 'review.sh', self.packet, 'opus', 'astra', 'sol')
+        self.assert_started('fastlane-fixture-opus', 'fastlane-fixture-astra', 'fastlane-fixture-sol')
+        self.assertIn(f'Codex weekly quota: {json.dumps(reading)}', result.stdout)
+        self.assertIn(f'warning: Codex weekly quota at or above 80% for astra, sol: {json.dumps(reading)}',
+                      result.stderr)
+        self.assertEqual(json.loads((self.packet / 'review-launches.jsonl').read_text()).get('codex_quota'), reading)
+        self.run_command(sys.executable, '-I', CFASTLANE / 'close.py', self.packet, 'check')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
