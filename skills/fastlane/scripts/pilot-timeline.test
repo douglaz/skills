@@ -199,6 +199,39 @@ class PilotTimelineTest(unittest.TestCase):
         self.assertEqual(timeline["missing"], ["sol"])
         self.assertIsNone(timeline["pair_end"])
 
+    def test_skipped_optional_seat_does_not_erase_completed_retry(self):
+        for marker in ("neon-missing", "neon-busy"):
+            with self.subTest(marker=marker):
+                packet = self.packet(marker)
+                self.launch(packet, "optional", 125, {"neon": (140, "")})
+                self.launch(packet, "retry", 150, {"neon": (180, NO_FINDINGS)})
+                self.launch(packet, "panel", 160, {"neon": None, "opus": (170, NO_FINDINGS),
+                                                   "sol": (190, NO_FINDINGS)})
+                self.write(packet / "panel" / marker, "skipped\n")
+
+                counts, _ = self.summary([packet])
+                self.assertEqual(counts["unknowns"], 0)
+
+    def test_started_optional_retry_without_exit_is_missing(self):
+        packet = self.packet("unfinished-neon-retry")
+        self.launch(packet, "optional", 125, {"neon": (140, NO_FINDINGS)})
+        self.launch(packet, "retry", 150, {"neon": (None, NO_FINDINGS)})
+
+        self.assertEqual(self.timeline(packet)["missing"], ["neon"])
+
+    def test_optional_seat_with_exit_but_no_unit_never_started(self):
+        packet = self.packet("no-neon-unit")
+        self.launch(packet, "optional", 125, {"neon": None})
+        self.write(packet / "optional/neon/exit", "exit-code exited 1\n", 140)
+
+        self.assertEqual(self.timeline(packet)["missing"], [])
+
+    def test_named_required_seat_without_evidence_stays_missing(self):
+        packet = self.packet("no-sol-evidence")
+        self.launch(packet, "retry", 150, {"sol": None})
+
+        self.assertEqual(self.timeline(packet)["missing"], ["sol"])
+
     def test_duplicate_finding_labels_apply_per_launch(self):
         packet = self.packet("duplicate")
         self.write(packet / "review/sol/answer.md", P1 + "\n")

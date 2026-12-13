@@ -13,6 +13,7 @@ import sys
 
 
 PAIR = ("opus", "sol")
+OPTIONAL_SEATS = ("grok", "neon", "fable")
 FINDING = re.compile(r"^\[(P[0-3])\]\s*\S")
 LIST_MARKER = re.compile(r"^(?:[-*+] |\d+\. )")
 CANDIDATE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -161,7 +162,7 @@ def normalize_answer_line(line):
 def read_seat(packet, out, seat):
     directory = packet / out / seat
     exited_at = mtime(directory / "exit")
-    if exited_at is None and not (directory / "unit").is_file():
+    if (seat in OPTIONAL_SEATS or exited_at is None) and not (directory / "unit").is_file():
         return None
     status = read_text(directory / "exit").strip()
     answer = read_text(directory / "answer.md").splitlines()
@@ -220,7 +221,11 @@ def packet_timeline(packet, labels, repo=None):
     incomplete = []
     seat_ends = {}
     for group in launch_groups:
-        latest_seats = {seat: result for launch in group for seat, result in launch["seats"].items()}
+        # A skipped optional seat does not replace its latest started attempt.
+        latest_seats = {
+            seat: result for launch in group for seat, result in launch["seats"].items()
+            if result is not None or seat not in OPTIONAL_SEATS
+        }
         seat_ends = {seat: result["end"] for seat, result in latest_seats.items()
                      if result is not None and result["end"] is not None}
         # Only a retry in the same group can resolve an exited attempt with no findings.
