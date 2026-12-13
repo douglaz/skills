@@ -1073,12 +1073,16 @@ check "fresh Sol manager checks use section 7's current model and effort" \
 check "the manager brief and relay preserve fastlane batching" \
   'grep -Fq "In fastlane, batch the calls" "$HERE/../../delegate-to-manager/references/manager-brief-template.md" &&
    grep -Fq "In fastlane, relay the manager" "$HERE/../../delegate-to-manager/SKILL.md"' ""
-check "oversized manager brief guidance makes trimming optional" \
+check "manager brief guidance requires task-boundary upkeep and keeps size advisory" \
   'manager=$HERE/../../delegate-to-manager
    brief=$manager/references/manager-brief-template.md
-   grep -Fq "Trimming is optional" "$manager/SKILL.md" &&
-   grep -Fq "Trimming is optional" "$brief" &&
-   ! grep -Eiq "trim the brief first|must trim (the )?brief|required to trim (the )?brief" "$manager/SKILL.md" "$brief"' ""
+   grep -Fq "At a task boundary, before spawning or resuming the manager for the next task, move finished" "$manager/SKILL.md" &&
+   grep -Fq "packet and stage notes from the brief to \`brief-log.md\`" "$manager/SKILL.md" &&
+   grep -Fq "At a task boundary, before spawning or resuming the manager for the next task, the assistant" "$brief" &&
+   grep -Fq "moves finished packet and stage notes from the brief to \`brief-log.md\`" "$brief" &&
+   grep -Fq "Start or resume at any brief size." "$manager/SKILL.md" &&
+   grep -Fq "Proceed at any brief size." "$brief" &&
+   ! grep -Eiq "trimming is optional|trim the brief first|must trim (the )?brief|required to trim (the )?brief" "$manager/SKILL.md" "$brief"' ""
 check "the fastlane manager records problems and continues without exposing secrets" \
   'brief=$HERE/../../delegate-to-manager/references/manager-brief-template.md; grep -Fq "In fastlane, if the environment breaks" "$brief" &&
    grep -Fq "append one line per problem to the lane" "$brief" &&

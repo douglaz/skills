@@ -335,16 +335,23 @@ brief_section() {
 briefs="$WORK/local-briefs"
 remote_briefs="$WORK/remote-briefs"
 small="$briefs/compressed/small-manager-copy/manager-brief.md"
+duplicate="$briefs/small-manager-copy/manager-brief.md"
+extra="${small%/*}/handoff-brief.md"
+log="${small%/*}/brief-log.md"
+archive="${small%/*}/archived-brief.md"
 limit="$briefs/limit-manager/manager-brief.md"
 large="$remote_briefs/large-manager/manager-brief.md"
 old="$briefs/old-manager/manager-brief.md"
 ordinary="$briefs/ordinary/manager-brief.md"
 nested="$briefs/nesting-manager/subfolder/manager-brief.md"
 outside="$briefs/fast/outside-manager/manager-brief.md"
-for brief in "$small" "$limit" "$large" "$old" "$ordinary" "$nested" "$outside"; do
+for brief in "$small" "$extra" "$log" "$archive" "$limit" "$large" "$old" "$ordinary" "$nested" "$outside"; do
   mkdir -p "$(dirname "$brief")"
   printf 'BRIEF_CONTENT_FIXTURE\n' > "$brief"
 done
+# A hard link gives both paths the same device and inode, as a bind mount does.
+mkdir -p "${duplicate%/*}"
+ln -- "$small" "$duplicate"
 truncate -s 32768 "$limit"
 truncate -s 32769 "$large"
 touch -d '167 hours ago' "$small"
@@ -359,6 +366,22 @@ if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=22 \"$small\"" <<< "$local_b
   pass 'the local round lists a recent small brief under compressed with its byte size'
 else
   fail 'the local round lists a recent small brief under compressed with its byte size' "exit $scan_rc or brief row differs"
+fi
+if [[ $scan_rc -eq 0 && $local_brief_rows == *"$small"* && $local_brief_rows != *"$duplicate"* ]]; then
+  pass 'the round counts a brief reachable through both roots once'
+else
+  fail 'the round counts a brief reachable through both roots once' "exit $scan_rc or duplicate handling differs"
+fi
+if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=22 \"$extra\"" <<< "$local_brief_rows"; then
+  pass 'the round lists an additional brief in the same manager folder'
+else
+  fail 'the round lists an additional brief in the same manager folder' "exit $scan_rc or additional brief row differs"
+fi
+if [[ $scan_rc -eq 0 && $local_brief_rows == *"$small"* &&
+      $local_brief_rows != *"$log"* && $local_brief_rows != *"$archive"* ]]; then
+  pass 'the round omits brief logs and archives'
+else
+  fail 'the round omits brief logs and archives' "exit $scan_rc or a log or archive was listed"
 fi
 if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=32768 \"$limit\"" <<< "$local_brief_rows"; then
   pass 'a brief at 32768 bytes in a legacy manager folder is listed without a flag'
@@ -382,6 +405,26 @@ if [[ $scan_rc -eq 0 && $local_brief_rows != *"$ordinary"* &&
 else
   fail 'the round omits briefs outside direct manager folders under the two roots' "exit $scan_rc or out-of-scope brief was listed"
 fi
+
+restricted_root="$WORK/restricted-briefs"
+restricted="$restricted_root/search-only-manager"
+known_brief="$restricted/manager-brief.md"
+mkdir -p "$restricted"
+printf 'BRIEF_CONTENT_FIXTURE\n' > "$known_brief"
+chmod u=x,go= "$restricted"
+if [[ -r $restricted ]]; then
+  printf '  skip the search-only brief fixture because directory read access is still available\n'
+else
+  restricted_rc=0
+  restricted_rows=$(python3 -I "$HERE/manager-brief-sizes.py" "$restricted_root" 2> "$WORK/restricted-briefs.err") || restricted_rc=$?
+  if [[ $restricted_rc -eq 1 && $restricted_rows == "  BRIEF bytes=22 \"$known_brief\"" ]] &&
+     grep -Fq "Cannot list \"$restricted\":" "$WORK/restricted-briefs.err"; then
+    pass 'a search-only manager folder still reports the known brief and flags incomplete discovery'
+  else
+    fail 'a search-only manager folder still reports the known brief and flags incomplete discovery' "exit $restricted_rc, rows: $restricted_rows"
+  fi
+fi
+chmod u+rwx "$restricted"
 
 race_rc=0
 race_rows=$(python3 -I - "$HERE/manager-brief-sizes.py" "$WORK/brief-races" <<'PY'

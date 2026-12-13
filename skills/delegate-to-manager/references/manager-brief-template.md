@@ -25,12 +25,15 @@ it, says what is live and what is next. `brief-log.md`, beside it, says what hap
   empty, and in any session where the owner hasn't chosen drain.
 - The log is append-only, one line per event: `- <UTC timestamp> <what happened>; <evidence path>`.
   Put evidence in files and give their paths. Grep the log or read its tail; don't read it whole.
+- At a task boundary, before spawning or resuming the manager for the next task, the assistant
+  moves finished packet and stage notes from the brief to `brief-log.md` and keeps live status in
+  `state.md`. Keep the brief's "Owner decisions in force" section, hard safety lines and information
+  needed to resume.
 - At each task boundary and before each spawn, resume or clear, check the brief and `state.md`
   with `wc -c`. Over about 4 KB, rewrite `state.md` shorter. Append a line to `brief-log.md` with
   the event and the brief's size in bytes. For a brief over 32 KiB (32768 bytes), mark that line
-  `WARNING` and record why the brief stays that large. Trimming is optional. If you trim, move
-  what no longer holds to the log and keep in-force decisions, safety lines and state needed to
-  resume. Proceed at any brief size and never replace a manager because of brief size.
+  `WARNING` and record why the brief stays that large. Proceed at any brief size. Never replace a
+  manager because of brief size or stop one mid-task for that reason.
 
 ---
 

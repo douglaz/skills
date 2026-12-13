@@ -75,10 +75,14 @@ each time (owner: "case by case").
    memory rule records their standing choice for this project, use it and say which in one line.
    Otherwise ask with `AskUserQuestion`, no option marked recommended: an Opus subagent or a sol
    manager (section 7). Put the choice in the brief.
+   At a task boundary, before spawning or resuming the manager for the next task, move finished
+   packet and stage notes from the brief to `brief-log.md`. Keep live status in `state.md` and
+   retain the brief's "Owner decisions in force" section, hard safety lines and information needed
+   to resume.
    Before each spawn, resume or clear, record the byte count of `manager-brief.md` in `brief-log.md`
    as the [template](references/manager-brief-template.md) describes. Over 32 KiB (32768 bytes),
-   include a warning with the reason it stays that large. Trimming is optional. Start or resume at
-   any size, and never replace a manager because of brief size.
+   include a warning with the reason it stays that large. Start or resume at any brief size.
+   Never replace a manager because of brief size or stop one mid-task for that reason.
    For an Opus manager, use the Agent tool with `subagent_type: general-purpose`, `model: opus`,
    `effort: high` and `run_in_background: true`. Pass the effort explicitly: left out, the manager
    inherits the session's default, which may be `xhigh`. The prompt says: read the brief first and follow it all session, then
