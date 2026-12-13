@@ -9,7 +9,7 @@
 #   session.sh PKT NOTE_FILE   later turn: resume the same session; it reads NOTE_FILE
 #   session.sh --wait DEADLINE TURN_DIR   wait.sh results, plus 4 for a codex content-filter stop
 #
-# PKT/config.json needs "name" and "worktree". Each turn gets PKT/turns/N/session (unit, engine, err,
+# PKT/config.json needs "name" and "worktree". Each turn gets PKT/turns/N/session (unit, engine, effort, err,
 # exit, answer.md, and out for codex); the unit is named cfl-NAME-sN. The first turn stamps
 # PKT/meter-start, which the
 # meter counts from, records the worktree's HEAD in PKT/base, and stamps config.json and base
@@ -19,7 +19,8 @@
 # Engine: CFASTLANE_ENGINE, codex (the default) or claude, for quota balancing; anything else is
 # refused. The first turn fixes it for the packet: a resume uses the first turn's engine and refuses
 # a different CFASTLANE_ENGINE. Both engines record "session id: ID" in the turn's err.
-# Model: CFASTLANE_MODEL (default gpt-6.2-sol, or claude-opus-5-5 for claude); effort is always high.
+# Model: CFASTLANE_MODEL (default gpt-6.2-sol, or claude-opus-5-5 for claude).
+# Effort: high by default; CFASTLANE_REPAIR_XHIGH=1 selects xhigh for one resume per packet.
 # Seats: fastlane's default seats, or FASTLANE_SEATS when set, as fastlane's review.sh checks and
 # prints them, are written into the turn's prompt, so the session launches and counts only
 # those seats.
@@ -57,6 +58,14 @@ if [ "${1:-}" = --restamp ]; then
   shift 2
 fi
 [ $# -le 1 ] || usage
+EFFORT=high
+case ${CFASTLANE_REPAIR_XHIGH:-} in
+  '') ;;
+  1)
+    [ $# -eq 1 ] || { echo "CFASTLANE_REPAIR_XHIGH=1 is allowed only on a resume" >&2; exit 2; }
+    EFFORT=xhigh ;;
+  *) echo "CFASTLANE_REPAIR_XHIGH must be unset, empty or 1" >&2; exit 2 ;;
+esac
 ENGINE=${CFASTLANE_ENGINE:-}
 case "$ENGINE" in ''|codex|claude) ;; *) echo "CFASTLANE_ENGINE must be codex or claude: $ENGINE" >&2; exit 2 ;; esac
 [ -x "$F/launch-unit.sh" ] || { echo "fastlane scripts not found at $F (install the fastlane skill beside this one)" >&2; exit 2; }
@@ -79,7 +88,17 @@ WT=$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["worktree"
 case "$NAME" in ''|*[!A-Za-z0-9._-]*) echo "config name: letters, digits and . _ - only" >&2; exit 2 ;; esac
 [ -d "$WT" ] || { echo "no worktree $WT" >&2; exit 2; }
 mkdir -p "$PKT/turns"
-N=1; while [ -e "$PKT/turns/$N" ]; do N=$((N + 1)); done
+N=1
+while [ -e "$PKT/turns/$N" ]; do
+  if [ "$EFFORT" = xhigh ] && [ -f "$PKT/turns/$N/session/effort" ]; then
+    previous_effort=$(cat "$PKT/turns/$N/session/effort")
+    if [ "$previous_effort" = xhigh ]; then
+      echo "CFASTLANE_REPAIR_XHIGH=1 refused: xhigh was already used on turn $N" >&2
+      exit 2
+    fi
+  fi
+  N=$((N + 1))
+done
 if [ "$N" -gt 1 ]; then
   PREV=$PKT/turns/$((N - 1))/session
   [ -s "$PREV/exit" ] || { echo "turn $((N - 1)) has not ended ($PREV/exit missing)" >&2; exit 3; }
@@ -144,6 +163,7 @@ P="$P The failed-seat rule needs at least two of the seated ones among opus, ast
 T=$PKT/turns/$N
 mkdir -p "$T/session"  # the turn exists from here on, whatever the launch does
 printf '%s\n' "$ENGINE" > "$T/session/engine"
+printf '%s\n' "$EFFORT" > "$T/session/effort"
 TO=${CFASTLANE_TIMEOUT:-21600}
 P="$P If the environment breaks (a missing file or tool, a command failure outside the task, or a rule you cannot follow), append one line per problem to $PKT/problems.md and keep going, naming only the failure and omitting raw commands, output, credential contents, tokens, and other secrets."
 if [ "$ENGINE" = claude ]; then
@@ -156,14 +176,14 @@ if [ "$ENGINE" = claude ]; then
     "$F/launch-unit.sh" "cfl-$NAME-s$N" "$T/session" --stdout "$T/session/answer.md" -- \
     /bin/sh -c 'printf "session id: %s\n" "$0" >&2; exec "$@"' "$ID" \
     "$(command -v env)" -u CLAUDE_CODE_AUTO_COMPACT_WINDOW BASH_MAX_TIMEOUT_MS=3600000 \
-    "$TIMEOUT" "$TO" "$CLAUDE" -p "$P" "$@" --model "${CFASTLANE_MODEL:-claude-opus-5-5}" --effort high \
+    "$TIMEOUT" "$TO" "$CLAUDE" -p "$P" "$@" --model "${CFASTLANE_MODEL:-claude-opus-5-5}" --effort "$EFFORT" \
     --dangerously-skip-permissions --strict-mcp-config --mcp-config '{"mcpServers":{}}'
 else
   P="$P While waiting on a required check or other job that may block the turn, ask your command tool for its longest supported single wait on each call."
   FASTLANE_CWD=$WT FASTLANE_PROMPT_DEADLINE=turn:$TO FASTLANE_TIMED_PROMPT=$P \
     "$F/launch-unit.sh" "cfl-$NAME-s$N" "$T/session" -- \
     "$TIMEOUT" "$TO" "$CODEX" exec --color never "$@" --dangerously-bypass-approvals-and-sandbox \
-    -m "${CFASTLANE_MODEL:-gpt-6.2-sol}" -c model_reasoning_effort=high \
+    -m "${CFASTLANE_MODEL:-gpt-6.2-sol}" -c "model_reasoning_effort=$EFFORT" \
     -c model_auto_compact_token_limit=250000 -o "$T/session/answer.md" "$P"
 fi
 echo "turn $N: wait with $H/session.sh --wait DEADLINE $T/session"
