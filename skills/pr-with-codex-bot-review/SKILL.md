@@ -512,10 +512,16 @@ Run only one watch per PR at a time. Before pushing to the PR, stop any running
 watch for it. If the watch is still stopping, return control with the watch recorded.
 Push only after it has stopped, then start a fresh watch.
 
-From the PR branch's checkout, start `pr-watch` in its own capped unit. Set `PR`
-to the PR number, `SKILL_DIR` and `FASTLANE_SCRIPTS` to the installed skill and
-fastlane scripts directories, and `WATCH_UNIT` and `WATCH_OUT` to a fresh unit
-name and absolute output folder.
+From the PR branch's checkout, start `pr-watch` in its own capped unit.
+Keep the watch's checkout on the PR tip until the watch ends, either by doing
+independent work in another worktree or by starting the watch from a dedicated
+worktree at the PR tip (`git worktree add --detach <path> <tip>`). If the watch
+loses its PR because the checkout moved off the tip, it ends blocked (exit 3),
+so start a fresh watch from a checkout on the PR tip.
+
+Set `PR` to the PR number, `SKILL_DIR` and `FASTLANE_SCRIPTS` to the installed
+skill and fastlane scripts directories, and `WATCH_UNIT` and `WATCH_OUT` to a
+fresh unit name and absolute output folder.
 
 ```bash
 "$FASTLANE_SCRIPTS/launch-unit.sh" --kind other "$WATCH_UNIT" "$WATCH_OUT" -- \
