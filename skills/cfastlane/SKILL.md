@@ -17,7 +17,7 @@ waits and return to tests. This skill is a delta on it and must be installed bes
 
 | | cfastlane exception | Why |
 |---|---|---|
-| Session | One session at effort high plans, codes, builds and writes the handoff. The default is Codex `gpt-6.2-sol`. Resume the same session for repairs. No separate manager or implementer. | One session holds the packet's context. |
+| Session | One session plans, codes, builds and writes the handoff. The defaults are Codex `gpt-6.2-sol` and effort high. Resume the same session for repairs. No separate manager or implementer. | One session holds the packet's context. |
 | Commit | The session never commits. The assistant runs `close.py`, keeping its banned-text and allowed-path scans. | Commit checks stay mechanical. |
 | Review ownership | The session writes the fixed brief, reviews a complete candidate, judges first, repairs and re-reviews under fastlane's round caps. It never lowers a reviewer's P0/P1 itself: it ends the turn with the proposed lowering and file:line evidence for the assistant. It batches those proposals with owner calls, such as deciding a raised P0/P1 must stay open outside the round-cap rule. The assistant reads `PKT/judgement.md` every round and can overrule any rating through a resume note; lowering a P0/P1 still needs file:line evidence. | The owner chose the session as first judge and the assistant to overrule, with these guards. |
 | Tokens | Measure per role and record one cost line; report it to the owner only when asked; never impose a token cap, checkpoint or stop. | Record the cost of finished work. |
@@ -137,6 +137,12 @@ live-run output directories each round; keep earlier findings and judgments for 
    Never start a separate implementer. The same session owns review and judgement across resumes
    before writing its final handoff. The default turn timeout is six hours
    (`CFASTLANE_TIMEOUT` overrides). This is a wall-clock limit, never a token limit.
+
+   If the session stopped early or missed an obvious requirement, the assistant can set
+   `CFASTLANE_REPAIR_XHIGH=1` on the resume for that repair, once per packet. The session records
+   the effort in `turns/N/session/effort`, and the cost line in `brief-log.md` names the xhigh turn.
+   New sessions and readers stay at high.
+
    For quota balancing, `CFASTLANE_ENGINE=claude` on the first turn runs the session on Opus
    (`claude-opus-5-5`, effort high, `claude -p`) instead. It is off by default, and resumes keep the
    first turn's engine. Exit 4 below is codex-only: a Claude refusal or limit line is an

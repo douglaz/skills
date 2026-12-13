@@ -20,6 +20,7 @@ excluded from review. Transcripts are selected as before by modification time
 Assistant usage uses message timestamps, from meter-start through --until
 (inclusive, defaults to now). JSON readings go to meter.json or review-meter.json.
 The cost line reads both phases and includes the assistant when supplied.
+The session reading and cost line identify any packet turns recorded at xhigh.
 """
 import argparse
 from collections import Counter
@@ -371,6 +372,15 @@ def phase_result(cfg, phase, rows, prices):
                 participants=rows, **totals, measurement='Totals cover measured transcripts.')
 
 
+def xhigh_turns(pkt):
+    turns = []
+    for effort in pkt.glob('turns/*/session/effort'):
+        number = effort.parent.parent.name
+        if number.isdecimal() and effort.read_text().strip() == 'xhigh':
+            turns.append(int(number))
+    return sorted(turns)
+
+
 def reading(pkt, cfg, phase, prices, assistant):
     stamp = pkt / ('meter-start' if phase == 'session' else 'review-start')
     launches, missing = review_seats(pkt) if phase == 'review' else ([], [])
@@ -389,7 +399,10 @@ def reading(pkt, cfg, phase, prices, assistant):
     for workdir in sorted(claude_workdirs):
         rows.extend(claude_rows(workdir, since, combined_id, phase, prices, assistant))
     participants = review_rows(rows, launches, missing) if phase == 'review' else [row for _, _, _, row in rows]
-    return phase_result(cfg, phase, participants, prices)
+    result = phase_result(cfg, phase, participants, prices)
+    if phase == 'session' and (turns := xhigh_turns(pkt)):
+        result['xhigh_turns'] = turns
+    return result
 
 
 def write_reading(pkt, result):
@@ -434,6 +447,8 @@ def cost_line(session, review, assistant):
                  for seat, rows in sorted(seats.items()))
     if assistant:
         parts.append('assistant ' + (format_counts(assistant) if assistant['turns'] else 'not measured'))
+    if turns := session.get('xhigh_turns'):
+        parts.append('xhigh: ' + ', '.join(f'turn {number}' for number in turns))
     return f'Cost for {session["packet"]} | ' + ' | '.join(parts)
 
 
