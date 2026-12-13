@@ -12,6 +12,7 @@ trap 'rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0
 unset FASTLANE_SEATS  # the default seats unless a check sets the switch
 unset FASTLANE_REVIEW_MODE
+unset CFASTLANE_REPAIR_XHIGH
 ok() { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
@@ -318,6 +319,16 @@ assert all(row['new'] is None and row['total'] is None and row['cost_usd'] is No
 PY
 RC=$?
 check "exact usage, costs, window, and compatible JSON in both phases" '[ "$session_rc" = 0 ] && [ "$review_rc" = 0 ] && [ "$RC" = 0 ]'
+mkdir -p "$FIX/pkt/turns/3/session"
+printf 'high\n' > "$FIX/pkt/turns/1/session/effort"
+printf 'xhigh\n' > "$FIX/pkt/turns/3/session/effort"
+(cd "$FIX" && "${METER[@]}" --cost-line) > "$FIX/xhigh-cost-line"; RC=$?
+check "the cost line adds the packet number of the xhigh turn" \
+  '[ "$RC" = 0 ] && [ "$(cat "$FIX/xhigh-cost-line")" = "$(cat "$FIX/cost-line") | xhigh: turn 3" ]'
+(cd "$FIX" && "${METER[@]}") > "$FIX/xhigh-session-reading"; RC=$?
+check "the detailed meter names the xhigh turn" \
+  '[ "$RC" = 0 ] && python3 -I -c '\''import json, sys; assert json.load(sys.stdin).get("xhigh_turns") == [3]'\'' < "$FIX/xhigh-session-reading"'
+rm "$FIX/pkt/turns/3/session/effort"
 meter_brief="$FIX/pkt/1-pgo27v_s-review-brief.md"
 sed -i "s|$FIX/pkt/review-brief.md|$meter_brief|" "${assistant%/*}/opus-run.jsonl"
 (cd "$FIX" && "${METER[@]}" --phase review) > "$FIX/snapshot-review-reading"; RC=$?
@@ -784,6 +795,47 @@ echo 'session id: old-codex-thread' > "$FIX/pkt/turns/1/session/err"
 echo note > "$FIX/note.md"
 sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; RC=$?
 check "and resumes on codex by default" '[ "$RC" = 0 ] && sed -n 1p "$FIX/launches" | grep -q "^cfl-p1-s2 .* exec --color never resume old-codex-thread "'
+
+echo "repair effort"
+cat > "$WORK/xbin/codex" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FIX/codex-args"
+echo 'session id: codex-fixture' >&2
+STUB
+chmod +x "$WORK/xbin/codex"
+new_fix
+echo task > "$FIX/pkt/task.md"; rm "$FIX/pkt/meter-start" "$FIX/pkt/base"
+xrun env CFASTLANE_REPAIR_XHIGH=1 sh "$HERE/session.sh" "$FIX/pkt" > /dev/null 2> "$FIX/session.err"; RC=$?
+check "a first turn cannot use the xhigh switch or start a unit" \
+  '[ "$RC" = 2 ] && grep -qF "only on a resume" "$FIX/session.err" &&
+   [ ! -s "$FIX/launches" ] && [ ! -e "$FIX/pkt/turns/1" ] && [ ! -e "$FIX/pkt/base" ]'
+
+for engine in codex claude; do
+  new_fix
+  echo task > "$FIX/pkt/task.md"; echo note > "$FIX/note.md"
+  args=$FIX/$engine-args
+  case $engine in codex) flag='-c model_reasoning_effort=' ;; claude) flag='--effort ' ;; esac
+  xrun env CFASTLANE_ENGINE="$engine" sh "$HERE/session.sh" "$FIX/pkt" > /dev/null 2> "$FIX/session.err"; RC=$?
+  check "$engine starts at high with the switch unset" \
+    '[ "$RC" = 0 ] && grep -qF -- "${flag}high " "$args" && grep -qx high "$FIX/pkt/turns/1/session/effort"'
+  xrun env CFASTLANE_REPAIR_XHIGH=1 sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2> "$FIX/session.err"; RC=$?
+  check "$engine resumes at xhigh when requested" \
+    '[ "$RC" = 0 ] && sed -n 2p "$args" | grep -qF -- "${flag}xhigh "'
+  check "$engine records xhigh on the repair turn" '[ "$RC" = 0 ] && grep -qx xhigh "$FIX/pkt/turns/2/session/effort"'
+  xrun env CFASTLANE_REPAIR_XHIGH= sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2> "$FIX/session.err"; RC=$?
+  check "$engine resumes at high with the switch empty after an xhigh turn" \
+    '[ "$RC" = 0 ] && sed -n 3p "$args" | grep -qF -- "${flag}high " && grep -qx high "$FIX/pkt/turns/3/session/effort"'
+  xrun env CFASTLANE_REPAIR_XHIGH=yes sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2> "$FIX/session.err"; RC=$?
+  check "$engine refuses a bad repair effort value without starting a unit" \
+    '[ "$RC" = 2 ] && grep -qF "must be unset, empty or 1" "$FIX/session.err" &&
+     [ "$(wc -l < "$FIX/launches")" = 3 ] && [ ! -e "$FIX/pkt/turns/4" ]'
+  launches_before=$(wc -l < "$FIX/launches")
+  rejected_turn=$((launches_before + 1))
+  xrun env CFASTLANE_REPAIR_XHIGH=1 sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2> "$FIX/session.err"; RC=$?
+  check "$engine refuses another xhigh resume and identifies turn 2" \
+    '[ "$RC" = 2 ] && grep -qF "xhigh was already used on turn 2" "$FIX/session.err" &&
+     [ "$(wc -l < "$FIX/launches")" = "$launches_before" ] && [ ! -e "$FIX/pkt/turns/$rejected_turn" ]'
+done
 
 echo "seat switch"
 new_fix

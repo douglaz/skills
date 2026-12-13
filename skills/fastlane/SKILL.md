@@ -126,8 +126,10 @@ writes an exit file and guards the host and the lane:
    - The handoff file codex writes.
 
    Put every failure from the same live run into one task. Fixing them one by one costs a deploy each.
-2. **Implement.** Run `scripts/implement.sh <worktree> iN/task.md iN/impl <unit>`. That is codex gpt-6.2-sol, effort
-   exactly high, in the worktree.
+2. **Implement.** Hand any edit spanning more than one section, and any other edit beyond a one-line fix,
+   to codex through `scripts/implement.sh <worktree> iN/task.md iN/impl <unit>`. The manager may make a one-line
+   fix by hand and take it through the same review, commit and live-test loop. The launcher runs
+   codex gpt-6.2-sol, effort exactly high, in the worktree.
    - For quota balancing, `FASTLANE_IMPL_ENGINE=claude` runs Opus (`claude-opus-5-5`, effort high, `claude -p`)
      under the same unit, prompt and timeout instead. It is off by default; any other value is refused.
    - Codex edits and compiles what gets deployed. It doesn't commit, push, deploy or write the tracker, and it doesn't
@@ -273,7 +275,8 @@ halt before the next iteration and bring the owner a proposal.
 - There is no deploy and no live test.
 - Running and fixing model checks, proofs, linters and other gates is suspended like tests until the writing is
   done, except for checks the task requires. Writing a formal model or proof that the scope asks for is part of the writing.
-- The loop is task → codex writes → opus, sol and available grok and neon read the text → judge → commit.
+- The loop is task → codex writes or the manager makes a one-line fix → opus, sol and available grok and
+  neon read the text → judge → commit.
 - Readers look for contradictions, unmet scope, ambiguity an implementer would trip on, and claims the text doesn't
   support.
 - Done means the owner's scope is fully written and no reader raises a verified P0/P1. Then the suspended checks come
@@ -361,7 +364,9 @@ P0/P1 keeps its own priority with `review-preexisting` for older defects or `rev
 | neon (when available) | `gemini-4-neon-high` | `agy -p --output-format json` through `scripts/neon.py`, 8G, made a reader per run with `--settings` (Default agent mode; commands, file writes and MCP denied: headless agy otherwise starts in Auto mode, which edits and runs commands), never skipping its permissions, reading what the other seats read with no setting needed, except that its settings also enforce the no-read list: agy denies reading every hidden `~/.*` entry but the installed skills (`~/.claude/skills` and where its entries link), the worktree and the brief's lane folder, and where links in those entries lead outside home (rules `neon.py` writes in the seat's unit to `neon-settings.json`); internal mode requires exactly agy 1.5.27 before probing. Only the internal reader uses `always-proceed`, which lets it search the web and lets agy's generic tools run unasked. The internal reader also denies URL fetch, download, execution and privilege escalation. Probes and external readers use Default permissions and cannot search. External mode has no version check. In external mode the probe and reader each start in a fresh empty folder under `/tmp` and record its path in their output directory. Neon is reported missing if Git finds a repository at its workspace. The wrapper removes the workspace and records the result when the seat ends or the workspace is refused. The reader accesses the worktree by path and adds the lane folder with `--add-dir` only if it neither contains nor sits inside the worktree (checked on agy 1.5.27); a default seat, left out by a `FASTLANE_SEATS` list or `review.sh` seats that omit it (the panel's `--neon` adds it back); probed, reported missing and waited on like grok, never counted toward the two of opus, astra and sol; an empty response is a failed seat, and `neon/denied-actions` records what agy refused |
 
 - Override a model with the `FASTLANE_*_MODEL` variables the scripts list.
-- Every seat runs at effort high, never xhigh, grok included.
+- Readers run at effort high, grok included.
+- `FASTLANE_REPAIR_XHIGH=1 scripts/implement.sh ...` runs a repair task at effort xhigh and
+  records it in `OUT_DIR/effort`. The manager limits this exception to one task per stage.
 - Grok runs with `--no-auto-update --model grok-4.7 --effort high --output-format plain --always-approve
   --sandbox off --no-subagents --no-memory --disable-web-search
   --disallowed-tools "search_replace,write,search_tool,use_tool" --tools "read_file,grep,list_dir"`.

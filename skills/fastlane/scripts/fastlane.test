@@ -13,6 +13,7 @@ OUTSIDE_BRIEF=
 trap 'rm -rf "$WORK"; if [[ -n "$OUTSIDE_BRIEF" ]]; then rm -rf "$OUTSIDE_BRIEF"; fi' EXIT
 PASS=0; FAIL=0
 unset FASTLANE_SEATS  # the default seats unless a check sets the switch
+unset FASTLANE_REPAIR_XHIGH
 
 mkdir -p "$WORK/bin" "$WORK/home"
 export HOME="$WORK/home"
@@ -58,6 +59,13 @@ for a in "$@"; do
     StandardOutput=file:*) out=${a#StandardOutput=file:} ;;
   esac
 done
+if [ -n "${FASTLANE_FIXTURE_MODEL:-}" ]; then
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "$FASTLANE_FIXTURE_MODEL" ]; then exec "$@"; fi
+    shift
+  done
+  exit 99
+fi
 case $unit in *-grok-probe|*-neon-probe)
   d=$(dirname "$out") word=GROK_OK
   case $unit in *-neon-probe) word=NEON_OK ;; esac
@@ -111,10 +119,16 @@ cat > "$WORK/bin/df" <<'STUB'
 #!/usr/bin/env bash
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfake 999999999 1 %s 1%% /\n' "$(cat "$FIX/free-kb")"
 STUB
-for tool in codex claude grok; do
-  printf '#!/bin/sh\nexit 99\n' > "$WORK/bin/$tool"
+for tool in codex claude; do
+  cat > "$WORK/bin/$tool" <<'STUB'
+#!/bin/sh
+[ -n "${FASTLANE_IMPL_ARGV_LOG:-}" ] || exit 99
+printf '%s\n' "$@" > "$FASTLANE_IMPL_ARGV_LOG"
+STUB
   chmod +x "$WORK/bin/$tool"
 done
+printf '#!/bin/sh\nexit 99\n' > "$WORK/bin/grok"
+chmod +x "$WORK/bin/grok"
 cat > "$WORK/bin/agy" <<'STUB'
 #!/bin/sh
 [ "$#" = 1 ] && [ "$1" = --version ] || exit 99
@@ -1004,6 +1018,34 @@ check "the Claude implementer gets the same prompt, tests-back line included" \
   '[[ "$CLAUDE_RUN" == *"Tests are back: run, fix, edit or add tests only as the task file says."*"Leave something undone only for a named obstacle"* ]]' "$CLAUDE_RUN"
 check "the Claude implementer is told to follow the project's AGENTS.md, which codex reads itself" \
   '[[ "$CLAUDE_RUN" == *"Read and follow every AGENTS.md from the repository root down to $FIX/lane."* && "$CODEX_RUN" != *"AGENTS.md"* ]]' "$CLAUDE_RUN"
+for engine in codex claude; do
+  for mode in default empty repair; do
+    new_fix
+    echo task > "$FIX/lane/i1/task.md"
+    effort=high; repair_switch=()
+    case $mode in
+      empty) repair_switch=(FASTLANE_REPAIR_XHIGH=) ;;
+      repair) effort=xhigh; repair_switch=(FASTLANE_REPAIR_XHIGH=1) ;;
+    esac
+    env FASTLANE_FIXTURE_MODEL="$WORK/bin/$engine" FASTLANE_IMPL_ARGV_LOG="$FIX/impl-argv" \
+      FASTLANE_IMPL_ENGINE="$engine" "${repair_switch[@]}" \
+      "$HERE/implement.sh" "$FIX/lane" "$FIX/lane/i1/task.md" "$FIX/lane/i1/impl" fl-i1-effort > "$FIX/launch.out" 2>&1; rc=$?
+    case $engine in
+      codex) option=-c; expected="model_reasoning_effort=$effort" ;;
+      claude) option=--effort; expected=$effort ;;
+    esac
+    check "$engine implementer passes $effort for $mode effort" \
+      '[ "$rc" = 0 ] && grep -A1 -Fx -- "$option" "$FIX/impl-argv" | grep -Fxq -- "$expected"' "rc $rc: $(cat "$FIX/launch.out")"
+    check "$engine implementer records $effort for $mode effort" \
+      '[ "$rc" = 0 ] && grep -Fxq "$effort" "$FIX/lane/i1/impl/effort"' "rc $rc: $(cat "$FIX/launch.out")"
+  done
+done
+new_fix
+echo task > "$FIX/lane/i1/task.md"
+env FASTLANE_REPAIR_XHIGH=yes "$HERE/implement.sh" "$FIX/lane" "$FIX/lane/i1/task.md" "$FIX/lane/i1/impl" fl-i1-effort > "$FIX/launch.out" 2>&1; rc=$?
+check "the implementer refuses a bad repair effort value without starting a unit" \
+  '[ "$rc" = 2 ] && grep -qF "must be unset, empty or 1" "$FIX/launch.out" &&
+   [ ! -s "$FIX/runs" ] && [ ! -e "$FIX/lane/i1/impl" ]' "rc $rc: $(cat "$FIX/launch.out")"
 check "the codex implementer sees a deadline two hours after launch, including time waiting on the lane lock" \
   '[[ "$CODEX_RUN" == *"timeout 7200 "*"This turn is stopped at 2026-01-01T02:00:30Z, 7200 seconds after it started"* ]]' "$CODEX_RUN"
 check "the Claude implementer sees a deadline from its override after the next launch" \
