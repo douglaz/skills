@@ -501,6 +501,22 @@ with tempfile.TemporaryDirectory() as t:
     check('excluding a Claude session by its alternate hardlink excludes child calls',
           p.returncode == 0 and not any(r['ts'] == fable_child_ts for r in excluded))
 
+    run = t / 'demo-m1'
+    (run / 'runs').mkdir(parents=True)
+    (run / 'runs/log.md').touch()
+    state = t / '.local/state/demo-m1'
+    state.mkdir(parents=True)
+    (state / 'state.txt').write_text('2026-10-20T10:00:00Z demo-m1 build: unit demo-m1-build, ...\n'
+                                     '2026-10-20T11:00:00Z demo-m1 maint: unit demo-m1-maint, ...\n')
+    jl(codex / 'rollout-steps.jsonl', [meta('steps', str(run / 'repo/src')), ctx,
+        rec('build-call', '2026-10-20T10:05:00Z', 500, 0, 10),
+        rec('maint-call', '2026-10-20T11:05:00Z', 600, 0, 20)])
+    subprocess.run(cmd, env=dict(env, HOME=str(t)), check=True, capture_output=True)
+    with (out / 'ledger.csv').open() as source:
+        check('a nested run cwd follows step changes by call time',
+              sorted((r['role'], r['run'], r.get('step')) for r in csv.DictReader(source) if r['session'] == 'steps')
+              == [('run', 'demo-m1', 'build'), ('run', 'demo-m1', 'maint')])
+
     # the default output dir follows the laptop's /var/tmp layout, and falls back to /var/tmp elsewhere
     sys.dont_write_bytecode = True  # no __pycache__ beside the script
     sys.path.insert(0, str(HERE))

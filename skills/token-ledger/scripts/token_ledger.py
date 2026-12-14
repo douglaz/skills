@@ -578,7 +578,39 @@ def weight(c):
 
 # ---------- ledger ----------
 
+def milestone(cwd, project):
+    """Find a run and its launch times once per working directory."""
+    if not cwd:
+        return None
+    path = Path(cwd).resolve()
+    for folder in (path, *path.parents):
+        if project not in str(folder).lower():
+            break
+        if not (folder / 'runs/log.md').is_file():
+            continue
+        launches = []
+        state = Path.home() / '.local/state' / folder.name / 'state.txt'
+        try:
+            with state.open(encoding='utf-8', errors='replace') as lines:
+                for line in lines:
+                    fields = line.split(maxsplit=3)
+                    if len(fields) < 3 or fields[1] != folder.name or not fields[2].endswith(':'):
+                        continue
+                    start = parse_ts(fields[0])
+                    if start:
+                        launches.append((start, fields[2][:-1]))
+        except OSError:
+            pass
+        if not launches:
+            units = [p.name[5:] for p in folder.glob('unit-*') if p.is_dir()]
+            if len(units) == 1:
+                launches.append((dt.datetime.min.replace(tzinfo=dt.timezone.utc), units[0]))
+        return folder.name, sorted(launches, key=lambda item: item[0])
+    return None
+
+
 def build(o, lanes):
+    milestones = {}
     prices = json.load(open(o.prices, encoding='utf-8'))
     files, msgs = scan_claude(o, lanes)
     sessions, calls, maybe = scan_codex(o, lanes)
@@ -729,6 +761,15 @@ def build(o, lanes):
         bead = runs[run]['bead'] if run else '' if role == 'assistant (codex)' else \
             bead_from(s['first'], s['cwd']) if role == 'assistant subagent (codex)' else bead_from(s['first'], root['first'], s['cwd'])
         how = how if run else ('id in prompt or dir name' if bead else how)
+        cwd = s['cwd']
+        if cwd not in milestones:
+            milestones[cwd] = milestone(cwd, o.key)
+        step = ''
+        if milestones[cwd]:
+            run, launches = milestones[cwd]
+            role, seat, how = 'run', '', 'run directory'
+            when = parse_ts(ts)
+            step = next((name for start, name in reversed(launches) if start <= when), 'unknown')
         # input_tokens includes the cached and cache-write parts (cache writes were 0 in every rollout seen so far)
         i, ca, cw = (u.get(k, 0) or 0 for k in ('input_tokens', 'cached_input_tokens', 'cache_write_input_tokens'))
         c = dict(input_uncached=i - ca - cw, cache_write_5m=0, cache_write_1h=0, cache_write_untiered=cw, cache_read=ca,
@@ -738,7 +779,7 @@ def build(o, lanes):
         notes['home ' + home_of(s['cwd'])] += bool(home_of(s['cwd']))
         ledger.append(dict(provider='codex', model=model, role=role,
                            seat=seat or (seat_of(model) if 'rloop' in role or role == 'panel reader' else ''),
-                           run=run, bead=bead or 'unattributed', attribution=how, day=utc_day(ts), ts=ts, session=sid,
+                           run=run, step=step, bead=bead or 'unattributed', attribution=how, day=utc_day(ts), ts=ts, session=sid,
                            **c, fast=0, long_context=int(long), weight=weight(c), usd=usd, effort=effort))
     return ledger, runs, mains, counted, maybe, notes, prices
 
@@ -804,7 +845,7 @@ def usage_gaps(ledger):
 
 def report(o, ledger, runs, mains, counted, maybe, notes, prices, neon):
     o.out.mkdir(parents=True, exist_ok=True)
-    write_csv(o.out / 'ledger.csv', COLS, [[L[k] if L[k] is not None else '' for k in COLS] for L in ledger])
+    write_csv(o.out / 'ledger.csv', COLS + ['step'], [[L[k] for k in COLS] + [L.get('step', '')] for L in ledger])
     views = {'by_provider_model.csv': (['provider', 'model'], lambda L: (L['provider'], L['model'])),
              'by_role.csv': (['provider', 'role', 'seat'], lambda L: (L['provider'], L['role'], L['seat'])),
              'by_day.csv': (['day', 'provider'], lambda L: (L['day'], L['provider'])),

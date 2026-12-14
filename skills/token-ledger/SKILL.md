@@ -3,8 +3,7 @@ name: token-ledger
 description: >-
   Report Claude Code and Codex project token use and estimated API list cost by period, provider,
   model, role, bead or Run. Use for reviewer costs, expensive work, project comparisons, "an
-  accounting of tokens", "where did the tokens go?" or "if we used the API". Use cfastlane's meter
-  for one packet.
+  accounting of tokens", "where did the tokens go?" or "if we used the API". Include milestone runs by step.
 argument-hint: "<project> [--since YYYY-MM-DD] [--until YYYY-MM-DD]"
 ---
 
@@ -92,6 +91,13 @@ hand.
   organised machine.
 
 ## Roles and attribution
+
+A Codex call inside a project folder containing `runs/log.md` gets the `run`
+role. As with repository discovery, the path to that folder must match the project key.
+The ledger records the folder name in `run` and the latest step started by the call's
+timestamp in `step`. This follows resumed sessions across steps. Keep the launch history
+in `~/.local/state/NAME/state.txt`. Without it, a single `unit-STEP` identifies the step.
+Ambiguous or missing steps show as `unknown`. The run total still includes these calls.
 
 The ledger finds cfastlane `packet-*` records in matching `*-manager` directories under `/var/tmp`,
 `/var/tmp/compressed` and `/var/tmp/fast`. The worktree in a packet's `config.json` must match the
