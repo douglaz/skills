@@ -62,9 +62,9 @@ the same PR:
    **And when it does appear it approves the tree the bot read, which is not always the
    tip.** The reaction has a timestamp and no SHA, so after a force-push a surviving `+1`
    from the previous head looks identical to a fresh one — and GitHub allows one reaction
-   per user per item, so the bot cannot refresh it even if it wanted to. Treat `eyes` as
-   evidence a round is *running* and `+1` as evidence of nothing; § 7 has the check that
-   establishes which tree was read.
+   per user per item, so the bot cannot refresh it even if it wanted to. Treat `+1` as evidence
+   of nothing. An `eyes` reaction records when a round started. See § 7 for how `bot-gate`
+   checks the reaction timestamp and uses the wrapper to identify which tree the bot read.
 
 2. **Pull-request review** with `state: COMMENTED` — usually just boilerplate:
 
@@ -624,8 +624,7 @@ For each finding:
 
 ### 7. Decide based on the wrapper, not on time
 
-Merge when the **wrapper**-based check passes — the reaction is corroboration, never the
-condition:
+Merge when the **wrapper**-based check passes. A `+1` reaction can corroborate the wrapper.
 
 - The codex bot has finished **this** round on **this** head. The reaction carries no
   SHA, only a timestamp, so it cannot establish that by itself; the review wrapper carries
@@ -646,7 +645,7 @@ condition:
          | select(.commit_id==$tip)
          | select((.submitted_at // "") != "" and (.body // "") != "")] | last | .submitted_at'
   # (an empty body is a thread reply, not a round; see channel 2)
-  # the +1 specifically — not `eyes`, which means the round is still running
+  # Read the +1 timestamp. bot-gate checks eyes against the latest wrapper for the current tip.
   gh api repos/<owner>/<repo>/issues/<N>/reactions \
     --jq '.[] | select(.user.login=="chatgpt-codex-connector[bot]" and .user.type=="Bot")
           | select(.content=="+1") | .created_at'
@@ -877,7 +876,11 @@ condition:
 
 Don't merge when:
 
-- Codex bot reaction is `eyes` (still reviewing), even if CI is green. Use the watch in § 5.
+- The Codex bot's `eyes` reaction is newer than the latest wrapper for the current tip,
+  indicating a round is still running. `bot-gate` blocks even if CI is green. It also
+  blocks for timestamps in the same second or timestamps it cannot compare. An `eyes`
+  that predates that wrapper can remain after a finished round and does not block on its
+  own. Use the watch in § 5.
 - Codex bot has unaddressed line comments (`P0`/`P1`/`P2`/`P3`) referencing the current head.
   A comment answered under the severity policy and resolved counts as addressed.
 - A codex finding comment (channel 6) is not hidden — see § 6.
