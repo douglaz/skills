@@ -491,6 +491,11 @@ current setups, with fallback to the legacy `~/.agents/skills` layout when
 that is the only Codex skills directory present. Use `--target claude` or
 `--target codex` to install into only one tool.
 
+Retired workflows (`cfastlane`, `fastlane`, `delegate-to-manager`,
+`multi-reviewer-loop` and `multi-reviewer-loop-delegating-edits`) stay in the repo,
+because current tools run scripts from their folders in the clone, but an all-skill
+install or update no longer links them. Name one explicitly to install it.
+
 Installer-managed symlinks whose source no longer exists in the repo (a skill
 renamed or removed upstream, such as `codex-review-loop` →
 `multi-reviewer-loop`) are pruned on every install. Only dangling links pointing

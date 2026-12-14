@@ -88,6 +88,18 @@ case "$target" in
     ;;
 esac
 
+# Retired workflows stay in the repo because other skills still run their scripts from
+# the clone, but an all-skill install or update no longer links them. Naming one
+# explicitly still installs it.
+retired_skill() {
+  case "$1" in
+    cfastlane|fastlane|delegate-to-manager|multi-reviewer-loop|multi-reviewer-loop-delegating-edits)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 # Discover available skills in the repo
 discover_skills() {
   local base="$1" d
@@ -95,6 +107,7 @@ discover_skills() {
   for d in "$base"/skills/*/; do
     # Matches .gitignore: eval-creator `*-workspace` scaffolds are not skills.
     [[ ${d%/} == *-workspace ]] && continue
+    retired_skill "$(basename "$d")" && continue
     [[ -f "$d/SKILL.md" ]] && found+=("$(basename "$d")")
   done
   printf '%s\n' "${found[@]}"

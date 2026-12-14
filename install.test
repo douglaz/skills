@@ -390,6 +390,26 @@ elif [[ -L "$b/home/.claude/skills/eval-workspace" || -L "$b/codexhome/skills/ev
   fail "$t" "ignored eval-workspace was installed"
 else pass "$t"; fi
 
+t="all-skill install skips retired workflows; an explicit name still installs one"
+b=$(new_repo_fixture)
+out=$(run "$b" --target both); rc=$?
+retired_failures=""
+for s in cfastlane fastlane delegate-to-manager multi-reviewer-loop multi-reviewer-loop-delegating-edits; do
+  [[ -d "$b/clone/skills/$s" ]] || retired_failures+="$s missing from the clone; "
+  gone "$b/home/.claude/skills/$s" || retired_failures+="Claude $s linked; "
+  gone "$b/codexhome/skills/$s" || retired_failures+="Codex $s linked; "
+done
+if [[ $rc -ne 0 ]]; then fail "$t" "all-skill install exited $rc: $out"
+elif [[ -n "$retired_failures" ]]; then fail "$t" "$retired_failures"
+elif [[ ! -L "$b/home/.claude/skills/pr-with-codex-bot-review" || ! -L "$b/codexhome/skills/beads-jsonl-path" ]]; then
+  fail "$t" "a current skill was not installed"
+else
+  run "$b" --target claude fastlane >/dev/null; rc=$?
+  if [[ $rc -ne 0 || ! -L "$b/home/.claude/skills/fastlane" ]]; then
+    fail "$t" "explicit fastlane request did not install it (exit $rc)"
+  else pass "$t"; fi
+fi
+
 # The all-skill install discovers the supervisor without provisioning its machine-local fleet.
 t="install leaves an absent session-supervisor fleet file absent"
 b=$(new_repo_fixture)
