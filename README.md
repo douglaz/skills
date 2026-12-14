@@ -486,9 +486,10 @@ cd skills
 
 By default, `install.sh` clones this repo into
 `~/.local/share/douglaz-skills` and installs skills into both
-`~/.claude/skills` and Codex. Codex installs go to `~/.codex/skills` on
-current setups, with fallback to the legacy `~/.agents/skills` layout when
-that is the only Codex skills directory present. Use `--target claude` or
+`~/.claude/skills` and Codex. Codex gets individual skill links under both
+`${CODEX_HOME:-~/.codex}/skills` and `~/.agents/skills/douglaz-skills`. An upgrade replaces
+the old collection link only when it points to this install's skills directory.
+Use `--target claude` or
 `--target codex` to install into only one tool.
 
 Retired workflows (`cfastlane`, `fastlane`, `delegate-to-manager`,

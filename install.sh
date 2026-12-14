@@ -9,7 +9,7 @@ REPO_URL="https://github.com/douglaz/skills.git"
 DEFAULT_INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/douglaz-skills"
 CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
 DEFAULT_CODEX_SKILLS_DIR="${CODEX_HOME:-$HOME/.codex}/skills"
-LEGACY_CODEX_SKILLS_DIR="$HOME/.agents/skills"
+COLLECTION="$HOME/.agents/skills/douglaz-skills"
 ORIGINAL_ARGS=("$@")
 SCRIPT_PATH=""
 SCRIPT_CKSUM=""
@@ -67,18 +67,24 @@ case "$target" in
   claude)
     target_dirs=("$CLAUDE_SKILLS_DIR")
     ;;
-  codex)
-    if [[ -d "$DEFAULT_CODEX_SKILLS_DIR" || ! -d "$LEGACY_CODEX_SKILLS_DIR" ]]; then
-      target_dirs=("$DEFAULT_CODEX_SKILLS_DIR")
-    else
-      target_dirs=("$LEGACY_CODEX_SKILLS_DIR")
+  codex|both)
+    target_dirs=("$DEFAULT_CODEX_SKILLS_DIR")
+    if [[ $target == both ]]; then
+      target_dirs=("$CLAUDE_SKILLS_DIR" "${target_dirs[@]}")
     fi
-    ;;
-  both)
-    if [[ -d "$DEFAULT_CODEX_SKILLS_DIR" || ! -d "$LEGACY_CODEX_SKILLS_DIR" ]]; then
-      target_dirs=("$CLAUDE_SKILLS_DIR" "$DEFAULT_CODEX_SKILLS_DIR")
+    # Never install or uninstall through a collection link. Only migrate our own.
+    if [[ -L $COLLECTION ]]; then
+      if [[ $(readlink "$COLLECTION") == "$install_dir/skills" ]]; then
+        if $uninstall; then
+          rm -- "$COLLECTION"
+        else
+          target_dirs+=("$COLLECTION")
+        fi
+      else
+        echo "Leaving unrelated symlink at $COLLECTION" >&2
+      fi
     else
-      target_dirs=("$CLAUDE_SKILLS_DIR" "$LEGACY_CODEX_SKILLS_DIR")
+      target_dirs+=("$COLLECTION")
     fi
     ;;
   *)
@@ -470,6 +476,10 @@ backup_stamp=$(date -u +%Y%m%dT%H%M%SZ)
 
 # Ensure target directories exist
 for target_dir in "${target_dirs[@]}"; do
+  if [[ $target_dir == "$COLLECTION" && -L $target_dir ]]; then
+    [[ $(readlink "$target_dir") == "$install_dir/skills" ]] || exit 1
+    rm -- "$target_dir"
+  fi
   mkdir -p "$target_dir"
 done
 
