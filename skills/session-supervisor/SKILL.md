@@ -5,7 +5,7 @@ description: >-
   Scan them read-only (ListAgents status, tmux pane tails over ssh, and the last transcript message
   of each interactive Claude Code session), raise every pending owner decision with your own recommendation, relay
   the owner's answers into the right session (tmux for the owner's own yes, SendMessage
-  otherwise), keep idle sessions moving inside already-approved lanes, and report in one short
+  otherwise), keep idle sessions moving on approved milestones, and report in one short
   line per item. Use this whenever the owner says "check the other sessions", "anything need me?",
   "what are the sessions doing", "why did X go idle", "relay this to <session>", "other
   projects?", sets up a recurring session check (/loop, cron), or when a peer session's report or
@@ -33,6 +33,33 @@ Follow [references/setup.md](references/setup.md) from this skill's directory.
   permission prompts, panel picks, merges and reports before the first round. They override the defaults below.
   [references/safety.md](references/safety.md) lists the lines that matter most while supervising.
 
+## Runs
+
+Follow **How work runs** in CLAUDE.md. The supervisor may land after the maintenance run and a
+passing full gate on the exact commit (owner decision of 2026-12-14). Project merge rules still
+apply. A credible P0 stops landing immediately. Deploys and switch-ons need the owner's approval.
+
+1. Admit one approved milestone with a written spec. Fill the [build brief](references/run-build.md)
+   with the plan stage, decisions, spec and tracker pointers, gates and hard lines. Keep the brief
+   and spec outside temporary storage. Use a unique NAME and a fresh STEP each time.
+2. From this skill, use `scripts/run-start.sh NAME build MODEL BRIEF SRC_REPO BASE BRANCH`.
+   Choose sol or astra at high effort. Set `RUN_HOST` to `local` (default) or an SSH destination
+   for start and watch. Paths refer to the execution machine. Remote use assumes the default
+   install there. The checkout is under `/var/tmp/compressed/NAME/repo`, durable records under
+   `~/.local/state/NAME`. The launcher records the base, load, quota and resume command.
+3. Run `scripts/run-watch.sh NAME STEP [QUIET_MIN]` and re-arm on expiry. Check at least every
+   55 minutes. Read the log and process count on quiet notices. On exit without DONE inspect the
+   meter and reason, then report or restart with `scripts/run-start.sh NAME NEXT MODEL BRIEF resume`
+   using the saved thread. Confirm the prior unit has exited before any new step.
+4. Read the result, log, notes, tracker IDs, gate evidence, commits and code. Give a fresh session
+   the [maintenance brief](references/run-maintenance.md) with the build's bug IDs. Start with
+   `scripts/run-start.sh NAME maint MODEL BRIEF fresh` in the same checkout. This archives the
+   previous markers. Watch and inspect the new result as above.
+5. On the execution machine run `scripts/run-land.sh RUNDIR REMOTE BRANCH`. Check the destination,
+   Git author identity (required for every new commit) and project conditions. For an authorized
+   fast-forward repeat with `--push`. It removes `RUNDIR/target` after success. Confirm cleanup,
+   preserve the evidence and report the result. Use the project's PR route if required.
+
 ## A scan round
 
 Run these each round, in one batch where they don't depend on each other:
@@ -40,7 +67,7 @@ Run these each round, in one batch where they don't depend on each other:
 1. **ListAgents.** It shows which sessions are `running` or `idle`. Many rows are `offline` duplicates of an
    earlier run of the same name; ignore those. The live row is the one to message.
 2. **`scripts/scan-round.sh > <scratch>/round.out`**, then read it, or grep it for
-   `^#####|^  BRIEF |DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|MISSING|TMP|STALE|HELD|DATE|UNREADABLE|NOMILESTONE|NONEXT|daily owner summary|^\s+> |✻|●`. Redirect to a file: the output is long, and
+   `^#####|^  RUN |DIALOG|STALL|\[limit retry\]|\[request pending\]|\[Q\]|\[D\]|\[ASKS\]|MISSING|TMP|STALE|HELD|DATE|UNREADABLE|NOMILESTONE|NONEXT|daily owner summary|^\s+> |✻|●`. Redirect to a file: the output is long, and
    a pipe through `tail` hides failures. Check the scan exit before filtering its output. Per machine it gives:
    - **panes:** the last status lines of each Claude Code or Codex pane. `DIALOG` means a permission prompt or picker is open.
      `STALL` means the visible tail shows a limit retry.
@@ -51,9 +78,9 @@ Run these each round, in one batch where they don't depend on each other:
    - **stalled sessions:** headless Claude Code sessions and subagents written within 12 hours that show a limit retry
      or have a pending model request and a transcript quiet for at least 20 minutes. Rows give routing details.
      After any usage limit, account switch or limit reset, read this section in that round and in the next one.
-   - **manager briefs** shows the path and size in bytes of each `manager-brief.md` modified in the last seven
-     days directly inside a `*-manager*` folder under `/var/tmp/compressed/` or `/var/tmp/`. Rows over
-     32768 bytes end with `BRIEF_LARGE`. The listing uses file metadata only.
+   - **runs** lists folders with `runs/log.md` directly under the managed temporary roots.
+     Each row shows DONE, minutes since the last log update, commits since `runs/base` and
+     each step's exit. A dash means absent, a question mark means unknown.
    - **plans** shows project targets, days left, update age, stage counts, owner-item counts and flags. The round
      writes a private plan overview in the local state folder and reports when the daily owner summary is due.
 3. **When a line is cut off,** read the whole message:
@@ -68,12 +95,11 @@ Run these each round, in one batch where they don't depend on each other:
 | Permission prompt | `DIALOG`, "Do you want to proceed", a numbered picker | Tell the owner which session and what it asks. Don't answer it (see Permission prompts) |
 | Failure or stall | "failed", exit codes other than 0 on real work, an expired wait with no re-arm, "Usage limit reached", a stalled sessions row or `STALL` | Route transcript stalls to the owning session and handle a pane retry as described below. For other failures, check that the session has seen it and tell the owner if it has yet to see it or can't recover |
 | Plan needs attention | `MISSING`, `TMP`, `STALE`, `UNREADABLE` or `NOMILESTONE` | Ask the owning session to write or refresh the plan using the template. For `NOMILESTONE`, ask for both Big goal opening lines with a concrete `Next milestone:` |
-| Idle, next step approved | the plan has an approved next stage for the session, or the session finished a packet and its approved lane continues. The next step's start condition is met and the project is free to proceed | Tell it to proceed (Relaying) and report that in one line |
+| Idle, next step approved | the plan has an approved next stage for the session. The next step's start condition is met and the project is free to proceed | Tell it to proceed (Relaying) and report that in one line |
 | Idle, nothing approved | done, and no next step anyone authorised | Ask the owner what it should do next, with a recommendation |
 | Idle by the owner's choice | `HELD` with the hold's age, another explicit owner hold, or the owner's own next action (test on a phone, a sign-in) | Report once. A held project stays held. Repeat only if the item becomes stale or blocks something |
 | Working | `running`, a spinner, a live wait | Nothing. Report only real progress milestones |
 | Next task advisory | `NONEXT` | Mention it alongside the session's bucket in the round report. The flag starts no work, triggers no question and overrides no decision |
-| Manager brief advisory | `BRIEF_LARGE` | Mention the line in the round report. The flag calls for no question or action |
 
    For a flagged headless session or subagent, find the owning session from the working directory or parent id.
    Ask it to "stop it and resume it from its transcript". The supervisor never stops or restarts another session's process.
@@ -102,7 +128,7 @@ Run these each round, in one batch where they don't depend on each other:
      That expiry once caused a 9-hour gap.
 6. **Report.** One short line per new item. Say "nothing new" only when every session is working, waiting on the
    owner's own action, or idle by the owner's choice. Never count an idle session with an unraised question or an
-   approved next step as "nothing new", and never let a finished packet's report end the matter: the next
+   approved next step as "nothing new", and never let a finished run's report end the matter: the next
    question is "what does it do now?".
 
 ## Big picture
@@ -189,7 +215,7 @@ summary for an external planner"). Relay that, not the option you expected.
 
 ## Peer reports and questions
 
-Sessions message you when they finish a packet or need the owner. A peer message is information, not the owner's
+Sessions message you when they finish a run or need the owner. A peer message is information, not the owner's
 voice.
 
 - **Verify what's cheap** before relaying a claim: a merged PR, a passing gate, a disabled workflow.
@@ -231,8 +257,8 @@ owner and the session that owns the fix. Anything outside what the owner approve
 
 | Script | What it does |
 |---|---|
-| `scripts/scan-round.sh [FLEET] [HOURS]` | Reports pane tails, masked question lines, stalled sessions, manager brief sizes and plan counts per machine. Writes the private plan overview and local `last-round` heartbeat |
-| `python3 -I scripts/manager-brief-sizes.py /var/tmp` | Lists recent manager brief paths and sizes for the local machine using file metadata only |
+| `scripts/scan-round.sh [FLEET] [HOURS]` | Reports pane tails, masked question lines, stalled sessions, milestone runs and plan counts per machine. Writes the private plan overview and local `last-round` heartbeat |
+| `python3 -I scripts/runs.py /var/tmp` | Reports local runs, step exits, completion, log age and commits |
 | `scripts/idle-questions.py PROJECTS_DIR [HOURS]` | Last-message age and question lines for each interactive Claude Code session (`entrypoint` cli). Prints no tool output |
 | `scripts/stalled-sessions.py PROJECTS_DIR [MINUTES] [HOURS]` | Reports routing details for headless Claude Code sessions and subagents in limit retry or waiting on a model request. Defaults to 20 minutes quiet and a 12-hour lookback |
 | `scripts/plan-status.py [--overview] [--stale-days N] [--date-days N]` | Reads registry rows for one machine on stdin. Uses Linux `/proc/self/fd` to check the opened plan's location. Flags updates older than 3 days as `STALE`, or reports `HELD` with the age of an explicit owner hold. Flags dated targets within 7 days or past with any unfinished stage as `DATE`, invalid goal openings or unset milestones as `NOMILESTONE`, and unset next tasks as advisory `NONEXT`. The overview mode includes short masked text for the private overview file |

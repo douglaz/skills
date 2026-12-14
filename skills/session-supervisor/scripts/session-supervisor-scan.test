@@ -328,106 +328,33 @@ stalled_section() {
   awk -v heading="##### $1: stalled sessions" '/^##### / { section = ($0 == heading) } section'
 }
 
-brief_section() {
-  awk -v heading="##### $1: manager briefs" '/^##### / { section = ($0 == heading) } section'
-}
-
-briefs="$WORK/local-briefs"
-remote_briefs="$WORK/remote-briefs"
-small="$briefs/compressed/small-manager-copy/manager-brief.md"
-duplicate="$briefs/small-manager-copy/manager-brief.md"
-extra="${small%/*}/handoff-brief.md"
-log="${small%/*}/brief-log.md"
-archive="${small%/*}/archived-brief.md"
-limit="$briefs/limit-manager/manager-brief.md"
-large="$remote_briefs/large-manager/manager-brief.md"
-old="$briefs/old-manager/manager-brief.md"
-ordinary="$briefs/ordinary/manager-brief.md"
-nested="$briefs/nesting-manager/subfolder/manager-brief.md"
-outside="$briefs/fast/outside-manager/manager-brief.md"
-for brief in "$small" "$extra" "$log" "$archive" "$limit" "$large" "$old" "$ordinary" "$nested" "$outside"; do
-  mkdir -p "$(dirname "$brief")"
-  printf 'BRIEF_CONTENT_FIXTURE\n' > "$brief"
+local_run="$WORK/local-briefs/compressed/demo"
+remote_run="$WORK/remote-briefs/remote-run"
+mkdir -p "$local_run"/{runs,unit-build,unit-maint} "$remote_run/runs"
+touch "$remote_run/runs/log.md"
+touch -d '17 minutes ago' "$local_run/runs/log.md"
+echo 'success exited 0' > "$local_run/unit-build/exit"
+git init -q "$local_run/repo"
+for message in base change; do
+  git -C "$local_run/repo" -c user.name=Fixture -c user.email=fixture commit -qm "$message" --allow-empty
 done
-# A hard link gives both paths the same device and inode, as a bind mount does.
-mkdir -p "${duplicate%/*}"
-ln -- "$small" "$duplicate"
-truncate -s 32768 "$limit"
-truncate -s 32769 "$large"
-touch -d '167 hours ago' "$small"
-touch -d '169 hours ago' "$old"
-
+git -C "$local_run/repo" rev-parse HEAD~ > "$local_run/runs/base"
+tip=$(git -C "$local_run/repo" rev-parse HEAD)
+echo "$tip" > "$local_run/runs/DONE"
+ln -s "$local_run" "$WORK/local-briefs/alias"
 printf 'local\nremote stalled@host.invalid\n' > "$fleet"
 scan_rc=0
 scan=$("$HERE/scan-round.sh") || scan_rc=$?
-local_brief_rows=$(brief_section local <<< "$scan")
-remote_brief_rows=$(brief_section remote <<< "$scan")
-if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=22 \"$small\"" <<< "$local_brief_rows"; then
-  pass 'the local round lists a recent small brief under compressed with its byte size'
+if [[ $scan_rc == 0 && $scan == *'##### local: runs'*"RUN \"$local_run\" DONE=$tip quiet=17m commits=1 build=[success exited 0] maint=[-]"* &&
+      $scan == *'##### remote: runs'*"RUN \"$remote_run\" DONE=- quiet=0m commits=?"* &&
+      $(grep -c '^  RUN ' <<< "$scan") == 2 ]]; then
+  pass 'round shows local and remote runs, pending steps and missing evidence'
 else
-  fail 'the local round lists a recent small brief under compressed with its byte size' "exit $scan_rc or brief row differs"
+  fail 'round shows local and remote runs' "exit $scan_rc: $(grep '^  RUN ' <<< "$scan")"
 fi
-if [[ $scan_rc -eq 0 && $local_brief_rows == *"$small"* && $local_brief_rows != *"$duplicate"* ]]; then
-  pass 'the round counts a brief reachable through both roots once'
-else
-  fail 'the round counts a brief reachable through both roots once' "exit $scan_rc or duplicate handling differs"
-fi
-if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=22 \"$extra\"" <<< "$local_brief_rows"; then
-  pass 'the round lists an additional brief in the same manager folder'
-else
-  fail 'the round lists an additional brief in the same manager folder' "exit $scan_rc or additional brief row differs"
-fi
-if [[ $scan_rc -eq 0 && $local_brief_rows == *"$small"* &&
-      $local_brief_rows != *"$log"* && $local_brief_rows != *"$archive"* ]]; then
-  pass 'the round omits brief logs and archives'
-else
-  fail 'the round omits brief logs and archives' "exit $scan_rc or a log or archive was listed"
-fi
-if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=32768 \"$limit\"" <<< "$local_brief_rows"; then
-  pass 'a brief at 32768 bytes in a legacy manager folder is listed without a flag'
-else
-  fail 'a brief at 32768 bytes in a legacy manager folder is listed without a flag' "exit $scan_rc or brief row differs"
-fi
-if [[ $scan_rc -eq 0 ]] && grep -Fxq "  BRIEF bytes=32769 \"$large\" BRIEF_LARGE" <<< "$remote_brief_rows" &&
-   [[ $(grep -c '^  BRIEF .* BRIEF_LARGE$' <<< "$scan") -eq 1 ]]; then
-  pass 'only the oversized brief is marked and it is listed on its remote machine'
-else
-  fail 'only the oversized brief is marked and it is listed on its remote machine' "exit $scan_rc or oversized brief flag differs"
-fi
-if [[ $scan_rc -eq 0 && $local_brief_rows != *"$old"* ]]; then
-  pass 'the round omits briefs modified more than seven days ago'
-else
-  fail 'the round omits briefs modified more than seven days ago' "exit $scan_rc or old brief was listed"
-fi
-if [[ $scan_rc -eq 0 && $local_brief_rows != *"$ordinary"* &&
-      $local_brief_rows != *"$nested"* && $local_brief_rows != *"$outside"* ]]; then
-  pass 'the round omits briefs outside direct manager folders under the two roots'
-else
-  fail 'the round omits briefs outside direct manager folders under the two roots' "exit $scan_rc or out-of-scope brief was listed"
-fi
-
-restricted_root="$WORK/restricted-briefs"
-restricted="$restricted_root/search-only-manager"
-known_brief="$restricted/manager-brief.md"
-mkdir -p "$restricted"
-printf 'BRIEF_CONTENT_FIXTURE\n' > "$known_brief"
-chmod u=x,go= "$restricted"
-if [[ -r $restricted ]]; then
-  printf '  skip the search-only brief fixture because directory read access is still available\n'
-else
-  restricted_rc=0
-  restricted_rows=$(python3 -I "$HERE/manager-brief-sizes.py" "$restricted_root" 2> "$WORK/restricted-briefs.err") || restricted_rc=$?
-  if [[ $restricted_rc -eq 1 && $restricted_rows == "  BRIEF bytes=22 \"$known_brief\"" ]] &&
-     grep -Fq "Cannot list \"$restricted\":" "$WORK/restricted-briefs.err"; then
-    pass 'a search-only manager folder still reports the known brief and flags incomplete discovery'
-  else
-    fail 'a search-only manager folder still reports the known brief and flags incomplete discovery' "exit $restricted_rc, rows: $restricted_rows"
-  fi
-fi
-chmod u+rwx "$restricted"
 
 race_rc=0
-race_rows=$(python3 -I - "$HERE/manager-brief-sizes.py" "$WORK/brief-races" <<'PY'
+race_rows=$(python3 -I - "$HERE/runs.py" "$WORK/brief-races" <<'PY'
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -446,7 +373,9 @@ outside_manager = outside / "outside-root-manager"
 for directory in (compressed, swapped, retained, outside_manager):
     directory.mkdir(parents=True)
 for directory in (retained, outside, outside_manager):
-    (directory / "manager-brief.md").write_text("x")
+    (directory / "runs").mkdir()
+    (directory / "runs/log.md").write_text("x")
+    (directory / "runs/base").write_text("1234567")
 
 
 class SwapAfterDirectoryCheck:
@@ -480,11 +409,11 @@ with patch.object(os, "scandir", swap_before_listing):
     sys.exit(scan(str(root)))
 PY
 ) || race_rc=$?
-if [[ $race_rc -eq 0 && $race_rows == *'/retained-manager/manager-brief.md'* &&
-      $race_rows != *'/swapped-manager/manager-brief.md'* && $race_rows != *'/outside-root-manager/manager-brief.md'* ]]; then
-  pass 'brief discovery stays in scope when a root or manager folder is replaced by a symlink'
+if [[ $race_rc -eq 0 && $race_rows == *'/retained-manager"'* &&
+      $race_rows != *'/swapped-manager"'* && $race_rows != *'/outside-root-manager"'* ]]; then
+  pass 'run discovery stays in scope across symlink replacements'
 else
-  fail 'brief discovery stays in scope when a root or manager folder is replaced by a symlink' "exit $race_rc or unexpected rows: $race_rows"
+  fail 'run discovery stays in scope across symlink replacements' "exit $race_rc or unexpected rows: $race_rows"
 fi
 
 for machine in local remote; do

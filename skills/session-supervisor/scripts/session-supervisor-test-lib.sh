@@ -111,7 +111,7 @@ esac
 SH
 cat > "$WORK/bin/timeout" <<'SH'
 #!/bin/sh
-# The local and fake-SSH round both send the brief scanner over stdin.
+# The local and fake-SSH round both send the runs scanner over stdin.
 if [ "$#" -eq 5 ] && [ "$2 $3 $4 $5" = 'python3 -I - /var/tmp' ]; then
   set -- "$1" "$2" "$3" "$4" "$SUPERVISOR_BRIEF_FIXTURE_ROOT"
 fi

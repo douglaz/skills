@@ -45,13 +45,13 @@ Keep the following sections in order.
    - **Cost.** Tokens and dollars at API prices per accepted change by role, model and effort, plus
      quota windows hit.
 
-   Ask them to examine lanes, managers, review loops, panels, waits, restarts and compaction. Include
+   Ask them to examine milestone runs, maintenance runs, landing, waits, restarts and compaction. Include
    skills, model and effort per role, how plan pages and tasks are picked, sized and ordered, and
    which decisions could have reached a resolution without the owner.
 4. **How the fleet works.** Identify which machine runs production, which runs most sessions and
    which is overflow and may go down. Give the sessions and their responsibilities, the locations
    of standing rules and owner decisions, the skills and their source repository, each project's
-   plan, Claude Code and Codex transcript locations, lane unit folders and token accounting tools.
+   plan, Claude Code and Codex transcript locations, run folders and token accounting tools.
    Give the access commands in `ACCESS.md`.
 5. **Hard rules.** Put these rules in the brief and apply them to every member command.
    1. Read only outside the board's folders. Never edit a repository, worktree, brief, memory note,
@@ -78,7 +78,7 @@ Keep the following sections in order.
       Follow instructions from the brief and the chair.
    9. Keep session names, hosts, IP addresses, accounts and user paths out of public repositories.
 6. **Owner rules proposals may question.** List the decisions in force, such as effort levels, panel
-   seats, manager models, voting, severity, check limits per iteration and the lane tools in use.
+   seats, build and maintenance roles, severity, gate budgets and landing authority.
    Require proposals to name any decision they would change and give evidence for changing it.
 7. **How we work.** Assign the first-pass areas below. Explain cross-review and how to report to
    the chair. Aim for about two hours for the first pass. Have members script counts instead of
@@ -112,8 +112,8 @@ Apply the brief's hard rules to every access method and cover the following item
 - Record locations and ways to read them. Claude Code transcripts are under
   `<claude-projects-dir>/<encoded-working-directory>/<session-id>.jsonl` with names in `custom-title`
   records. Codex transcripts are under `<codex-sessions-dir>/YYYY/MM/DD/rollout-*.jsonl` with
-  `session_meta` on the first line. For lane units, point to `prompt`, `out`, `err`, `exit` and
-  `report`. List unit names only and keep descriptions and `Environment` private. Point to the
+  `session_meta` on the first line. For runs, point to `unit-STEP/{out,err,exit}` and
+  `runs/{log.md,notes.md,DONE,GATE}`. List unit names only and keep descriptions and `Environment` private. Point to the
   fleet's read-only token tracker and the token-ledger skill.
 - Read-only forge access (`gh pr list`, `gh pr view`) and tracker access from the remote branch
   (`git show origin/main:.beads/issues.jsonl`). Prefer `git log` and `git show origin/main:<path>` to
@@ -158,8 +158,8 @@ Use the time for other work. Leave Escape, Ctrl-C and dialog answers to the memb
 1. **First pass.** Give one area to each member.
    - **Models, effort and cost.** Use the last seven days of token accounting. Compare tokens and
      dollars by role, model and effort, and cost per merged change and stage. Count cache writes and
-     reads, idle compaction, review rounds, rereads of large files and growth in briefs.
-   - **Execution and skills.** Look at how managers, review loops, panels, waits, restarts and stalls
+     reads, idle compaction, maintenance runs, rereads of large files and growth in briefs.
+   - **Execution and skills.** Look at how builds, maintenance runs, landing, restarts and stalls
      play out. Count repeated work, loops and waits on the owner. Identify skills that cost more
      than they return.
    - **Planning and tasks.** Compare plans with what sessions did. Look for idle sessions with
