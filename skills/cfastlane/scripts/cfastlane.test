@@ -1740,6 +1740,7 @@ assert b"b/src/b.txt" in patch.read_bytes()
 assert Path(second["verified_diff"]).read_bytes() == patch.read_bytes()
 delta = Path(second["delta"]).read_bytes()
 assert second["delta_sha256"] == hashlib.sha256(delta).hexdigest()
+assert second["delta_renderer_sha256"] == second["make_diff_sha256"]
 assert b"-reviewed\n+repair\n" in delta and b"src/b.txt" not in delta
 PY'
 sh "$HERE/review.sh" "$FIX/pkt" --out "$FIX/pkt/review-r2-retry" --tag p1-r2-retry --diff "$repair" sol > /dev/null; RC=$?
@@ -1752,6 +1753,7 @@ from pathlib import Path
 _, second, retry = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
 assert retry["number"] == 3 and retry["seats"] == ["sol"]
 assert retry["delta"] == second["delta"] and retry["delta_sha256"] == second["delta_sha256"]
+assert retry["delta_renderer_sha256"] == second["delta_renderer_sha256"]
 PY'
 close_candidate check
 check "a reviewed repair passes check over the whole packet" '[ "$RC" = 0 ] && close_preserved'
@@ -1759,6 +1761,61 @@ close_candidate commit
 check "a reviewed repair commits on top of the last candidate" \
   '[ "$RC" = 0 ] && cmp -s "$FIX/candidate-before" <(git -C "$FIX/wt" rev-parse HEAD^) &&
    cmp -s "$FIX/pkt/candidate" <(git -C "$FIX/wt" rev-parse HEAD)'
+
+echo "re-review patch presentation"
+for presentation in ordinary candidate-attributes; do
+  new_fix
+  seq 9 | sed 's/^/line /' > "$FIX/wt/src/a.txt"
+  G -C "$FIX/wt" commit -qam 'Prepare context fixture' || exit 1
+  git -C "$FIX/wt" rev-parse HEAD > "$FIX/pkt/base" || exit 1
+  sed -i '5c reviewed text' "$FIX/wt/src/a.txt" || exit 1
+  if [ "$presentation" = candidate-attributes ]; then
+    printf '* -diff\n' > "$FIX/wt/.gitattributes"
+    git -C "$FIX/wt" config diff.noprefix true || exit 1
+  fi
+  git -C "$FIX/wt" config diff.context 0 || exit 1
+  review_candidate || exit 1
+  G -C "$FIX/wt" add -A && G -C "$FIX/wt" commit -qm 'Keep the previous candidate' || exit 1
+  sed -i '5c repaired text' "$FIX/wt/src/a.txt" || exit 1
+  make_review_diff "$FIX/pkt/diff.patch" || exit 1
+  delta=$(sh "$HERE/review.sh" "$FIX/pkt" --out "$FIX/pkt/review-r2" --tag p1-r2 --prepare-delta) || exit 1
+  if [ "$presentation" = ordinary ]; then
+    "$WORK/fl/make-diff.sh" "$FIX/wt" HEAD "$FIX/full-from-previous.patch" > /dev/null || exit 1
+    check "an ordinary re-review delta is byte-identical to a full patch between the same trees" \
+      'cmp -s "$delta" "$FIX/full-from-previous.patch"'
+  else
+    check "candidate attributes leave the changed lines visible as text in the delta" \
+      'grep -Fxq -- "-reviewed text" "$delta" && grep -Fxq -- "+repaired text" "$delta" &&
+       ! grep -Fxq "GIT binary patch" "$delta"'
+    check "local diff.noprefix leaves a/ and b/ in the delta file headers" \
+      'grep -Fxq -- "--- a/src/a.txt" "$delta" && grep -Fxq -- "+++ b/src/a.txt" "$delta"'
+    check "local diff.context leaves three context lines on each side of the delta edit" \
+      'grep -Eq "^@@ -2,7 \+2,7 @@" "$delta" &&
+       diff -u <(printf " line %s\n" 2 3 4 6 7 8) <(grep "^ line " "$delta")'
+
+    review_candidate || exit 1
+    legacy_delta="$FIX/legacy-delta.patch"
+    git -C "$FIX/wt" diff --binary HEAD -- src/a.txt > "$legacy_delta" || exit 1
+    grep -Fxq 'GIT binary patch' "$legacy_delta" || exit 1
+    python3 -I - "$FIX/pkt/review-launches.jsonl" "$legacy_delta" <<'PY' || exit 1
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+log, legacy = map(Path, sys.argv[1:])
+first, second = map(json.loads, log.read_text().splitlines())
+second.pop('delta_renderer_sha256', None)
+second.update(delta=str(legacy), delta_sha256=hashlib.sha256(legacy.read_bytes()).hexdigest())
+# An older retry can also be the last launch recorded for this exact candidate.
+retry = dict(second, number=3)
+log.write_text(''.join(json.dumps(row) + '\n' for row in (first, second, retry)))
+PY
+    upgraded=$(sh "$HERE/review.sh" "$FIX/pkt" --out "$FIX/pkt/review-upgraded" --tag p1-upgraded --prepare-delta) || exit 1
+    check "an unchanged candidate rebuilds a legacy binary delta across retries" \
+      '[ "$upgraded" != "$legacy_delta" ] && cmp -s "$upgraded" "$delta" && grep -Fxq "GIT binary patch" "$legacy_delta"'
+  fi
+done
 
 for fault in failed-exit missing-answer empty-answer limit-notice weekly-limit error-notice error-with-status \
     status-only-error status-error-message status-error-unparenthesized http-error; do
