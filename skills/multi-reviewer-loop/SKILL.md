@@ -28,8 +28,8 @@ filing, or a product or architecture decision.
 Launch each pass with the installed fastlane skill's `scripts/review.sh`. Set
 `FASTLANE_SCRIPTS` to the absolute path of `../fastlane/scripts/` relative to this
 installed skill. The required pair is opus (`claude-opus-5-5`) and sol (Codex
-`gpt-6.2-sol`), both at high effort. Grok and neon join when their one-word probes
-answer. Astra and fable run only when named.
+`gpt-6.2-sol`), both at high effort. Grok joins the default panel when its
+one-word probe answers. Astra and fable run only when named.
 
 Each seat is a capped `systemd-run --user` unit. `review.sh` owns its commands, models,
 read-only flags, timeouts, external-mode isolation and no-read list.

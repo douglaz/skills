@@ -225,7 +225,9 @@ live-run output directories each round; keep earlier findings and judgments for 
    and records the delta path and SHA-256. Restore a missing or changed saved patch from the
    packet backup before re-reviewing. A retry on the same candidate keeps its existing delta.
    Run the first launch command in the session prompt, which writes to `PKT/review` and uses
-   [fastlane's seat selection](../fastlane/SKILL.md#the-loop).
+   [fastlane's seat selection](../fastlane/SKILL.md#the-loop). The default code review seats are
+   opus, sol and grok, with grok joining when its probe answers. Both the session prompt and the
+   review launcher get their defaults or `FASTLANE_SEATS` override from fastlane's `review.sh --seats`.
    For every later launch, including a new stage's first round and a seat retry, use
    `scripts/review.sh PKT --out <fresh-output> --tag <fresh-tag> [SEAT...]`.
    Keep active seat directories in place.

@@ -40,11 +40,10 @@ def option_ids(path):
 
 
 def panel_seats(fable, neon=False):
-    """The seats to launch: review.sh's default seats (opus sol grok neon), or the FASTLANE_SEATS
-    list, which must hold opus, sol and grok and may add astra; --neon and --fable add those seats."""
+    """Resolve panel seats (default opus sol grok neon), then add any --neon or --fable request."""
     # review.sh owns the default and the switch's checks, and prints the accepted list.
     listed = subprocess.run(
-        [SCRIPTS / "review.sh", "--seats"], stdout=subprocess.PIPE, text=True,
+        [SCRIPTS / "review.sh", "--panel-seats"], stdout=subprocess.PIPE, text=True,
     )
     if listed.returncode:
         raise ValueError("FASTLANE_SEATS refused; see the message above")

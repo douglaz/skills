@@ -20,7 +20,7 @@
 # a different CFASTLANE_ENGINE. Both engines record "session id: ID" in the turn's err.
 # Model: CFASTLANE_MODEL (default gpt-6.2-sol, or claude-opus-5-5 for claude).
 # Effort: high by default; CFASTLANE_REPAIR_XHIGH=1 selects xhigh for one resume per packet.
-# Seats: fastlane's default seats, or FASTLANE_SEATS when set, as fastlane's review.sh checks and
+# Seats: opus sol grok by default, or FASTLANE_SEATS when set, as fastlane's review.sh checks and
 # prints them, are written into the turn's prompt, so the session launches and counts only
 # those seats.
 # Timeout: CFASTLANE_TIMEOUT seconds (default 21600).

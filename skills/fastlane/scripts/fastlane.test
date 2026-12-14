@@ -358,9 +358,12 @@ rm -f "$WORK/waits" "$WORK/waits.lock"
 new_fix
 echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
 "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
-check "default panel launches opus, sol, and available grok and neon, never astra or fable" \
-  '[ "$rc" = 0 ] && [ "$(wc -l < "$FIX/runs")" = 6 ] && [ -f "$FIX/lane/review/opus/unit" ] && [ -f "$FIX/lane/review/sol/unit" ] && [ -f "$FIX/lane/review/grok/unit" ] && [ -f "$FIX/lane/review/neon/unit" ] &&
-   [ ! -e "$FIX/lane/review/astra" ] && [ ! -e "$FIX/lane/review/fable" ] && ! grep -Eq -- "--unit=fastlane-[a-z]*-(astra|fable) |gpt-[0-9.]+-astra|claude-fable" "$FIX/runs"' "rc $rc: $(cat "$FIX/review.out")"
+check "default code review launches opus, sol and available grok without a neon probe or reader" \
+  '[ "$rc" = 0 ] && [ "$(wc -l < "$FIX/runs")" = 4 ] &&
+   [ -f "$FIX/lane/review/opus/unit" ] && [ -f "$FIX/lane/review/sol/unit" ] && [ -f "$FIX/lane/review/grok/unit" ] &&
+   [ ! -e "$FIX/lane/review/neon" ] && [ ! -e "$FIX/lane/review/neon-probe" ] && [ ! -e "$FIX/lane/review/neon-missing" ] &&
+   [ ! -e "$FIX/lane/review/astra" ] && [ ! -e "$FIX/lane/review/fable" ] &&
+   ! grep -Eq -- "--unit=fastlane-panel-(astra|fable|neon(-probe)?) |gpt-[0-9.]+-astra|claude-fable" "$FIX/runs"' "rc $rc: $(cat "$FIX/runs" "$FIX/review.out")"
 check "grok probe and reviewer use 8G, no swap, null stdin and the standing command" \
   '[ "$(grep -c -- "MemoryMax=8G.*MemorySwapMax=0.*StandardInput=null.*--no-auto-update -p .*--model grok-4.7 --effort high --output-format plain --always-approve --sandbox off --no-subagents --no-memory --disable-web-search --disallowed-tools search_replace,write" "$FIX/runs")" = 2 ]' "$(cat "$FIX/runs")"
 check "both grok calls allow only read-only repository tools" \
@@ -368,7 +371,7 @@ check "both grok calls allow only read-only repository tools" \
 check "both grok calls remove MCP discovery and invocation tools" \
   '[ "$(grep -c -- "--disallowed-tools search_replace,write,search_tool,use_tool" "$FIX/runs")" = 2 ]' "$(cat "$FIX/runs")"
 check "probe wait removes only its line; required reviewers stay recorded" \
-  '! grep -q "grok-probe" "$FIX/lane/waits" && [ "$(wc -l < "$FIX/lane/waits")" = 4 ]' "$(cat "$FIX/lane/waits")"
+  '! grep -q "grok-probe" "$FIX/lane/waits" && [ "$(wc -l < "$FIX/lane/waits")" = 3 ]' "$(cat "$FIX/lane/waits")"
 check "reader prompt names grok config in the no-read list" \
   'grep -q "~/.grok" "$FIX/runs"' "$(cat "$FIX/runs")"
 
@@ -489,25 +492,31 @@ done
 for mode in failed empty; do
   new_fix
   echo "$mode" > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
-  "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
+  "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel opus sol grok neon > "$FIX/review.out" 2>&1; rc=$?
   check "$mode grok and neon probes are reported missing and leave only opus and sol to wait on" \
     '[ "$rc" = 0 ] && [ -s "$FIX/lane/review/grok-missing" ] && [ ! -d "$FIX/lane/review/grok" ] && [ -s "$FIX/lane/review/neon-missing" ] && [ ! -d "$FIX/lane/review/neon" ] && [ "$(wc -l < "$FIX/lane/waits")" = 2 ]' "rc $rc: $(cat "$FIX/review.out")"
 done
 
 # --- the FASTLANE_SEATS switch -----------------------------------------------------------------
 out=$(env -u FASTLANE_SEATS "$HERE/review.sh" --seats 2>&1); rc=$?
-check "unset FASTLANE_SEATS gives the default seats, without astra or fable" '[ "$rc" = 0 ] && [ "$out" = "opus sol grok neon" ]' "rc $rc: $out"
+check "unset FASTLANE_SEATS gives the default code review seats" '[ "$rc" = 0 ] && [ "$out" = "opus sol grok" ]' "rc $rc: $out"
+out=$(env -u FASTLANE_SEATS "$HERE/review.sh" --panel-seats 2>&1); rc=$?
+check "unset FASTLANE_SEATS gives the default decision panel seats" '[ "$rc" = 0 ] && [ "$out" = "opus sol grok neon" ]' "rc $rc: $out"
 out=$(env FASTLANE_SEATS='opus astra sol grok neon fable' "$HERE/review.sh" --seats 2>&1); rc=$?
 check "FASTLANE_SEATS still names astra and fable in" '[ "$rc" = 0 ] && [ "$out" = "opus astra sol grok neon fable" ]' "rc $rc: $out"
 out=$(env FASTLANE_SEATS=' opus  sol grok fable ' "$HERE/review.sh" --seats 2>&1); rc=$?
 check "--seats prints the switch's list in its own order" '[ "$rc" = 0 ] && [ "$out" = "opus sol grok fable" ]' "rc $rc: $out"
+out=$(env FASTLANE_SEATS=' opus  sol grok fable ' "$HERE/review.sh" --panel-seats 2>&1); rc=$?
+check "--panel-seats prints the switch's list in its own order" '[ "$rc" = 0 ] && [ "$out" = "opus sol grok fable" ]' "rc $rc: $out"
 new_fix
 echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
-env FASTLANE_SEATS="opus sol grok" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
-check "FASTLANE_SEATS=\"opus sol grok\" launches opus, sol and grok, and no astra" \
-  '[ "$rc" = 0 ] && [ "$(wc -l < "$FIX/runs")" = 4 ] && [ -f "$FIX/lane/review/opus/unit" ] && [ -f "$FIX/lane/review/sol/unit" ] && [ -f "$FIX/lane/review/grok/unit" ] && [ ! -e "$FIX/lane/review/astra" ] && ! grep -q astra "$FIX/runs"' "rc $rc: $(cat "$FIX/review.out")"
+env FASTLANE_SEATS="opus sol" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
+check "FASTLANE_SEATS=\"opus sol\" launches only opus and sol" \
+  '[ "$rc" = 0 ] && [ "$(wc -l < "$FIX/runs")" = 2 ] &&
+   [ -f "$FIX/lane/review/opus/unit" ] && [ -f "$FIX/lane/review/sol/unit" ] &&
+   ! grep -q -- "--unit=fastlane-panel-grok" "$FIX/runs"' "rc $rc: $(cat "$FIX/review.out")"
 check "the switch records waits only for the seats it launched" \
-  '[ "$(wc -l < "$FIX/lane/waits")" = 3 ] && ! grep -q astra "$FIX/lane/waits"' "$(cat "$FIX/lane/waits")"
+  '[ "$(wc -l < "$FIX/lane/waits")" = 2 ] && ! grep -q grok "$FIX/lane/waits"' "$(cat "$FIX/lane/waits")"
 new_fix
 echo brief > "$FIX/lane/brief.md"
 env FASTLANE_SEATS="opus sol grok" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" retry astra > "$FIX/review.out" 2>&1; rc=$?
@@ -561,22 +570,27 @@ check "a home that cannot be listed fails the seat (exit 1) and never starts agy
 chmod 755 "$WORK/shut"
 LR=$(cd -P "$WORK" && pwd)/fix/lane
 new_fix
-echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
-env FASTLANE_SEATS="opus sol grok" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
-check "a FASTLANE_SEATS list without neon leaves it out, even with agy on PATH" \
-  '[ "$rc" = 0 ] && [ -x "$WORK/bin/agy" ] && ! grep -q -- "-neon\|agy" "$FIX/runs" && ! ls "$FIX/lane/review" | grep -q neon' "rc $rc: $(cat "$FIX/runs")"
+echo good > "$FIX/probe-mode"
+mkdir "$FIX/question"; echo 'Ship A or B?' > "$FIX/question/question.md"; printf 'A\nB\n' > "$FIX/question/options"
+OUT="$FIX/lane/decision"
+env FASTLANE_SEATS="opus sol grok" "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" "$OUT" panel > "$FIX/decision.out" 2>&1; rc=$?
+check "a decision panel override without neon skips its probe and reader" \
+  '[ "$rc" = 0 ] && [ "$(cat "$OUT/seats")" = "opus sol grok" ] && [ -x "$WORK/bin/agy" ] &&
+   ! grep -q -- "--unit=fastlane-panel-neon" "$FIX/runs" && [ ! -e "$OUT/neon" ] && [ ! -e "$OUT/neon-probe" ]' "rc $rc: $(cat "$FIX/decision.out")"
 out=$(env FASTLANE_SEATS='opus sol neon' "$HERE/review.sh" --seats 2>&1); rc=$?
 check "FASTLANE_SEATS accepts neon" '[ "$rc" = 0 ] && [ "$out" = "opus sol neon" ]' "rc $rc: $out"
-for seats in 'neon sol' 'opus neon' 'opus grok neon fable' 'opus sol neon neon'; do
-  out=$(env FASTLANE_SEATS="$seats" "$HERE/review.sh" --seats 2>&1); rc=$?
-  check "neon never stands in for opus, astra or sol: FASTLANE_SEATS='$seats' is refused" '[ "$rc" = 2 ] && grep -q FASTLANE_SEATS <<<"$out"' "rc $rc: $out"
+for query in --seats --panel-seats; do
+  for seats in 'neon sol' 'opus neon' 'opus grok neon fable' 'opus sol neon neon'; do
+    out=$(env FASTLANE_SEATS="$seats" "$HERE/review.sh" "$query" 2>&1); rc=$?
+    check "$query refuses FASTLANE_SEATS='$seats'" '[ "$rc" = 2 ] && grep -q FASTLANE_SEATS <<<"$out"' "rc $rc: $out"
+  done
 done
 new_fix
 echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
 env FASTLANE_SEATS="opus sol neon" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
 NEON_PROBE=$(grep -- "--unit=fastlane-panel-neon-probe " "$FIX/runs") NEON_RUN=$(grep -- "--unit=fastlane-panel-neon " "$FIX/runs")
 # Headless agy defaults to Auto mode, which writes and runs commands: these settings make it a reader.
-check "a named neon seat is probed, then launched beside opus and sol, and waited on" \
+check "FASTLANE_SEATS makes code review probe neon, launch it beside opus and sol, and wait on it" \
   '[ "$rc" = 0 ] && [ "$(wc -l < "$FIX/runs")" = 4 ] && [ -f "$FIX/lane/review/neon/unit" ] && [ ! -e "$FIX/lane/review/neon-missing" ] &&
    grep -qx NEON_OK "$FIX/lane/review/neon-probe/answer.md" && [ "$(wc -l < "$FIX/lane/waits")" = 3 ] && grep -q "| fastlane-panel-neon |" "$FIX/lane/waits"' "rc $rc: $(cat "$FIX/review.out")"
 check "the neon probe runs agy headless with JSON output, the high model id and a 90 s bound" \
@@ -637,9 +651,9 @@ check "without agy on PATH neon is a missing seat: reported, never launched or w
 new_fix
 echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
 env PATH="$WORK/noagy:${NOAGY%:}" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
-check "a default review without agy reports neon missing and seats opus, sol and grok" \
-  '[ "$rc" = 0 ] && grep -qx "neon missing: executable unavailable" "$FIX/lane/review/neon-missing" && [ ! -e "$FIX/lane/review/neon" ] && [ ! -e "$FIX/lane/review/neon-probe" ] &&
-   [ "$(wc -l < "$FIX/runs")" = 4 ] && [ "$(wc -l < "$FIX/lane/waits")" = 3 ] && [ -f "$FIX/lane/review/grok/unit" ] && grep -qx "neon missing: executable unavailable" "$FIX/review.out"' "rc $rc: $(cat "$FIX/review.out")"
+check "a default review without agy seats opus, sol and grok without reporting neon missing" \
+  '[ "$rc" = 0 ] && [ ! -e "$FIX/lane/review/neon-missing" ] && [ ! -e "$FIX/lane/review/neon" ] && [ ! -e "$FIX/lane/review/neon-probe" ] &&
+   [ "$(wc -l < "$FIX/runs")" = 4 ] && [ "$(wc -l < "$FIX/lane/waits")" = 3 ] && [ -f "$FIX/lane/review/grok/unit" ] && ! grep -q "^neon missing:" "$FIX/review.out"' "rc $rc: $(cat "$FIX/review.out")"
 for mode in failed empty; do
   new_fix
   echo "$mode" > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
@@ -758,6 +772,7 @@ OUT="$FIX/lane/decision"
 "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" "$OUT" plain > "$FIX/decision.out" 2>&1; rc=$?
 check "a default decision panel seats opus, sol, grok and neon, never astra or fable" \
   '[ "$rc" = 0 ] && [ "$(cat "$OUT/seats")" = "opus sol grok neon" ] && [ "$(wc -l < "$FIX/runs")" = 6 ] && [ -f "$OUT/neon/unit" ] &&
+   grep -qx NEON_OK "$OUT/neon-probe/answer.md" &&
    [ ! -e "$OUT/astra" ] && [ ! -e "$OUT/fable" ] && ! grep -Eq -- "--unit=fastlane-[a-z]*-(astra|fable) |gpt-[0-9.]+-astra|claude-fable" "$FIX/runs"' "rc $rc: $(cat "$FIX/decision.out")"
 for seat in opus sol grok neon; do
   printf 'PICK: A\nRANKING: A B\nCAN LIVE WITH: A\nARGUMENT: A is ready.\n' > "$OUT/$seat/answer.md"
