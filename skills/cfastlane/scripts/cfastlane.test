@@ -194,6 +194,22 @@ codex_session astra "$FIX/pkt" 100 0 10                  # a codex reviewer: 110
 check "a claude-engine session is metered by its transcript, reviewers excluded" '[ "$(new_tokens)" = 200 ]'
 check "the review phase excludes the claude-engine session" '[ "$(new_tokens --phase review)" = 310 ]'
 
+new_fix
+mkdir -p "$FIX/pkt/turns/1/session" "$CFASTLANE_CODEX_SESSIONS/2026/01/01"
+echo 'session id: combined' > "$FIX/pkt/turns/1/session/err"
+printf '%s\n' \
+  "{\"type\":\"session_meta\",\"payload\":{\"id\":\"combined\",\"cwd\":\"$FIX/wt\"}}" \
+  '{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}' \
+  '{"type":"token_usage_record","payload":{"response_id":"one","usage":{"input_tokens":100,"cached_input_tokens":50,"cache_write_input_tokens":10,"output_tokens":20,"total_tokens":120}}}' \
+  > "$CFASTLANE_CODEX_SESSIONS/2026/01/01/combined.jsonl"
+python3 -I "$HERE/meter.py" "$FIX/pkt" > "$FIX/astra-reading"; RC=$?
+check "the shipped price table prices a GPT-6.3 Astra usage record" \
+  '[ "$RC" = 0 ] && python3 -I -c '\''import json, sys
+row = json.load(sys.stdin)
+assert row["unpriced_models"] == [], row
+assert row["turns"] == 1 and row["cost_usd"] == 0.00124, row
+'\'' < "$FIX/astra-reading"'
+
 echo "whole packet cost"
 new_fix
 mkdir -p "$FIX/pkt/turns/1/session" "$FIX/pkt/review/opus" "$FIX/pkt/review/sol" "$FIX/pkt/review-r2/opus" \
