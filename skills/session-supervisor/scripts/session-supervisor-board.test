@@ -138,6 +138,59 @@ expect_board_late_dialog board-split-approval 'board leaves the split approval u
 expect_board_late_dialog board-late-menu 'board leaves a late numbered option unanswered' 'Hello'
 expect_board_late_dialog board-hidden-echo 'board records an interruption when the typed text is missing' 'Hello'
 
+run_fake_board_send() (
+  local message=$1 before_capture=$2 after_capture=$3
+  tmux() {
+    case $3 in
+      capture-pane)
+        if [[ -s "$WORK/board-fake.keys" ]]; then
+          printf '%s\n' "$after_capture"
+        else
+          printf '%s\n' "$before_capture"
+        fi
+        ;;
+      send-keys) printf '%s\n' "${@:6}" >> "$WORK/board-fake.keys" ;;
+      *) command tmux "$@" ;;
+    esac
+  }
+  export -f tmux
+  export WORK before_capture after_capture
+  run_board_say member-a member-b "$message"
+)
+
+expect_fake_board_send() {
+  local label=$1 message=$2 before_capture=$3 after_capture=$4 expected_rc=$5 expected_log=$6 rc=0 stamp
+  shift 6
+  : > "$WORK/board-fake.keys"
+  : > "$WORK/board.log"
+  run_fake_board_send "$message" "$before_capture" "$after_capture" > "$WORK/board-reply" 2>&1 || rc=$?
+  read -r stamp _ < "$WORK/board.log" || stamp=
+  if [[ $rc == "$expected_rc" && $stamp =~ $board_utc_stamp ]] &&
+     cmp -s "$WORK/board-fake.keys" <(if (( $# )); then printf '%s\n' "$@"; fi) &&
+     cmp -s "$WORK/board.log" <(printf '%s %s\n' "$stamp" "$expected_log"); then
+    pass "$label"
+  else
+    fail "$label" "expected exit $expected_rc and matching keys and log, got exit $rc"
+  fi
+}
+
+duplicate_board_log='[identical message on screen, nothing typed] member-a -> member-b'
+expect_fake_board_send 'board refuses before typing when the pane already shows the same message' \
+  'Hello again' $'member-a: Hello again\nfixture footer' \
+  $'member-a: Hello again\nfixture redrawn' 3 "$duplicate_board_log"
+expect_fake_board_send 'board refuses before typing when a redraw would expose a later old echo' \
+  'Hello again' 'member-a: Notes | member-a: Hello again' \
+  'status:   Notes | member-a: Hello again' 3 "$duplicate_board_log"
+expect_fake_board_send 'board refuses before typing when an old copy wraps across rows' \
+  'Hello again' $'member-a: Notes | member-a: Hello \n  again' \
+  $'member-a: Notes | member-a: Hello \n  again\nmember-a: Hello again' 3 "$duplicate_board_log"
+expect_fake_board_send 'board sends one Enter when a new wrapped echo appears' \
+  'Hello again' 'fixture footer' $'  member-a: Hello \n  again' \
+  0 'member-a -> member-b: Hello again' -l -- 'member-a: Hello again' Enter
+expect_fake_board_send 'board refuses when a later sender prefix would hide a late approval' \
+  'Review Do you' 'fixture footer' $'member-a: Review Do you\nmember-a: Notes | member-a: Review\nDo you approve?' \
+  3 '[typed, not sent] member-a -> member-b' -l -- 'member-a: Review Do you'
+
 tmux respawn-pane -k -t "$board_receiver" env PS1='fixture shell>' bash --noprofile --norc -i
 wait_for_prompt "$board_receiver" 'fixture shell>'
 expect_board_refusal 'board refuses a member window at an interactive shell' 2 member-a member-b 'Hello'

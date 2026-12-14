@@ -96,8 +96,8 @@ refuse_dialog() {
 
 capture() { "${tmux_cmd[@]}" capture-pane -p -J -t "$pane"; }
 
-without_echo() {
-  BOARD_STAGED_LINE="$1" BOARD_SENDER_PREFIX="$from:" awk '
+find_echo() {
+  BOARD_STAGED_LINE="$1" BOARD_SENDER_PREFIX="$from:" awk -v mode="$3" '
     # Match the whole staged message across display rows, allowing padding and
     # spaces dropped at wraps. Keep the text before and after the matched span.
     function strip_echo(first, column,    row, i, remaining, piece, before) {
@@ -125,30 +125,43 @@ without_echo() {
     END {
       staged = ENVIRON["BOARD_STAGED_LINE"]
       sub(/[[:space:]]+$/, "", staged)
+      prefix = ENVIRON["BOARD_SENDER_PREFIX"]
       for (i = NR; i > 0; i--) {
-        column = index(rows[i], ENVIRON["BOARD_SENDER_PREFIX"])
-        if (column && strip_echo(i, column)) {
-          for (row = 1; row <= NR; row++) print rows[row]
-          exit
+        column = index(rows[i], prefix)
+        while (column) {
+          if (strip_echo(i, column)) {
+            if (mode == "duplicate") print "found"
+            else for (row = 1; row <= NR; row++) print rows[row]
+            exit
+          }
+          # Scan later prefixes only when checking for a duplicate before typing.
+          if (mode != "duplicate") break
+          offset = index(substr(rows[i], column + 1), prefix)
+          column = offset ? column + offset : 0
         }
       }
-      exit 1
+      if (mode != "duplicate") exit 1
     }
   ' <<< "$2"
 }
 
 before=$(capture) || fail 2 'could not read the target pane'
-if looks_like_dialog "$before"; then refuse_dialog; fi
-exec 8>> "$BOARD_LOG" || fail 2 'could not open the board log'
-[[ $(target) == "$address" ]] || fail 2 'target pane changed before typing'
 text="$from: $message"
+duplicate=$(find_echo "$text" "$before" duplicate) || fail 2 'could not check the target pane for an identical message'
+if [[ -z $duplicate ]] && looks_like_dialog "$before"; then refuse_dialog; fi
+exec 8>> "$BOARD_LOG" || fail 2 'could not open the board log'
+if [[ -n $duplicate ]]; then
+  log_line "[identical message on screen, nothing typed] $from -> $to" || printf 'board-say: could not write the board log\n' >&2
+  fail 3 'identical message on screen, nothing typed'
+fi
+[[ $(target) == "$address" ]] || fail 2 'target pane changed before typing'
 literal=$text
 # tmux parses a trailing semicolon in an argv item before send-keys sees it.
 if [[ $literal == *';' ]]; then literal=${literal%;}'\;'; fi
 "${tmux_cmd[@]}" send-keys -t "$pane" -l -- "$literal" || fail 2 'could not type the message'
 sleep 1
 after=$(capture) || refuse_dialog typed
-if [[ $after == "$before" ]] || ! remaining=$(without_echo "$text" "$after") ||
+if [[ $after == "$before" ]] || ! remaining=$(find_echo "$text" "$after" remainder) ||
    looks_like_dialog "$remaining"; then
   refuse_dialog typed
 fi
