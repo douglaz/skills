@@ -1,10 +1,9 @@
 ---
 name: pr-with-codex-bot-review
 description: >-
-  Open, review or land a GitHub PR with the Codex review bot. Use for "open a PR", "ship this",
-  "merge it", "let the bot review", "land the change", bot silence or substantial code ready for a
-  PR. Handle CodeRabbit, CI and forge incidents. Load the merge companion before landing and
-  cleanup.
+  Open or review a GitHub PR in a repository that requires the Codex review bot.
+  Use for bot silence, findings, CI and forge incidents on those PRs. Load the
+  merge companion when this workflow reaches its merge step.
 argument-hint: "[pr-number-or-branch]"
 allowed-tools:
   - Bash
@@ -31,8 +30,9 @@ boilerplate "💡 Codex Review" pull-request review plus zero or more **line-lev
 comments** carrying the actual findings. It triggers automatically on PR open, on draft
 mark-ready, and on `@codex review` comments (per the bot's own boilerplate).
 
-Use this skill when you're about to open a PR, just opened one and are wondering why
-the bot is quiet, or got findings back and need to address them.
+Use this workflow only where the repository requires the bot. Handle milestone
+landing through the supervisor. If project rules require a PR, use this skill for
+the bot review on that PR.
 
 ## What "the bot reviewed" actually means on GitHub
 
@@ -245,8 +245,7 @@ repo around the diff, so it catches the out-of-diff callers and siblings the bot
 routinely miss.
 
 Resolve `$CLAUDE_MODEL` with the ladder probe in
-[multi-reviewer-loop/references/reviewer-panel.md](../multi-reviewer-loop/references/reviewer-panel.md)
-§ Resolving the Claude reviewer's model, and bound the call below the same way the
+[Local pre-review](references/pre-review.md#resolving-the-claude-reviewers-model), and bound the call below the same way the
 probe is bounded. An unreachable model does not return an error you can check — it does
 not return at all, which is why the call below carries a `timeout`. With that bound in
 place the failure is survivable but expensive: 25 minutes of wall clock before
@@ -273,13 +272,13 @@ RD=$(mktemp -d "/tmp/pr-review-$(basename "$(git rev-parse --show-toplevel)")-XX
 
 Set `DIFF_BASE` to `origin/<default-branch>` for a regular clone. On a fork clone, resolve
 and fetch the actual base as described in
-[multi-reviewer-loop Preflight](../multi-reviewer-loop/SKILL.md#1-preflight) and set
+[Fork bases](references/pre-review.md#fork-bases) and set
 `DIFF_BASE` to that ref. Use the same resolved ref for the mode, trusted rules and diff.
 Set `FASTLANE_REVIEW_MODE=external` in the shell running mode setup when reviewing someone else's PR or patch.
 Automatic detection is a fallback.
 Set `REVIEW_DIR` to `RD`, then run
-[Preparing review mode](../multi-reviewer-loop/references/reviewer-panel.md#preparing-review-mode)
-with the installed fastlane scripts. If external rules preparation fails, report the optional
+[Preparing review mode](references/pre-review.md#preparing-review-mode)
+with this skill’s `scripts/review-mode.py`. If external rules preparation fails, report the optional
 review unrun and leave its box unticked.
 
 Put the probe in a file and run it as a child, so its `exit 1`s end the child and not
@@ -287,7 +286,7 @@ your shell — and make the child print **only the model** on stdout:
 
 ```bash
 # probe.sh:
-#   { <the block from multi-reviewer-loop § Resolving the Claude reviewer's model> ; } >&2
+#   { <the probe block from references/pre-review.md> ; } >&2
 #   printf '%s' "$CLAUDE_MODEL"
 CLAUDE_MODEL=$(env REVIEW_MODE="$REVIEW_MODE" bash probe.sh) || CLAUDE_MODEL=""
 ```
@@ -519,9 +518,9 @@ worktree at the PR tip (`git worktree add --detach <path> <tip>`). If the watch
 loses its PR because the checkout moved off the tip, it ends blocked (exit 3),
 so start a fresh watch from a checkout on the PR tip.
 
-Set `PR` to the PR number, `SKILL_DIR` and `FASTLANE_SCRIPTS` to the installed
-skill and fastlane scripts directories, and `WATCH_UNIT` and `WATCH_OUT` to a
-fresh unit name and absolute output folder.
+Set `PR` to the PR number and `SKILL_DIR` to this skill's absolute directory.
+Set `FASTLANE_SCRIPTS` to the shared [scripts/units](../../scripts/units/) in the
+installed checkout. Use a fresh `WATCH_UNIT` and an absolute output folder `WATCH_OUT`.
 
 ```bash
 "$FASTLANE_SCRIPTS/launch-unit.sh" --kind other "$WATCH_UNIT" "$WATCH_OUT" -- \

@@ -244,7 +244,7 @@ File each item in the PR body's Follow-ups that still holds at the merged base, 
    branch from that commit **before any tracker writes or commits**. Never
    commit or push directly to the local base: a local-only base commit would
    make the next safe reset refuse.
-2. Apply [the filing procedure](../multi-reviewer-loop/references/disposition-rules.md#filing-follow-ups).
+2. Apply [the filing procedure](../pr-with-codex-bot-review/references/filing.md#filing-follow-ups).
    First search open issues; comment only for the same defect already covered at
    equal or higher priority. One issue per distinct defect, including each P3.
    Include evidence at the observed commit, Reviewers, severity and why not
