@@ -9,7 +9,8 @@ REPO_URL="https://github.com/douglaz/skills.git"
 DEFAULT_INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/douglaz-skills"
 CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
 DEFAULT_CODEX_SKILLS_DIR="${CODEX_HOME:-$HOME/.codex}/skills"
-COLLECTION="$HOME/.agents/skills/douglaz-skills"
+LEGACY_CODEX_SKILLS_DIR="$HOME/.agents/skills"
+COLLECTION="$LEGACY_CODEX_SKILLS_DIR/douglaz-skills"
 ORIGINAL_ARGS=("$@")
 SCRIPT_PATH=""
 SCRIPT_CKSUM=""
@@ -63,6 +64,10 @@ done
 
 explicit_skill_count=${#skills[@]}
 
+managed_collection() {
+  [[ $COLLECTION -ef $install_dir/skills || $(readlink "$COLLECTION") == "$install_dir/skills" ]]
+}
+
 case "$target" in
   claude)
     target_dirs=("$CLAUDE_SKILLS_DIR")
@@ -74,7 +79,7 @@ case "$target" in
     fi
     # Never install or uninstall through a collection link. Only migrate our own.
     if [[ -L $COLLECTION ]]; then
-      if [[ $(readlink "$COLLECTION") == "$install_dir/skills" ]]; then
+      if managed_collection; then
         if $uninstall; then
           rm -- "$COLLECTION"
         else
@@ -310,8 +315,11 @@ remove_symlinks_from_dir() {
   }
 
   for link in "$dir"/*; do
-    [[ -L "$link" ]] || continue
+    [[ -L "$link" && $link != "$COLLECTION" ]] || continue
     target_path=$(readlink "$link")
+    if [[ $dir == "$LEGACY_CODEX_SKILLS_DIR" && $target_path != "$install_dir/skills/${link##*/}" ]]; then
+      continue
+    fi
     if [[ "$target_path" == "$install_dir"/* ]]; then
       rm "$link"
       echo "Removed symlink: $link"
@@ -354,6 +362,9 @@ if $uninstall; then
   for target_dir in "${target_dirs[@]}"; do
     remove_symlinks_from_dir "$target_dir"
   done
+  if [[ $target != claude && $DEFAULT_CODEX_SKILLS_DIR != "$LEGACY_CODEX_SKILLS_DIR" ]]; then
+    remove_symlinks_from_dir "$LEGACY_CODEX_SKILLS_DIR"
+  fi
 
   if [[ -d "$install_dir" ]]; then
     # `|| true`, because EOF makes `read` exit 1 and under `set -e` that aborts before
@@ -477,7 +488,7 @@ backup_stamp=$(date -u +%Y%m%dT%H%M%SZ)
 # Ensure target directories exist
 for target_dir in "${target_dirs[@]}"; do
   if [[ $target_dir == "$COLLECTION" && -L $target_dir ]]; then
-    [[ $(readlink "$target_dir") == "$install_dir/skills" ]] || exit 1
+    managed_collection || exit 1
     rm -- "$target_dir"
   fi
   mkdir -p "$target_dir"

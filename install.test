@@ -394,7 +394,7 @@ t="upgrade replaces the managed collection link with the same live links in both
 b=$(new_fixture "alpha beta fastlane")
 collection="$b/home/.agents/skills/douglaz-skills"
 mkdir -p "${collection%/*}"
-ln -s "$b/clone/skills" "$collection"
+ln -sr "$b/clone/skills" "$collection"
 if ! run "$b" --target codex >/dev/null || [[ -L $collection || ! -d $collection ]]; then
   fail "$t" "collection was not migrated"
 elif ! diff -u <(find "$collection" -type l -printf '%f %l\n' | sort) \
@@ -406,13 +406,21 @@ elif ! run "$b" --target codex --uninstall </dev/null >/dev/null || ! gone "$col
 else pass "$t"; fi
 
 t="foreign collection link is neither replaced nor traversed"
-mkdir "$b/foreign"
+mkdir "$b/clone/foreign"
 [[ ! -L $collection ]] || unlink "$collection"
 [[ ! -d $collection ]] || rmdir "$collection"
-ln -s "$b/foreign" "$collection"
+ln -s "$b/clone/foreign" "$collection"
 run "$b" --target codex alpha >/dev/null
-if [[ ! -L $collection || ! $collection -ef $b/foreign ]] || ! gone "$b/foreign/alpha"; then
+if [[ ! -L $collection || ! $collection -ef $b/clone/foreign ]] || ! gone "$b/clone/foreign/alpha"; then
   fail "$t" "modified foreign collection"
+else pass "$t"; fi
+
+t="uninstall removes direct legacy links and leaves a foreign collection alone"
+ln -s "$b/clone/skills/alpha" "${collection%/*}/alpha"
+if ! run "$b" --target codex --uninstall </dev/null >/dev/null || ! gone "${collection%/*}/alpha"; then
+  fail "$t" "uninstall left a direct legacy link"
+elif [[ ! -L $collection || ! $collection -ef $b/clone/foreign ]]; then
+  fail "$t" "uninstall removed the foreign collection"
 else pass "$t"; fi
 
 t="all-skill install skips retired workflows; an explicit name still installs one"
