@@ -2,14 +2,15 @@
 # review.sh WORKTREE BRIEF_FILE OUT_DIR TAG [SEAT...]
 #
 # Launch one read-only reader per seat, each as its own capped unit named fastlane-TAG-SEAT.
-# Seats default to: opus sol grok neon (grok and neon each only when its one-word probe answers).
+# Code review defaults to opus sol grok. Decision panels default to opus sol grok neon.
+# Grok and neon each start only when seated and its one-word probe answers.
 # astra and fable are seated only when named, e.g. opus astra sol grok neon fable (never wait on fable).
 # Each OUT_DIR/SEAT gets unit, err, exit and answer.md.
 # Models: FASTLANE_OPUS_MODEL (claude-opus-5-5), FASTLANE_FABLE_MODEL (claude-fable-5-2),
 #         FASTLANE_ASTRA_MODEL (gpt-6.3-astra), FASTLANE_SOL_MODEL (gpt-6.2-sol). Effort high.
 # Grok: grok-4.7, effort high, 8G; probe is bounded at 90 seconds. On probe failure,
 # OUT_DIR/grok-missing records why; no grok reader starts and nothing waits on that seat.
-# Neon (a default seat, like grok an extra one): agy with gemini-4-neon-high, 8G, JSON output read by
+# Neon (an extra seat like grok): agy with gemini-4-neon-high, 8G, JSON output read by
 # neon.py, session settings that deny commands, file writes and MCP tools; probed and reported missing (OUT_DIR/neon-missing) like grok.
 # Internal mode requires agy 1.5.27 before probing. Only the internal reader uses always-proceed,
 # which allows web search and agy's generic tools to run unasked. It also denies URL fetch, download,
@@ -27,14 +28,20 @@
 # Codex readers can run read-only commands. Put the diff in a file (make-diff.sh) for every seat.
 # FASTLANE_REVIEW_MODE=external forces external review. Otherwise detect it using
 # FASTLANE_REVIEW_BASE or the merge base with origin/HEAD, and record the decision in OUT_DIR.
-# FASTLANE_SEATS, for quota balancing, replaces that default (e.g. "opus sol grok", or
+# FASTLANE_SEATS, for quota balancing, replaces either default (e.g. "opus sol grok", or
 # "opus astra sol grok neon" to add astra); off when unset.
 # It must name opus and astra or sol, each seat once, from opus, astra, sol, grok, neon and fable; an
 # empty or other list is refused before anything starts. Seats named on the command line win.
-# `review.sh --seats` prints the default seats after those checks.
+# `review.sh --seats` and `review.sh --panel-seats` print the respective lists after those checks.
 set -eu
 default_seats() {
-  [ "${FASTLANE_SEATS+set}" = set ] || { echo opus sol grok neon; return 0; }
+  if [ "${FASTLANE_SEATS+set}" != set ]; then
+    case $1 in
+      --seats) echo opus sol grok ;;
+      --panel-seats) echo opus sol grok neon ;;
+    esac
+    return 0
+  fi
   list=
   set -f
   for s in $FASTLANE_SEATS; do
@@ -47,14 +54,17 @@ default_seats() {
   case " $list " in *' astra '*|*' sol '*) ;; *) echo "FASTLANE_SEATS must name astra or sol besides opus: '$FASTLANE_SEATS'" >&2; return 2 ;; esac
   echo "$list"
 }
-if [ "${1:-}" = --seats ]; then
-  [ $# -eq 1 ] || { echo "usage: $0 --seats" >&2; exit 2; }
-  default_seats; exit
-fi
+case ${1:-} in
+  --seats|--panel-seats)
+    [ $# -eq 1 ] || { echo "usage: $0 $1" >&2; exit 2; }
+    default_seats "$1"; exit ;;
+esac
 # The decision-panel entry point supplies its own brief and optional seat lenses.
 DECISION=no
+SEAT_QUERY=--seats
 if [ "${1:-}" = --decision ]; then
   DECISION=yes; shift
+  SEAT_QUERY=--panel-seats
   # The voting rule depends on the model behind each named seat.
   unset FASTLANE_OPUS_MODEL FASTLANE_FABLE_MODEL FASTLANE_ASTRA_MODEL FASTLANE_SOL_MODEL
 fi
@@ -63,7 +73,7 @@ WT=$1 BRIEF=$2 OUT=$3 TAG=$4; shift 4
 case ${FASTLANE_REVIEW_MODE:-} in ''|auto|external) ;; *)
   echo "FASTLANE_REVIEW_MODE must be auto, external, or empty" >&2; exit 2 ;;
 esac
-if [ $# -eq 0 ]; then SEATS=$(default_seats) || exit 2; set -- $SEATS; fi
+if [ $# -eq 0 ]; then SEATS=$(default_seats "$SEAT_QUERY") || exit 2; set -- $SEATS; fi
 H=$(CDPATH= cd "$(dirname "$0")" && pwd)
 [ -d "$WT" ] || { echo "no worktree $WT" >&2; exit 2; }
 [ -s "$BRIEF" ] || { echo "no review brief $BRIEF" >&2; exit 2; }

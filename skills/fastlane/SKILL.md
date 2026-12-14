@@ -15,15 +15,15 @@ task requires during the loop and bring suspended tests back once the live test 
 Owner, 2026-11-15: "For other projects 'live test' may mean different things, but
 the idea is to execute a full end to end test that exercises the system the same way a real user
 would. As general rule keep fable optional by default". And: "For spec only work the focus is
-writing it". On 2026-11-30: "we should stop calling fable and astra for review". The default
-seats are now opus and sol, plus grok and neon when available; astra and fable join only when named.
+writing it". On 2026-11-30: "we should stop calling fable and astra for review". By default,
+opus and sol review code, joined by grok when available. Astra and fable join only when named.
 
 ## How the lane works
 
 | | Fast lane |
 |---|---|
 | Implementation | Manager writes a task file for codex to implement directly |
-| Review | opus and sol read the diff, joined by available grok and neon plus any explicitly named astra or fable |
+| Review | opus and sol read the diff, joined by available grok and any other named seats |
 | Tests | Only task-required checks run before the live test is perfect |
 | Gate | The live test runs on the deployed candidate |
 | Builds | codex compiles only what gets deployed |
@@ -161,17 +161,19 @@ writes an exit file and guards the host and the lane:
    - Write `iN/review-brief.md` from [references/prompts.md](references/prompts.md). Keep its P0–P3 lines exactly
      as the template has them, the owner's text: never add, drop or reword a clause for one change.
    - Pass the same pinned base commit used for the diff to the review launcher. For opus and sol plus
-     available grok and neon, use
+     available grok, use
      `env FASTLANE_REVIEW_BASE=<base> scripts/review.sh <worktree> iN/review-brief.md iN/review <tag>`.
-     astra and fable are seated only when named. To add both, append `opus astra sol grok neon fable`.
+     To add astra and fable, append `opus astra sol grok fable`.
    - The launcher freezes the candidate as a detached worktree under the review output and records the
      base and snapshot commit in `snapshot.json`. Point readers at that checkout and its frozen brief,
      diff and handoff. The launcher also freezes any packet `followups.md` or `judgement*.md` files
      named by path in the brief and rewrites those references to the copies. Edits in the working
      checkout can continue. After every unit in the launch has ended, run
      `python3 -I scripts/review-snapshot.py cleanup iN/review` to remove the snapshot.
-   - For quota balancing, `FASTLANE_SEATS="opus sol grok"` sets the default seats of `review.sh` and decision panels (off by default; opus and astra or sol required; a panel may leave out only astra), and the failed-seat rule covers the seated ones. `FASTLANE_SEATS="opus astra sol grok neon"` names astra in.
-   - Grok and neon are each available only if its bounded one-word probe answers. Otherwise `iN/review/grok-missing`
+   - When set, `FASTLANE_SEATS` replaces both defaults. A code review list must name opus and either
+     astra or sol. A decision panel list must name opus, sol and grok. The failed-seat rule covers
+     the seats selected.
+   - When seated, grok and neon each join only if their bounded one-word probe answers. Otherwise `iN/review/grok-missing`
      or `iN/review/neon-missing` records the missing seat: name it in the report, never wait on it and never block on it.
    - A packet allows one active read per seat. A busy grok, neon or fable is skipped with an `OUT/<seat>-busy`
      marker naming its unit. Every other seat blocks the launch if its earlier unit is active or lacks an exit file.
@@ -288,8 +290,8 @@ halt before the next iteration and bring the owner a proposal.
 - There is no deploy and no live test.
 - Running and fixing model checks, proofs, linters and other gates is suspended like tests until the writing is
   done, except for checks the task requires. Writing a formal model or proof that the scope asks for is part of the writing.
-- The loop is task → codex writes or the manager makes a one-line fix → opus, sol and available grok and
-  neon read the text → judge → commit.
+- The loop is task → codex writes or the manager makes a one-line fix → opus, sol and available grok
+  read the text by default → judge → commit.
 - Readers look for contradictions, unmet scope, ambiguity an implementer would trip on, and claims the text doesn't
   support.
 - Done means the owner's scope is fully written and no reader raises a verified P0/P1. Then the suspended checks come
@@ -395,6 +397,8 @@ P0/P1 keeps its own priority with `review-preexisting` for older defects or `rev
 
 ## Seats and commands
 
+Neon reads code only when `FASTLANE_SEATS` or the command line names it. Decision panels keep it by default.
+
 | Seat | Model, effort high | Runs as in both modes unless specified |
 |---|---|---|
 | Implementer | codex `gpt-6.2-sol` | `codex exec --dangerously-bypass-approvals-and-sandbox`, auto-compact at 250k |
@@ -403,7 +407,7 @@ P0/P1 keeps its own priority with `review-preexisting` for older defects or `rev
 | sol | codex `gpt-6.2-sol` | Same command, permissions and rules loading as astra. |
 | grok (when available) | `grok-4.7` | `grok -p`, 8G, no swap, stdin from `/dev/null`; one-word probe first |
 | fable (only when named) | `claude-fable-5-2` | like opus; never waited on; a limit line is a missing seat |
-| neon (when available) | `gemini-4-neon-high` | `agy -p --output-format json` through `scripts/neon.py`, 8G, made a reader per run with `--settings` (Default agent mode; commands, file writes and MCP denied: headless agy otherwise starts in Auto mode, which edits and runs commands), never skipping its permissions, reading what the other seats read with no setting needed, except that its settings also enforce the no-read list: agy denies reading every hidden `~/.*` entry but the installed skills (`~/.claude/skills` and where its entries link), the worktree and the brief's lane folder, and where links in those entries lead outside home (rules `neon.py` writes in the seat's unit to `neon-settings.json`); internal mode requires exactly agy 1.5.27 before probing. Only the internal reader uses `always-proceed`, which lets it search the web and lets agy's generic tools run unasked. The internal reader also denies URL fetch, download, execution and privilege escalation. Probes and external readers use Default permissions and cannot search. External mode has no version check. In external mode the probe and reader each start in a fresh empty folder under `/tmp` and record its path in their output directory. Neon is reported missing if Git finds a repository at its workspace. The wrapper removes the workspace and records the result when the seat ends or the workspace is refused. The reader accesses the worktree by path and adds the lane folder with `--add-dir` only if it neither contains nor sits inside the worktree (checked on agy 1.5.27); a default seat, left out by a `FASTLANE_SEATS` list or `review.sh` seats that omit it (the panel's `--neon` adds it back); probed, reported missing and waited on like grok, never counted toward the two of opus, astra and sol; an empty response is a failed seat, and `neon/denied-actions` records what agy refused |
+| neon (when seated and available) | `gemini-4-neon-high` | `agy -p --output-format json` through `scripts/neon.py`, 8G, made a reader per run with `--settings` (Default agent mode; commands, file writes and MCP denied: headless agy otherwise starts in Auto mode, which edits and runs commands), never skipping its permissions, reading what the other seats read with no setting needed, except that its settings also enforce the no-read list: agy denies reading every hidden `~/.*` entry but the installed skills (`~/.claude/skills` and where its entries link), the worktree and the brief's lane folder, and where links in those entries lead outside home (rules `neon.py` writes in the seat's unit to `neon-settings.json`); internal mode requires exactly agy 1.5.27 before probing. Only the internal reader uses `always-proceed`, which lets it search the web and lets agy's generic tools run unasked. The internal reader also denies URL fetch, download, execution and privilege escalation. Probes and external readers use Default permissions and cannot search. External mode has no version check. In external mode the probe and reader each start in a fresh empty folder under `/tmp` and record its path in their output directory. Neon is reported missing if Git finds a repository at its workspace. The wrapper removes the workspace and records the result when the seat ends or the workspace is refused. The reader accesses the worktree by path and adds the lane folder with `--add-dir` only if it neither contains nor sits inside the worktree (checked on agy 1.5.27); probed, reported missing and waited on like grok, never counted toward the two of opus, astra and sol; an empty response is a failed seat, and `neon/denied-actions` records what agy refused |
 
 - Override a model with the `FASTLANE_*_MODEL` variables the scripts list.
 - Readers run at effort high, grok included.
@@ -474,10 +478,10 @@ scripts/decision-panel.py launch /path/to/worktree /tmp/deploy-question /tmp/dep
 scripts/decision-panel.py collect 1200 /tmp/deploy-panel
 ```
 
-Launch starts opus and sol, probes grok and neon and starts each when its probe answers; the seats
-come from `review.sh --seats`, so `FASTLANE_SEATS` applies. astra is seated only when
-`FASTLANE_SEATS` names it, for example `FASTLANE_SEATS="opus astra sol grok neon"`. `--fable` adds
-the fable seat, seated only when named. Run `collect` after `launch` succeeds. Collect waits on the launched
+Launch resolves seats with `review.sh --panel-seats`, using the decision panel default
+`opus sol grok neon` or the `FASTLANE_SEATS` override. Grok and neon each start when seated and
+their one-word probe answers. Astra joins when `FASTLANE_SEATS` names it. `--neon` and `--fable` also
+add their respective seats. Run `collect` after `launch` succeeds. Collect waits on the launched
 required seats only. Its deadline is in seconds, capped at 3300. Exit 124 means the wait expired.
 Run `collect` again on the same directory to resume. If systemd could not confirm a required seat
 stopped, collection returns 2. Retry when systemd is reachable. Exit 0 means the tally is ready,

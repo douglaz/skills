@@ -2,7 +2,7 @@
 # review.sh PKT [--out OUT_DIR] [--tag TAG] [--diff DIFF_FILE] [--prepare-delta] [SEAT...]
 #
 # Launch the packet's independent reviewers on PKT/review-brief.md. Seats default to fastlane's:
-# opus sol grok neon (grok and neon when available), or its FASTLANE_SEATS list when that is set.
+# opus sol grok (grok when available), or its FASTLANE_SEATS list when that is set.
 # astra and fable are seated only when named; fable is never waited on.
 # Each PKT/review/SEAT gets unit, err, exit and answer.md; units are named fastlane-NAME-SEAT.
 # Stamps PKT/review-start, which `meter.py PKT --phase review` counts from.

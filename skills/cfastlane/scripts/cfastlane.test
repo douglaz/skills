@@ -682,7 +682,7 @@ fixed_first_turn_words() {
   local fixed=$1 value
   for value in "$FIX/pkt/task.md" "$FIX/wt" "$FIX/pkt" "$HERE/../SKILL.md" "$HERE/review.sh" \
       "$WORK/fl/../references/prompts.md" \
-      'opus sol grok neon' 'grok and neon' '(opus sol)' '2026-01-01T06:00:00Z' 21600; do
+      'opus sol grok' 'grok' '(opus sol)' '2026-01-01T06:00:00Z' 21600; do
     fixed=${fixed//" $value"/}
   done
   printf '%s\n' "$fixed" | wc -w
@@ -706,8 +706,8 @@ check "the first turn reads the whole task before starting" \
 check "the Codex first-turn prompt has under 300 fixed words" \
   '[[ -n "$PROMPT" ]] && [ "$(fixed_first_turn_words "$PROMPT")" -lt 300 ]'
 check "without FASTLANE_SEATS the prompt names the default seats and required waits" \
-  '[[ "$PROMPT" == *"run $HERE/review.sh $FIX/pkt opus sol grok neon (it probes grok and neon)"* &&
-     "$PROMPT" == *"This packet'"'"'s review seats are opus sol grok neon. Name them on every review.sh launch, after --out and --tag, except a failed seat'"'"'s one retry, which names only that seat. Start judging when the required seats answer (opus sol)."* ]]'
+  '[[ "$PROMPT" == *"run $HERE/review.sh $FIX/pkt opus sol grok (it probes grok)"* &&
+     "$PROMPT" == *"This packet'"'"'s review seats are opus sol grok. Name them on every review.sh launch, after --out and --tag, except a failed seat'"'"'s one retry, which names only that seat. Start judging when the required seats answer (opus sol)."* ]]'
 echo note > "$FIX/note.md"
 sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; check "refuses a resume while the last turn has no exit file" "[ $? = 3 ]"
 mkdir -p "$FIX/pkt/turns/1/session"; echo "success exited 0" > "$FIX/pkt/turns/1/session/exit"
@@ -1004,11 +1004,11 @@ done
 echo "seat switch"
 new_fix
 echo task > "$FIX/pkt/task.md"; rm "$FIX/pkt/meter-start" "$FIX/pkt/base"
-env FASTLANE_SEATS="opus sol grok" sh "$HERE/session.sh" "$FIX/pkt" > /dev/null 2>&1; RC=$?
+env FASTLANE_SEATS="opus astra sol grok" sh "$HERE/session.sh" "$FIX/pkt" > /dev/null 2>&1; RC=$?
 PROMPT=$(sed -n 1p "$FIX/launches")
-check "FASTLANE_SEATS names its seats on the session's first review launch" '[ "$RC" = 0 ] && [[ "$PROMPT" == *"run $HERE/review.sh $FIX/pkt opus sol grok (it probes grok)"* ]]'
+check "FASTLANE_SEATS names its seats on the session's first review launch" '[ "$RC" = 0 ] && [[ "$PROMPT" == *"run $HERE/review.sh $FIX/pkt opus astra sol grok (it probes grok)"* ]]'
 check "the session names the seats on every launch and starts judging with the required seats" \
-  '[[ "$PROMPT" == *"This packet'"'"'s review seats are opus sol grok. Name them on every review.sh launch, after --out and --tag, except a failed seat'"'"'s one retry, which names only that seat. Start judging when the required seats answer (opus sol)."* ]]'
+  '[[ "$PROMPT" == *"This packet'"'"'s review seats are opus astra sol grok. Name them on every review.sh launch, after --out and --tag, except a failed seat'"'"'s one retry, which names only that seat. Start judging when the required seats answer (opus astra sol)."* ]]'
 mkdir -p "$FIX/pkt/turns/1/session"; echo "success exited 0" > "$FIX/pkt/turns/1/session/exit"
 echo 'session id: abc-123' > "$FIX/pkt/turns/1/session/err"; echo note > "$FIX/note.md"
 env FASTLANE_SEATS="opus astra grok" sh "$HERE/session.sh" "$FIX/pkt" "$FIX/note.md" > /dev/null 2>&1; RC=$?
@@ -1032,8 +1032,8 @@ for seats in '' 'sol grok' 'opus grok' 'opus sol gpt'; do
 done
 new_fix
 review_brief; rm "$FIX/pkt/review-start"
-env FASTLANE_SEATS="opus sol grok" sh "$HERE/review.sh" "$FIX/pkt" > /dev/null 2>&1; RC=$?
-check "cfastlane review.sh takes its default seats from FASTLANE_SEATS" "[ $RC = 0 ] && sed -n 1p '$FIX/launches' | grep -q 'review-brief.md $FIX/pkt/review p1 opus sol grok$'"
+env FASTLANE_SEATS="opus sol grok neon" sh "$HERE/review.sh" "$FIX/pkt" > /dev/null 2>&1; RC=$?
+check "cfastlane review.sh takes its seats from FASTLANE_SEATS" "[ $RC = 0 ] && sed -n 1p '$FIX/launches' | grep -q 'review-brief.md $FIX/pkt/review p1 opus sol grok neon$'"
 rm -r "$FIX/pkt/review" 2>/dev/null; rm -f "$FIX/pkt/review-start"
 env FASTLANE_SEATS="sol grok" sh "$HERE/review.sh" "$FIX/pkt" > /dev/null 2> "$FIX/review.err"; RC=$?
 check "cfastlane review.sh refuses a list without opus before stamping or launching" \
@@ -1046,7 +1046,7 @@ new_fix
 review_brief; rm "$FIX/pkt/review-start"
 check "review source asks for required check evidence and defers only suspended tests" 'grep -Fq "commands and exits of checks the task requires" "$FIX/pkt/review-brief.md" && grep -Fq "TEST marks a finding only about suspended tests" "$FIX/pkt/review-brief.md"'
 sh "$HERE/review.sh" "$FIX/pkt" > /dev/null 2>&1; RC=$?
-check "stamps the review start and delegates the default fastlane panel" "[ $RC = 0 ] && [ -s '$FIX/pkt/review-start' ] && sed -n 1p '$FIX/launches' | grep -q 'review-brief.md $FIX/pkt/review p1 opus sol grok neon$'"
+check "stamps the review start and delegates the default fastlane code review seats" "[ $RC = 0 ] && [ -s '$FIX/pkt/review-start' ] && sed -n 1p '$FIX/launches' | grep -q 'review-brief.md $FIX/pkt/review p1 opus sol grok$'"
 check "an absent review mode delegates auto with the packet base" \
   'grep -Fxq auto "$FIX/review.env" && tail -n 1 "$FIX/review.env" | cmp -s "$FIX/pkt/base" -'
 
@@ -1638,7 +1638,7 @@ brief = Path(entry["verified_brief"])
 assert brief == packet / "review/review-brief.md"
 assert brief.read_bytes() == (packet / "review-brief.md").read_bytes()
 assert datetime.fromisoformat(entry.pop("utc")).utcoffset() == timedelta(0)
-assert entry == dict(number=1, out=str(packet / "review"), tag="p1", seats=["opus", "sol", "grok", "neon"],
+assert entry == dict(number=1, out=str(packet / "review"), tag="p1", seats=["opus", "sol", "grok"],
                      diff=str(patch), sha256=hashlib.sha256(patch.read_bytes()).hexdigest(),
                      delta=None, delta_sha256=None, mode="internal", mode_reason="own-history", codex_quota="unknown",
                      cfastlane_launcher=str(cfastlane), cfastlane_launcher_sha256=hashlib.sha256(cfastlane.read_bytes()).hexdigest(),
