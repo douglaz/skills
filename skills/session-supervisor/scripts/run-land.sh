@@ -60,16 +60,19 @@ require(advertised == ref, "unexpected remote branch")
 git("merge-base", "--is-ancestor", base, head)
 
 author = git("var", "GIT_AUTHOR_IDENT").rsplit(" ", 2)[0]
-forbidden = re.compile(
-    r"\b(?:ai|assistant|claude|anthropic|openai|codex|chatgpt|gpt\w*|llm|model|opus|sonnet|haiku|"
-    r"sol|astra|grok|neon|fable|gemini|copilot|cursor|deepseek)\b|"
-    r"\b(?:co-authored-by|generated\s+with)\b|^\s*(?:[\w-]+[- ])?session(?:[- ]\w+)*\s*:",
+forbidden_name = re.compile(
+    r"\b(?:ai|assistant|claude|anthropic|openai|codex|chatgpt|gpt(?:[2-9][a-z0-9]*)?|llm|"
+    r"grok|gemini|copilot|deepseek|cursor[ -](?:agent|composer|ide))\b", re.I)
+forbidden_trailer = re.compile(
+    r"^[ \t]*(?:co-authored-by|generated[ -]+with(?:[ \t]+|[ \t]*:)|"
+    r"(?:[\w-]+-)?session(?:[-_][\w-]+|[ \t]+(?:id|url|uuid|link|ref))?[ \t]*:)",
     re.I | re.M)
 commits = git("rev-list", f"{base}..{head}").splitlines()
 for commit in commits:
     actual, message = git("show", "-s", "--format=%an <%ae>%n%B", commit).split("\n", 1)
     require(actual == author, f"unexpected author on {commit}")
-    require(not forbidden.search(message), f"forbidden message on {commit}")
+    require(not (forbidden_name.search(message) or forbidden_trailer.search(message)),
+            f"forbidden message on {commit}")
 
 print(f"{ref} {base} -> {head}, {len(commits)} commits checked")
 if args.push:
