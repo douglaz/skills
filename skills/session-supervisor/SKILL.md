@@ -54,7 +54,7 @@ apply. A credible P0 stops landing immediately. Deploys and switch-ons need the 
 4. Read the result, log, notes, tracker IDs, gate evidence, commits and code. Give a fresh session
    the [maintenance brief](references/run-maintenance.md) with the build's bug IDs. Start with
    `scripts/run-start.sh NAME maint MODEL BRIEF fresh` in the same checkout. This archives the
-   previous markers. Watch and inspect the new result as above.
+   previous notes and markers. Watch and inspect the new result as above.
 5. On the execution machine run `scripts/run-land.sh RUNDIR REMOTE BRANCH`. Check the destination,
    Git author identity (required for every new commit) and project conditions. For an authorized
    fast-forward repeat with `--push`. It removes `RUNDIR/target` after success. Confirm cleanup,

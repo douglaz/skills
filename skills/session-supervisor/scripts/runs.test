@@ -39,9 +39,13 @@ grep -q 'model_reasoning_effort=high.*fixture brief' "$dir/unit-build/out"
 [[ $("$watch" demo build) == *'without DONE'* ]]
 "$start" demo next astra brief resume
 grep -q 'exec resume thread-1 ' "$dir/unit-next/out"
+printf 'build notes\n' > "$dir/runs/notes.md"
 echo old > "$dir/runs/DONE"
+echo 'old 0' > "$dir/runs/GATE"
 "$start" demo maint sol brief fresh
-[[ ! -e $dir/runs/DONE && ! -e $HOME/.local/state/demo/thread ]]
+[[ $(cat "$dir/runs/notes.md-before-maint") == 'build notes' && ! -e $dir/runs/notes.md ]]
+[[ $(cat "$dir/runs/DONE-before-maint") == old && $(cat "$dir/runs/GATE-before-maint") == 'old 0' ]]
+[[ ! -e $dir/runs/DONE && ! -e $dir/runs/GATE && ! -e $HOME/.local/state/demo/thread ]]
 [[ $(cat "$dir/unit-maint/out") != *resume* ]]
 
 repo=$dir/repo

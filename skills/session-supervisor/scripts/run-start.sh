@@ -62,7 +62,7 @@ chmod 700 "$script"
 pct=$(python3 -I "$units/codex-quota.py" 2>/dev/null || echo unknown)
 load=$(cut -d' ' -f1 /proc/loadavg)
 now=$(date -u +%FT%TZ)
-for marker in DONE GATE; do
+for marker in DONE GATE notes.md; do
   if [[ -f $dir/runs/$marker ]]; then
     mv -- "$dir/runs/$marker" "$dir/runs/$marker-before-$step"
   fi
