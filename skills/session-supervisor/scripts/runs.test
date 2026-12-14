@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export HOME=$work/home RUN_ROOT=$work/root RUN_HOST=local PATH="$work/bin:$PATH"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture
+cd "$work"
+mkdir -p bin home skills/session-supervisor/scripts scripts/units
+cp "$here"/run-{start,watch}.sh skills/session-supervisor/scripts/
+printf '#!/bin/sh\nexit 1\n' > scripts/units/codex-quota.py
+cat > scripts/units/launch-unit.sh <<'STUB'
+#!/bin/sh
+set -eu
+test "$1 $2" = "--kind other"
+mkdir -p "$4"
+"$6" > "$4/out"
+echo "success exited 0" > "$4/exit"
+STUB
+cat > bin/codex <<'STUB'
+#!/bin/sh
+echo '{"thread_id":"thread-1"}'
+echo "$@"
+STUB
+chmod +x scripts/units/launch-unit.sh
+git init -q -b main seed
+git -C seed commit -qm base --allow-empty
+git clone -q --bare seed upstream
+echo "fixture brief" > brief
+start=skills/session-supervisor/scripts/run-start.sh
+watch=skills/session-supervisor/scripts/run-watch.sh
+dir=$RUN_ROOT/demo
+if PATH="$work/bin" "$BASH" "$start" demo build sol brief seed HEAD work 2>err; then exit 1; fi
+grep -q 'missing executable' err
+chmod +x bin/codex
+"$start" demo build sol brief "$work/upstream" HEAD work
+grep -q 'model_reasoning_effort=high.*fixture brief' "$dir/unit-build/out"
+[[ $("$watch" demo build) == *'without DONE'* ]]
+"$start" demo next astra brief resume
+grep -q 'exec resume thread-1 ' "$dir/unit-next/out"
+echo old > "$dir/runs/DONE"
+"$start" demo maint sol brief fresh
+[[ ! -e $dir/runs/DONE && ! -e $HOME/.local/state/demo/thread ]]
+[[ $(cat "$dir/unit-maint/out") != *resume* ]]
+
+repo=$dir/repo
+land=("$here/run-land.sh" "$dir" origin main)
+stamp() {
+  head=$(git -C "$repo" rev-parse HEAD)
+  echo "$head" > "$dir/runs/DONE"
+  echo "$head 0" > "$dir/runs/GATE"
+}
+refuse() {
+  if output=$("${land[@]}" --push 2>&1) || [[ $output != *"$1"* || ! -d $dir/target ]]; then
+    echo "expected refusal ($1), got $output" >&2
+    exit 1
+  fi
+}
+base=$(cat "$dir/runs/base")
+for message in 'Session-Id: sample' 'Co-Authored-By: sample' 'Generated with tooling' 'Use AI'; do
+  git -C "$repo" commit -qm "$message" --allow-empty
+  stamp
+  refuse 'forbidden message'
+  git -C "$repo" reset -q "$base"
+done
+GIT_AUTHOR_NAME=Other git -C "$repo" commit -qm change --allow-empty
+stamp
+refuse 'unexpected author'
+git -C "$repo" reset -q "$base"
+git -C "$repo" commit -qm change --allow-empty
+refuse DONE
+stamp
+touch "$repo/untracked"
+refuse dirty
+rm "$repo/untracked"
+echo "$base 0" > "$dir/runs/GATE"
+refuse GATE
+echo "$head 124" > "$dir/runs/GATE"
+refuse GATE
+stamp
+[[ $("$watch" demo maint) == *"DONE [$head]"* ]]
+"${land[@]}"
+[[ -d $dir/target && $(git -C upstream rev-parse main) == "$base" ]]
+git -C seed commit -qm concurrent --allow-empty
+git -C seed push -q "$work/upstream" main
+git -C "$repo" fetch -q
+refuse merge-base
+git -C "$repo" rebase -q origin/main
+stamp
+"${land[@]}" --push
+[[ ! -e $dir/target && $(git -C upstream rev-parse main) == "$head" ]]
