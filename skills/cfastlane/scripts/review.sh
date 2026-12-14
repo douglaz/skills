@@ -99,7 +99,7 @@ def kept_bytes(path, digest, label):
     return data
 
 
-def patch_delta(base, before, after):
+def patch_delta(base, before, after, make_diff_command):
     with tempfile.TemporaryDirectory() as scratch:
         index = Path(scratch) / 'index'
         env = dict(os.environ, GIT_INDEX_FILE=str(index))
@@ -118,11 +118,16 @@ def patch_delta(base, before, after):
             if patch:
                 git('apply', '--cached', '--whitespace=nowarn', '-', data=patch)
             trees.append(git('write-tree').decode().strip())
-        return git('diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv',
-                   '--no-relative', '--ignore-submodules=none', '--submodule=short', *trees)
+    result = subprocess.run([*make_diff_command, '--trees', worktree, base, *trees], stdout=subprocess.PIPE,
+                            env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+    if result.returncode:
+        sys.exit(f'cannot prepare review delta: make-diff.sh --trees failed (exit {result.returncode}); '
+                 'no review launched')
+    return result.stdout
 
 
-def prepare_launch(base, full, digest, previous):
+def prepare_launch(base, full, digest, history, make_diff_command, renderer_sha):
+    previous = json.loads(history[-1]) if history else None
     number = previous['number'] + 1 if previous else 1
     key = sha(json.dumps([str(out), tag, digest]).encode())
     inputs = packet / 'review-inputs' / f'{number}-{key}'
@@ -130,20 +135,35 @@ def prepare_launch(base, full, digest, previous):
     kept = inputs / 'full.patch'
     delta, delta_sha = None, None
     if previous:
-        before = kept_bytes(previous.get('verified_diff'), previous['sha256'], 'full patch')
+        last_full = kept_bytes(previous.get('verified_diff'), previous['sha256'], 'full patch')
+        before = None
         if previous['sha256'] != digest:
-            delta = str(inputs / 'delta.patch')
-            data = patch_delta(base, before, full)
-            Path(delta).write_bytes(data)
-            delta_sha = sha(data)
+            before = last_full
         elif previous['delta'] is not None:
             delta, delta_sha = previous['delta'], previous['delta_sha256']
             kept_bytes(delta, delta_sha, 'delta')
+            if previous.get('delta_renderer_sha256') != renderer_sha:
+                # Older launchers recorded a full-patch renderer hash even for a delta rendered in
+                # the worktree. Skip same-candidate retries to find the original before tree.
+                earlier = (json.loads(row) for row in reversed(history[:-1]))
+                predecessor = next((row for row in earlier if row['sha256'] != digest), None)
+                if predecessor is None:
+                    sys.exit('cannot rebuild review delta: no earlier review has a different full patch SHA-256; '
+                             'restore the earlier review launch record from the packet backup before re-reviewing')
+                before = kept_bytes(predecessor.get('verified_diff'), predecessor['sha256'], 'full patch')
+        if before is not None:
+            delta = str(inputs / 'delta.patch')
+            data = patch_delta(base, before, full, make_diff_command)
+            Path(delta).write_bytes(data)
+            delta_sha = sha(data)
     kept.write_bytes(full)
-    return dict(number=number, out=str(out), tag=tag, seats=seats, diff=str(diff), sha256=digest,
-                verified_diff=str(kept), delta=delta, delta_sha256=delta_sha)
+    launch = dict(number=number, out=str(out), tag=tag, seats=seats, diff=str(diff), sha256=digest,
+                  verified_diff=str(kept), delta=delta, delta_sha256=delta_sha)
+    if delta is not None:
+        launch['delta_renderer_sha256'] = renderer_sha
+    return launch
 
-def verified_patch(base):
+def verified_patch(base, scratch):
     try:
         full = diff.read_bytes()
     except OSError as error:
@@ -160,19 +180,19 @@ def verified_patch(base):
             sys.exit(f'{make_diff} is not an executable file; no review launched')
         make_diff_bytes = make_diff.read_bytes()
         make_diff_sha = sha(make_diff_bytes)
-        with tempfile.TemporaryDirectory() as scratch:
-            current = Path(scratch) / 'diff.patch'
-            snapshot = Path(scratch) / 'make-diff.sh'
-            snapshot.write_bytes(make_diff_bytes)
-            snapshot.chmod(0o700)
-            # The declared interpreter can read the snapshot from a noexec scratch directory.
-            header = make_diff_bytes.partition(b'\n')[0]
-            interpreter = header[2:].strip().split(None, 1) if header.startswith(b'#!') else []
-            result = subprocess.run([*interpreter, snapshot, worktree, base, current], stdout=subprocess.DEVNULL,
-                                    env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
-            if result.returncode:
-                sys.exit(f'make-diff.sh failed (exit {result.returncode}); no review launched')
-            actual = sha(current.read_bytes())
+        current = scratch / 'diff.patch'
+        snapshot = scratch / 'make-diff.sh'
+        snapshot.write_bytes(make_diff_bytes)
+        snapshot.chmod(0o700)
+        # The declared interpreter can read the snapshot from a noexec scratch directory.
+        header = make_diff_bytes.partition(b'\n')[0]
+        interpreter = header[2:].strip().split(None, 1) if header.startswith(b'#!') else []
+        command = [*interpreter, snapshot]
+        result = subprocess.run([*command, worktree, base, current], stdout=subprocess.DEVNULL,
+                                env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+        if result.returncode:
+            sys.exit(f'make-diff.sh failed (exit {result.returncode}); no review launched')
+        actual = sha(current.read_bytes())
         if sha(make_diff.read_bytes()) != make_diff_sha:
             sys.exit(f'{make_diff} changed while verifying the review diff; no review launched')
     except (OSError, RuntimeError) as error:
@@ -180,7 +200,7 @@ def verified_patch(base):
     if digest != actual:
         sys.exit(f'review diff {diff} sha256 {digest} differs from candidate sha256 {actual}; '
                  're-run make-diff.sh and update the review brief before launching')
-    return full, digest, make_diff, make_diff_sha
+    return full, digest, make_diff, make_diff_sha, command
 
 
 def launch_readers(launch, log_path, requested_mode, base, kept_brief, launch_receipt):
@@ -246,7 +266,6 @@ with marker_context, (packet / 'review-launches.lock').open('a') as lock:
         sys.exit(f'{out} exists: use a fresh --out and --tag for a retry or re-review')
     log_path = packet / 'review-launches.jsonl'
     rows = log_path.read_text().splitlines() if log_path.exists() else []
-    previous = json.loads(rows[-1]) if rows else None
     requested_mode = json.loads((packet / 'config.json').read_text()).get('review_mode', 'auto')
     if requested_mode not in ('auto', 'external'):
         sys.exit('config.json review_mode must be auto or external')
@@ -256,8 +275,10 @@ with marker_context, (packet / 'review-launches.lock').open('a') as lock:
     if caller_mode == 'external':
         requested_mode = 'external'
     base = (packet / 'base').read_text().strip()
-    full, digest, make_diff, make_diff_sha = verified_patch(base)
-    launch = prepare_launch(base, full, digest, previous)
+    # The delta and full patch use the same captured make-diff.sh bytes.
+    with tempfile.TemporaryDirectory() as scratch:
+        full, digest, make_diff, make_diff_sha, command = verified_patch(base, Path(scratch))
+        launch = prepare_launch(base, full, digest, rows, command, make_diff_sha)
     if prepare == 'yes':
         if launch['delta']:
             print(launch['delta'])
