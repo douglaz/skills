@@ -101,9 +101,9 @@ find_echo() {
     function in_input(first, last, before) {
       if (before !~ /^[[:blank:]]*([❯›>][[:blank:] ]+)?$/) return 0
       # A framed composer can park the terminal cursor in its footer.
-      # Only the rows from its prompt to the closing rule are input.
-      if (opening && divider > opening)
-        return first == opening && last == divider - 1 && prompt < divider
+      # A newer prompt below the closing rule uses the cursor check.
+      if (opening && prompt < divider)
+        return first == opening && last == divider - 1
       return first >= prompt && last == cursor
     }
 

@@ -192,6 +192,10 @@ if state.startswith("question-"):
         frame(question_rows(kind))
 elif state == "board-dialog":
     frame(expected.splitlines())
+elif state == "board-plain":
+    if expected:
+        transcript.extend([rule, mark + expected, rule])
+    frame([*transcript, "fixture footer", "› "])
 elif state == "dialog":
     frame(["Fixture question for reader@example.invalid?",
            "Waiting on your decision about npub1abcdefghijklmnopqrstuvwxyz02.",
@@ -266,7 +270,11 @@ with open(trace, "ab", buffering=0) as received:
         elif state == "board-split-approval":
             frame([mark + line.decode(errors="replace"), "Do you want to", "proce", "ed?"])
         elif state == "board-late-menu":
-            frame(["2. Cancel " + line.decode(errors="replace")])
+            # The terminal wraps between the option number and its period.
+            frame([" " * (size.columns - 2) + "11. Check", top,
+                   mark + line.decode(errors="replace"), rule, "fixture footer"])
+        elif state == "board-plain":
+            frame([*transcript, "fixture footer", "› " + line.decode(errors="replace")])
         elif state == "board-hidden-echo":
             frame(["fixture redrawn without echo"])
         else:

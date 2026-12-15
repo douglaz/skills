@@ -23,7 +23,8 @@ run_board_say() {
 board_utc_stamp='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 
 expect_board_delivery() {
-  local label=$1 message=$2 input=$3 rc=0 attempt stamp
+  local label=$1 message=$2 input=$3 rc=0 attempt stamp sends
+  sends=$(wc -l < "$WORK/sends")
   : > "$WORK/board.log"
   run_board_say member-a member-b "$message" || rc=$?
   for ((attempt=0; attempt<50; attempt++)); do
@@ -31,7 +32,7 @@ expect_board_delivery() {
     sleep 0.1
   done
   read -r stamp _ < "$WORK/board.log" || stamp=
-  if [[ $rc == 0 && $stamp =~ $board_utc_stamp ]] &&
+  if [[ $rc == 0 && $stamp =~ $board_utc_stamp && $(wc -l < "$WORK/sends") == "$((sends + 2))" ]] &&
      cmp -s "$input" <(printf 'member-a: %s\r' "$message") &&
      cmp -s "$WORK/board.log" <(printf '%s member-a -> member-b: %s\n' "$stamp" "$message") &&
      [[ ! -s "$WORK/board-outsider.input" && ! -s "$WORK/board-chair.input" && ! -s "$WORK/board-neighbor.input" ]]; then
@@ -46,8 +47,20 @@ expect_board_delivery 'board send types the exact prefix, literal text and Enter
 
 tmux respawn-pane -k -t "$board_receiver" claude -I "$WORK/pane.py" empty "$WORK/board-trailing.input" ''
 wait_for_prompt "$board_receiver" 'fixture footer'
-expect_board_delivery 'board sends a literal message with trailing spaces' \
-  'Ready for the board?  ' "$WORK/board-trailing.input"
+board_wrapped='Ready for the board? Here is the documentation to review.  '
+expect_board_delivery 'board confirms a wrapped framed echo with trailing spaces' \
+  "$board_wrapped" "$WORK/board-trailing.input"
+
+tmux respawn-pane -k -t "$board_receiver" claude -I "$WORK/pane.py" board-plain "$WORK/board-plain.input" ''
+wait_for_prompt "$board_receiver" 'fixture footer'
+expect_board_delivery 'board confirms a soft-wrapped echo at the plain input cursor' \
+  "$board_wrapped" "$WORK/board-plain.input"
+
+tmux respawn-pane -k -t "$board_receiver" claude -I "$WORK/pane.py" \
+  board-plain "$WORK/board-plain-history.input" 'Earlier output'
+wait_for_prompt "$board_receiver" 'fixture footer'
+expect_board_delivery 'board confirms a single-line plain echo below an older frame' \
+  'Ready for the board?' "$WORK/board-plain-history.input"
 
 tmux respawn-pane -k -t "$board_receiver" claude -I "$WORK/pane.py" empty "$WORK/board-refusals.input" ''
 wait_for_prompt "$board_receiver" 'fixture footer'
@@ -114,20 +127,21 @@ expect_board_dialog 'board refuses a numbered menu whose description quotes a nu
   'Press a number.' '❯ 1. Continue' '  > 1. First note' '  > 2. Second note' '2. Cancel'
 
 expect_board_late_dialog() {
-  local fixture=$1 label=$2 message=$3 rc=0 stamp
+  local fixture=$1 label=$2 message=$3 rc=0 stamp sends
   local input="$WORK/$fixture-board.input"
   tmux respawn-pane -k -t "$board_receiver" claude -I "$WORK/pane.py" "$fixture" "$input" ''
   wait_for_prompt "$board_receiver" 'fixture footer'
+  sends=$(wc -l < "$WORK/sends")
   cp -- "$WORK/board.log" "$WORK/board-previous.log"
   run_board_say member-a member-b "$message" > "$WORK/board-reply" 2>&1 || rc=$?
   read -r stamp _ < <(tail -n 1 "$WORK/board.log") || stamp=
-  if [[ $rc == 3 && $stamp =~ $board_utc_stamp ]] &&
+  if [[ $rc == 3 && $stamp =~ $board_utc_stamp && $(wc -l < "$WORK/sends") == "$((sends + 1))" ]] &&
      cmp -s "$input" <(printf 'member-a: %s' "$message") &&
      cmp -s "$WORK/board.log" <(cat "$WORK/board-previous.log"
                                printf '%s [typed, not sent] member-a -> member-b\n' "$stamp"); then
     pass "$label"
   else
-    fail "$label" "unexpected exit $rc, keys or log"
+    fail "$label" "expected exit 3, one key call and a refusal log; got exit $rc and $(($(wc -l < "$WORK/sends") - sends)) key calls"
   fi
 }
 
@@ -135,7 +149,7 @@ expect_board_late_dialog late-dialog 'a dialog opening after board typing gets a
 expect_board_late_dialog board-inline-approval 'board leaves the inline prompt unanswered beside its echo' 'Hello'
 expect_board_late_dialog board-split-approval 'board leaves the split approval unanswered beside its echo' \
   'Only the chair decides what follows.'
-expect_board_late_dialog board-late-menu 'board leaves a late numbered option unanswered' 'Hello'
+expect_board_late_dialog board-late-menu 'board leaves a soft-wrapped late numbered option unanswered' 'Hello'
 expect_board_late_dialog board-hidden-echo 'board records an interruption when the typed text is missing' 'Hello'
 
 run_fake_board_send() (
@@ -193,9 +207,6 @@ expect_fake_board_send 'board ignores a redrawn sender prefix above the empty in
 expect_fake_board_send 'board ignores a redraw exposing an old wrapped copy above the footer' \
   'Hello again' $'member-a: Hello   Notes\n  again\nfixture footer' $'member-a: Hello\n  again\nfixture footer' \
   3 '[typed, not sent] member-a -> member-b' -l -- 'member-a: Hello again'
-expect_fake_board_send 'board sends one Enter when a new wrapped echo appears' \
-  'Hello again' 'fixture footer' $'  member-a: Hello \n  again' \
-  0 'member-a -> member-b: Hello again' -l -- 'member-a: Hello again' Enter
 expect_fake_board_send 'board refuses when a later sender prefix would hide a late approval' \
   'Review Do you' 'fixture footer' $'member-a: Review Do you\nmember-a: Notes | member-a: Review\nDo you approve?' \
   3 '[typed, not sent] member-a -> member-b' -l -- 'member-a: Review Do you'
