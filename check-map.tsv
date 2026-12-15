@@ -9,6 +9,11 @@ README.md	-	Repository overview
 check-tracker.test	check-tracker.test check-fast.test	Gate tests exercise tracker export validation against valid and invalid records
 skills/*/SKILL.md	install.test	Installer checks skill metadata and companion handoffs
 skills/fastlane/	scripts/units/units.test install.test	Compatibility links and installer discovery
+skills/cfastlane/scripts/closeout.py	scripts/units/ install.test	External closeout link and installer discovery
+archive/skills/cfastlane/scripts/close.py	scripts/units/	Commit range scanner used by closeout
+archive/skills/cfastlane/scripts/closeout.*	scripts/units/	Shared closeout command and tests
+archive/skills/fastlane/scripts/detached.*	scripts/units/	Detached-run command and tests
+archive/skills/fastlane/scripts/file-followups.*	scripts/units/	Follow-up filing command and tests
 skills/pr-with-codex-bot-review-merge/	skills/pr-with-codex-bot-review/	Companion merge procedure uses the PR scripts
 skills/pr-with-codex-bot-review/SKILL.md	scripts/units/units.test	Shared tests check the PR watch and pre-review commands
 scripts/units/	install.test skills/session-supervisor/	Shared tools support compatibility links and milestone runs
