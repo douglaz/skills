@@ -142,7 +142,7 @@ set -- systemd-run --user --unit="$UNIT" --collect --expand-environment=no \
   "$@"
 submit_rc=0
 if [ -n "${FASTLANE_PROMPT_DEADLINE:-}" ]; then
-  . "$(dirname "$0")/deadline.sh"
+  . "$(dirname "$(readlink -f -- "$0")")/deadline.sh"
   run_with_prompt_deadline "$@" || submit_rc=$?
 else
   "$@" || submit_rc=$?
