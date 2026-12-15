@@ -94,10 +94,19 @@ refuse_dialog() {
   fail 3 'target pane may show a dialog; try again later'
 }
 
-capture() { "${tmux_cmd[@]}" capture-pane -p -J -t "$pane"; }
+capture() { "${tmux_cmd[@]}" capture-pane -p -J -t "$pane" "$@"; }
 
 find_echo() {
-  BOARD_STAGED_LINE="$1" BOARD_SENDER_PREFIX="$from:" awk -v mode="$3" '
+  BOARD_STAGED_LINE="$1" BOARD_SENDER_PREFIX="$from:" awk -v mode="$3" -v cursor="${4:-}" '
+    function in_input(first, last, before) {
+      if (before !~ /^[[:blank:]]*([❯›>][[:blank:] ]+)?$/) return 0
+      # A framed composer can park the terminal cursor in its footer.
+      # Only the rows from its prompt to the closing rule are input.
+      if (opening && divider > opening)
+        return first == opening && last == divider - 1 && prompt < divider
+      return first >= prompt && last == cursor
+    }
+
     # Match the whole staged message across display rows, allowing padding and
     # spaces dropped at wraps. Keep the text before and after the matched span.
     function strip_echo(first, column,    row, i, remaining, piece, before) {
@@ -109,6 +118,7 @@ find_echo() {
         sub(/[[:space:]]+$/, "", piece)
         if (!length(piece)) return 0
         if (index(piece, remaining) == 1) {
+          if (mode != "duplicate" && (piece != remaining || !in_input(first, row, before))) return 0
           for (i = first; i < row; i++) rows[i] = ""
           rows[row] = substr(piece, length(remaining) + 1)
           rows[first] = before rows[first]
@@ -121,7 +131,14 @@ find_echo() {
       return 0
     }
 
-    { rows[NR] = $0 }
+    {
+      rows[NR] = $0
+      if ($0 ~ /^[─╌]{3,}$/) divider = NR
+      if ($0 ~ /^[[:blank:]]*[❯›>]([[:blank:] ]|$)/) {
+        prompt = NR
+        if (rows[NR-1] ~ /^[─╌]+( .+ [─╌]+)?$/) opening = NR
+      }
+    }
     END {
       staged = ENVIRON["BOARD_STAGED_LINE"]
       sub(/[[:space:]]+$/, "", staged)
@@ -160,8 +177,15 @@ literal=$text
 if [[ $literal == *';' ]]; then literal=${literal%;}'\;'; fi
 "${tmux_cmd[@]}" send-keys -t "$pane" -l -- "$literal" || fail 2 'could not type the message'
 sleep 1
-after=$(capture) || refuse_dialog typed
-if [[ $after == "$before" ]] || ! remaining=$(find_echo "$text" "$after" remainder) ||
+# Count joined lines through the cursor. Keep soft wraps joined in the full
+# capture too, so a wrap cannot split a dialog marker. Separate the two
+# captures with a control character that cannot appear in displayed text.
+frame=$(capture -E '#{cursor_y}' \; \
+  display-message -p -t "$pane" $'\037' \; capture-pane -p -J -t "$pane") || refuse_dialog typed
+cursor=$(printf %s "${frame%%$'\037'*}" | wc -l)
+after=${frame#*$'\037\n'}
+if [[ $after == "$frame" || $after == "$before" ]] ||
+   ! remaining=$(find_echo "$text" "$after" remainder "$cursor") ||
    looks_like_dialog "$remaining"; then
   refuse_dialog typed
 fi

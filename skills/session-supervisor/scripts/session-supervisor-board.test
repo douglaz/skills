@@ -144,6 +144,8 @@ run_fake_board_send() (
     case $3 in
       capture-pane)
         if [[ -s "$WORK/board-fake.keys" ]]; then
+          # The fake leaves the cursor on the last displayed row.
+          if [[ $* == *'#{cursor_y}'* ]]; then printf '%s\n\037\n' "$after_capture"; fi
           printf '%s\n' "$after_capture"
         else
           printf '%s\n' "$before_capture"
@@ -170,7 +172,7 @@ expect_fake_board_send() {
      cmp -s "$WORK/board.log" <(printf '%s %s\n' "$stamp" "$expected_log"); then
     pass "$label"
   else
-    fail "$label" "expected exit $expected_rc and matching keys and log, got exit $rc"
+    fail "$label" "expected exit $expected_rc and matching keys and log, got exit $rc and $(grep -cx Enter "$WORK/board-fake.keys") Enter"
   fi
 }
 
@@ -184,6 +186,13 @@ expect_fake_board_send 'board refuses before typing when a redraw would expose a
 expect_fake_board_send 'board refuses before typing when an old copy wraps across rows' \
   'Hello again' $'member-a: Notes | member-a: Hello \n  again' \
   $'member-a: Notes | member-a: Hello \n  again\nmember-a: Hello again' 3 "$duplicate_board_log"
+empty_input=$'\n──────\n❯ \n──────\nfixture footer'
+expect_fake_board_send 'board ignores a redrawn sender prefix above the empty input' \
+  'Hello again' "Notes   : Hello again$empty_input" "member-a: Hello again$empty_input" \
+  3 '[typed, not sent] member-a -> member-b' -l -- 'member-a: Hello again'
+expect_fake_board_send 'board ignores a redraw exposing an old wrapped copy above the footer' \
+  'Hello again' $'member-a: Hello   Notes\n  again\nfixture footer' $'member-a: Hello\n  again\nfixture footer' \
+  3 '[typed, not sent] member-a -> member-b' -l -- 'member-a: Hello again'
 expect_fake_board_send 'board sends one Enter when a new wrapped echo appears' \
   'Hello again' 'fixture footer' $'  member-a: Hello \n  again' \
   0 'member-a -> member-b: Hello again' -l -- 'member-a: Hello again' Enter
