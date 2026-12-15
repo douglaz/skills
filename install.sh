@@ -220,6 +220,11 @@ reconcile_target_companions() {
       processed+="$dependency|"
       dependency_source="$install_dir/skills/$dependency"
       dependency_target="$target_dir/$dependency"
+      # A dangling link from an earlier layout can still occupy this companion's path.
+      if [[ -L "$dependency_target" && ! -e "$dependency_target" &&
+            $(readlink "$dependency_target") == "$install_dir"/* ]]; then
+        prune_skill_link "$dependency_target" "$target_dir"
+      fi
       if [[ ! -f "$dependency_source/SKILL.md" ]] \
          || ! skill_declares_exact_name "$dependency_source/SKILL.md" "$dependency"; then
         echo "  $dependency [$target_dir]: WARNING - required companion source is missing or declares the wrong skill name"
@@ -315,25 +320,23 @@ remove_symlinks_from_dir() {
   fi
 }
 
-# A retired skill can leave a compatibility directory behind. For a link that
-# still resolves, require the exact managed path before pruning it.
-prune_stale_symlinks() {
-  local dir="$1"
-  local target_path
+prune_skill_link() {
+  local link="$1" dir="$2"
 
-  [[ -d "$dir" ]] || return 0
+  rm -- "$link"
+  echo "  ${link##*/} [$dir]: pruned stale symlink (source no longer in repo)"
+  ((pruned_count += 1))
+}
+
+# A retired skill can leave a compatibility directory behind after losing SKILL.md.
+prune_stale_symlinks() {
+  local dir="$1" link skill
 
   for link in "$dir"/*; do
-    [[ -L "$link" ]] || continue
-    target_path=$(readlink "$link")
-    if [[ -e "$link" ]]; then
-      [[ "$target_path" == "$install_dir/skills/${link##*/}" && ! -f "$link/SKILL.md" ]] || continue
-    fi
-    if [[ "$target_path" == "$install_dir"/* ]]; then
-      rm "$link"
-      echo "  $(basename "$link") [$dir]: pruned stale symlink (source no longer in repo)"
-      ((pruned_count += 1))
-    fi
+    [[ -L "$link" && ! -f "$link/SKILL.md" ]] || continue
+    skill=${link##*/}
+    [[ $(readlink "$link") == "$install_dir/skills/$skill" ]] || continue
+    prune_skill_link "$link" "$dir"
   done
 }
 

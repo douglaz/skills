@@ -176,6 +176,12 @@ done
 for skill in "${archived_skills[@]}"; do
   link_skill "$b" "$skill"
 done
+for target_dir in "$b/home/.claude/skills" "$b/codexhome/skills"; do
+  ln -s "$b/clone/skills/missing/original" "$target_dir/local-alias"
+  ln -s "$b/foreign/missing" "$target_dir/foreign-link"
+  mkdir "$target_dir/local-skill"
+  printf 'local notes\n' > "$target_dir/local-skill/NOTES.md"
+done
 out=$(run "$b" --target both); rc=$?
 prune_failures=""
 for target_dir in "$b/home/.claude/skills" "$b/codexhome/skills"; do
@@ -187,6 +193,14 @@ for target_dir in "$b/home/.claude/skills" "$b/codexhome/skills"; do
       prune_failures+="$target_dir/$skill pruning not reported; "
     fi
   done
+  if [[ $(readlink "$target_dir/local-alias") != "$b/clone/skills/missing/original" ||
+        $(readlink "$target_dir/foreign-link") != "$b/foreign/missing" ]]; then
+    prune_failures+="$target_dir changed an unmanaged link; "
+  fi
+  if [[ ! -f "$target_dir/local-skill/NOTES.md" ]] ||
+     ! grep -Fxq 'local notes' "$target_dir/local-skill/NOTES.md"; then
+    prune_failures+="$target_dir changed a local skill directory; "
+  fi
   for source in "$b"/clone/skills/*; do
     [[ -f "$source/SKILL.md" ]] || continue
     skill=${source##*/}
