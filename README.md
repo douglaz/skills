@@ -2,8 +2,8 @@
 
 Shared agent skills for [Claude Code](https://claude.com/claude-code) and
 [OpenAI Codex](https://github.com/openai/codex). The repo collects the
-workflows I reach for most: multi-reviewer review loops, beads planning, PR
-landing, Lightning ops, code simplification, and writing checks.
+tools I use for PR landing, fleet supervision, Lightning operations, code
+simplification and writing checks.
 
 Each skill sticks to the shared agent-skills format, so the same source can be
 installed into both tools.
@@ -17,9 +17,10 @@ printing why each file was selected and the total wall time. Any failure blocks.
 The fast gate uses GNU `timeout` to stop the run at the 120-second budget and
 returns `124` when it reaches that limit.
 
-The [test map](check-map.tsv) adds cross-skill dependencies to each skill's own
-tests. Changes to the installer, gate or map, unmapped paths, and empty test
-selections fall back to the full gate. `./check.sh --select BASE [TIP]` prints the
+Each skill and the [shared tools](scripts/units/) run their own tests. The
+[test map](check-map.tsv) adds checks for callers in other directories. Changes
+to the installer, gate or map, unmapped paths, and empty test selections fall
+back to the full gate. `./check.sh --select BASE [TIP]` prints the
 selection alone. With a `TIP` it compares the two commits and discovers skill tests
 from that tip. Both forms use the current test map.
 
@@ -46,28 +47,6 @@ lesson recorded in a local config is lost the moment someone works on another bo
 Rules earn a place in the block only if they apply to essentially any repo, an
 agent gets them wrong by default, and you can name the incident that produced
 them — it is copied everywhere, so bloat gets the whole thing ignored.
-
-### multi-reviewer-loop
-
-Reviews the current branch with fastlane's `review.sh` panel. Opus and sol are
-required by default, with grok and neon when available. Each seat runs in a
-capped `systemd-run --user` unit and reads the same diff and brief.
-
-Merge and verify findings, fix introduced or brief-blocking P0/P1, and file
-P2/P3 and older P0/P1 outside the brief as follow-ups. Validate repairs and
-re-review until no introduced or brief-blocking P0/P1 remains open. When the
-change documents behaviour, run a consistency pass on the changed files and
-their documentation before reporting `CLEAN`.
-
-```
-/multi-reviewer-loop              # up to 6 passes (default panel)
-/multi-reviewer-loop 3            # up to 3 passes
-/multi-reviewer-loop 5 focus on error handling  # 5 passes, focused review
-/multi-reviewer-loop --reviewers opus           # pin a single seat
-```
-
-Renamed from `codex-review-loop` when the second reviewer landed. Rerun
-`install.sh` to drop the stale symlink.
 
 ### complexity-reducer
 
@@ -248,31 +227,6 @@ green light — where the forge can enforce a rule server-side, put it there ins
 `scripts/bot-gate.test` exercises it against a stubbed `gh` — each case
 a defect found in review, each shown to go red against the real bug.
 
-### delegate-to-manager
-
-Turns the main Claude Code session into the owner's assistant, which runs on Fable. A background "manager" subagent,
-one per task, handles grilling, triage, panels, edits, reviews and PRs. The
-assistant relays both ways and filters out mechanical noise. It answers a question itself only when a
-recorded decision already settles it, and says which one. Technical questions go to a reviewer panel
-before they reach the owner. The assistant watches long jobs and starts a new manager only at a task or
-milestone boundary, never because of the manager's context size. The manager
-pushes and opens PRs without asking. On a greenfield or pre-production project
-draining beads, the assistant asks at the start of every session whether to run the drain lane; it
-stays off unless the owner says yes. In the lane the manager also works the bot rounds, merges once
-`bot-gate` exits 0, and moves on to the next ready bead. There is no default manager: the assistant
-asks the owner unless this session or a memory rule already settles it. It is an Opus subagent or a
-sol manager, whose turns are codex `gpt-6.2-sol` turns at `high`, each run as a
-`systemd-run --user` unit that the assistant watches.
-
-```text
-/delegate-to-manager triage the next bead
-```
-
-Best fit: you've been driving a multi-phase workflow by hand and want each phase in an empty context
-while you keep only the decisions. `references/manager-brief-template.md` is the standing brief every
-manager reads first. It keeps memory reads per activity, because a manager that read everything up
-front used about 110k tokens before starting work.
-
 ### session-supervisor
 
 Scans Claude Code and Codex panes across machines for pending decisions, open dialogs,
@@ -302,77 +256,12 @@ from the launcher. Alerts need an owner-created `ntfy-topic` file in the config 
 The full `./check.sh` runs the session-supervisor tests on private tmux servers with fixture data
 and local transport stubs.
 
-### fastlane
-
-The manager writes a short task file and calls codex (`gpt-6.2-sol` at `high`) directly.
-opus and sol read the diff, joined by grok and neon when their one-word probes answer.
-astra and fable join only when named,
-and fable is never waited on. The manager judges the findings,
-commits, deploys and runs the live test: one full end-to-end journey through the deployed system,
-driven the way a real user would drive it. The loop repeats until the live test is perfect. Tests
-are neither run nor fixed until then; test-only findings go on a deferred list, which becomes the
-next task once the live test passes. For spec-only work there is no live test, and the lane is about
-writing the spec.
-
-```text
-/fastlane get the signup flow working live
-```
-
-Every codex run and reader is a capped `systemd-run --user` unit that writes an exit file.
-`scripts/wait.sh` takes its deadline in seconds and returns 0/1/2/124. `scripts/launch-unit.sh` refuses
-below a free-space floor (45 GiB by default) and refuses a deploy during a live run and the reverse;
-it and `wait.sh` keep the lane's wait record, one line per armed wait, so a finished job nobody waits
-on shows up. `references/live-test-template.md` is where each project defines what its live test
-means. `scripts/fastlane.test`, run by `./check.sh`, covers the record, the busy check and the floor.
-
-`scripts/decision-panel.py` uses the same readers for owner questions with a set of options. It
-records ballots, applies the owner's 2026-11-05 vote rule and writes a synthesis. If the first round
-accepts no pick, run one evidence round. Readers see the first round's anonymous evidence and vote
-again under the same rule. The owner decides if that round accepts no pick. See the
-[decision panel instructions](skills/fastlane/SKILL.md#owner-decision-panels).
-
-### cfastlane
-
-The fast lane for one bounded packet, inheriting its rules with five exceptions: one session
-plans, codes, builds and writes the handoff; a script commits after scans; the session fills the
-fixed review brief, calls reviewers, waits, judges, repairs accepted P0/P1 and re-reviews in its
-turn, ending for the owner before lowering a reviewer's P0/P1 or when it raises one it believes
-should not or cannot be fixed; it stops early only for a named obstacle and reviews only a
-complete candidate; tokens are measured per role without a
-limit; and the scope stays bounded. The same session is resumed for repairs, with no separate
-manager or implementer. opus and sol review before commit, plus grok and neon when available; astra
-and fable join only when named, and fable is never waited on. The script commits, then the live test decides. Tests stay
-suspended until it passes, just as in fastlane. Use fastlane for an open-ended lane or several
-managers.
-
-```text
-/cfastlane add the admission step
-```
-
-`scripts/session.sh` starts and resumes the session. `scripts/close.py` commits after its banned-text
-and allowed-path scans, and refuses any submodule with uncommitted or untracked files.
-Before staging, it checks that the candidate diff matches the latest recorded review launch.
-`scripts/closeout.py` opens the packet PR, starts the gate and bot watch, lands the PR on
-request, and opens a separate PR for Beads follow-ups.
-`scripts/review.sh` reuses fastlane's panel; `scripts/receipt.py` records post-live evidence for
-close-out. `scripts/meter.py` reads Codex and Claude transcripts and reports token breakdowns,
-model calls and estimated USD at dated list prices. Its `--cost-line` option summarizes new and
-total tokens, turns and cost for the combined session, each reviewer seat and the assistant when
-given a Claude transcript. It names unpriced models, unmeasured readers and missing seats.
-The meter only measures and never limits work.
-It reuses `fastlane`'s `launch-unit.sh`, `wait.sh`, `make-diff.sh` and `review.sh`, so install both.
-Keep the packet's `waits` file at its root for the shared wait record and deploy/live busy check.
-`scripts/cfastlane.test`, run by `./check.sh`, covers the meter, scans, receipt and launchers.
-
 ### token-ledger
 
 Measures how many tokens a project consumed across Claude Code and Codex. It builds the figures from
 local transcripts (`~/.claude/projects`, `~/.codex/sessions`) and estimates the cost at API list
-prices. Every call lands in a per-call ledger, attributed to:
-- a provider and model;
-- a role: rloop Manager, Implementer, Reviewer seat, panel reader, delegate manager or assistant;
-- a day;
-- an rloop Run, and that Run's tracker bead.
+prices. The ledger records provider, model, role and day, along with the run and step when
+known. Historical transcripts keep their original roles and tracker references.
 
 The report gives totals, the costliest beads with their Rounds, the trend by week, and the gaps. The
 gaps include tools that leave no token records, sessions shared across projects, and an outdated
@@ -459,7 +348,22 @@ Use the galtland-code-style skill to review this crate for convention conformanc
 Best fit: writing Rust that should match these conventions, or reviewing a
 crate for style, error handling, and logging quality.
 
+## Shared tools
+
+[Unit tools](scripts/units/) launch capped jobs, wait for results, prepare diffs, read
+quota records and run decision panels. Existing callers can still use `launch-unit.sh`,
+`wait.sh`, `make-diff.sh`, `codex-quota.py` and `decision-panel.py` under
+`skills/fastlane/scripts/`. That directory contains compatibility links only.
+
 ## Archived
+
+On 2026-12-14 the owner retired the delegation and review workflows. The five skills now live in [the archive](archive/skills/).
+
+- `cfastlane`
+- `fastlane`
+- `delegate-to-manager`
+- `multi-reviewer-loop`
+- `multi-reviewer-loop-delegating-edits`
 
 `drive`, `orchestrating-with-rb-lite`, `rb-lite-backlog-drain`, and
 `testing-with-rb-lite` live under `archive/` with their ADRs, specs, and last drive
@@ -492,15 +396,9 @@ the old collection link only when it points to this install's skills directory.
 Use `--target claude` or
 `--target codex` to install into only one tool.
 
-Retired workflows (`cfastlane`, `fastlane`, `delegate-to-manager`,
-`multi-reviewer-loop` and `multi-reviewer-loop-delegating-edits`) stay in the repo,
-because current tools run scripts from their folders in the clone, but an all-skill
-install or update no longer links them. Name one explicitly to install it.
-
-Installer-managed symlinks whose source no longer exists in the repo (a skill
-renamed or removed upstream, such as `codex-review-loop` →
-`multi-reviewer-loop`) are pruned on every install. Only dangling links pointing
-into the install directory are touched.
+Installation prunes stale managed links when their source disappears or a skill
+directory loses its `SKILL.md`. Only directories with that file can be installed,
+including by explicit request.
 
 If a target skill path already exists as a plain directory instead of a
 symlink, the installer now treats that as a conflict and exits non-zero after
@@ -532,8 +430,8 @@ new companion links. Current installers re-exec updated bytes automatically.
 Install specific skills:
 
 ```bash
-./install.sh multi-reviewer-loop
-./install.sh --target claude multi-reviewer-loop
+./install.sh token-ledger
+./install.sh --target claude agents-md
 ./install.sh --target codex complexity-reducer
 ./install.sh --target both voice-dna pr-with-codex-bot-review
 ```
@@ -560,7 +458,7 @@ directories created by `--migrate-existing`.
   Homebrew coreutils) for the optional local pre-review in `pr-with-codex-bot-review`
 - `br` on `PATH` (tested with 0.7.4 and requiring the `br.vcs-export-status.v2`
   schema for `vcs-status --json`) and a repository with a tracked Beads export for
-  `beads-jsonl-path` and fastlane's Beads follow-up filing
+  `beads-jsonl-path`
 - `gh` authenticated for `pr-with-codex-bot-review`
 - [gstack](https://github.com/garrytan/gstack) with its `browse` skill built
   (`gstack/browse/dist/browse` under one of the skills roots, or `BROWSE_BIN`)
@@ -575,12 +473,8 @@ directories created by `--migrate-existing`.
 - `python3`, poppler's `pdftohtml`, `pdftoppm` and `pdftotext`, and calibre's
   `ebook-convert` for `pdf-to-kindle-epub`; ImageMagick's `magick` is optional
   and shrinks images. Its offline test in `./check.sh` needs only `python3`
-- `codex` and `claude` on `PATH`, `systemd-run --user`, GNU `timeout`, `date`
-  and `df`, and `flock` for `fastlane`, `cfastlane` and `multi-reviewer-loop`.
-  `multi-reviewer-loop` also needs the installed `fastlane` skill. A smaller
-  panel requested with `--reviewers` is reported as pinned. Losing a required
-  seat after its relaunch degrades the pass. A missing grok or neon is reported
-  as an unavailable extra.
+- `codex` and `claude` on `PATH`, `systemd-run --user`, GNU `timeout`, `date`,
+  `df`, `readlink` and `flock` for the shared decision panel launcher
 - `tmux`, `ssh` to the fleet machines, and `python3` for `session-supervisor`.
   The watchdog and standby also use `flock`, `curl` for alerts, and `systemd-run --user`
   when started through the launcher.

@@ -22,7 +22,7 @@ Run it as written; it deliberately re-checks mutable forge and worktree state.
 
 ## Normal merge
 
-From the clean PR checkout, after § 7 and green CI, the merge lane runs the owning skill's
+From the clean PR checkout, after § 7 and green CI, run the owning skill's
 script with the canonical repository, PR number and full reviewed tip as literal arguments.
 Save stdout outside the worktree and retain the command's exit status.
 

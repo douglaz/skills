@@ -83,7 +83,7 @@ hand.
   - `--include-session ID` and `--exclude-session ID` fix the borderline ones.
   - Write dir names that start with `-` as `--mixed-dir=-home-user`, because argparse reads a bare
     `-home-user` as a flag.
-- **Codex strays:** cfastlane reviewers identified by a project packet can count from an outside cwd.
+- **Codex strays:** Historical cfastlane reviewers identified by a project packet can count from an outside cwd.
   Other outside sessions whose first prompt names the project appear in `codex_maybe.csv` for inspection.
 - **Other layouts:** tool-call paths are matched by `--ref-re` (default `~/p`, `~/projects`,
   `/var/tmp`). Under `/var/tmp` it looks through `compressed/`, `fast/` and `rloop-units/` to the
@@ -99,9 +99,10 @@ timestamp in `step`. This follows resumed sessions across steps. Keep the launch
 in `~/.local/state/NAME/state.txt`. Without it, a single `unit-STEP` identifies the step.
 Ambiguous or missing steps show as `unknown`. The run total still includes these calls.
 
-The ledger finds cfastlane `packet-*` records in matching `*-manager` directories under `/var/tmp`,
-`/var/tmp/compressed` and `/var/tmp/fast`. The worktree in a packet's `config.json` must match the
-project key. Use `--cfastlane-root DIR` once per manager directory to choose a different search.
+For historical attribution, the ledger finds cfastlane `packet-*` records in matching
+`*-manager` directories under `/var/tmp`, `/var/tmp/compressed` and `/var/tmp/fast`.
+The worktree in a packet's `config.json` must match the project key.
+Use `--cfastlane-root DIR` once per manager directory to choose a different search.
 
 - The turn's `session/err` identifies the combined session. A review seat's `err` identifies its
   reviewer. If the seat log lacks an ID, the reviewer's first prompt can identify its launch brief
@@ -114,7 +115,7 @@ project key. Use `--cfastlane-root DIR` once per manager directory to choose a d
 
 Other roles come from each session's first prompt and its location:
 - rloop's own prompts mark the Manager, Implementer, Reviewer and Consultation adviser.
-- A `manager-brief` prompt marks a delegate manager.
+- A historical `manager-brief` prompt marks a delegate manager.
 - `claude -p` outside the repo is a panel reader.
 - Interactive sessions are the assistant, and their subagents are assistant subagents. For Claude, the
   transcript's `entrypoint` decides, by an explicit map in the script: `cli` is interactive and
@@ -156,8 +157,7 @@ Lead with the answer in plain words, then keep it short:
 
 1. **Totals by provider.** Give tokens and the API-cost estimate. Dollars can be added across
    providers. The `weight` column is a price-free ratio and can't be.
-2. **Where it went.** Give the top roles and models. The Implementer usually leads in tokens and the
-   Claude reviewers and Managers in dollars.
+2. **Where it went.** Give the top roles and models. Keep historical role names when comparing older transcripts.
 3. **The costliest beads, with their Rounds.** Beads that go back for more Rounds are where spend
    piles up.
 4. **The trend by week.** Note when a role moved between providers.

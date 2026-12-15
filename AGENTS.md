@@ -34,3 +34,13 @@
 Gate for this repo: `./check.sh --fast BASE` blocks local work. Run the full `./check.sh`
 on the same candidate beside the review.
 <!-- end-agent-discipline -->
+
+## Archived
+
+On 2026-12-14 the owner retired the delegation and review workflows. The five skills now live in [the archive](archive/skills/).
+
+- `cfastlane`
+- `fastlane`
+- `delegate-to-manager`
+- `multi-reviewer-loop`
+- `multi-reviewer-loop-delegating-edits`

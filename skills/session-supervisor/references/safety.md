@@ -20,7 +20,7 @@ an accident. The owner's own CLAUDE.md and memory win where they say more.
 
 ## Typing into panes
 
-- Type only the owner's answer, or a proceed-nudge inside an approved lane, attributed as relayed.
+- Type only the owner's answer, or a nudge to continue work the owner approved, attributed as relayed.
 - Never type into a pane with an open dialog. Never type over the owner's draft. `relay.sh` checks both.
   Inspect the pane before retrying a refusal, since a relay can leave text in the composer.
 - In a throwaway Claude Code pane, tested bursts up to 800 characters displayed as text and bursts of 900 to

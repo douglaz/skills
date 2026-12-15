@@ -20,3 +20,7 @@ No replacement has been decided.
 - `skills/plan-to-beads-transfer`
 - `skills/bead-polish-loop`
 - `skills/second-model-bead-audit`
+
+The delegation and review workflows retired on 2026-12-14. See the
+[former skill descriptions and terminology](old-process.md). Shared executables
+and their active tests now live under [scripts/units](../scripts/units/).

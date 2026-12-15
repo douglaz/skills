@@ -130,7 +130,7 @@ def review_history(brief, out):
                     outputs.add(Path(row['out'] if name == 'review-launches.jsonl' else row))
         except FileNotFoundError:
             continue
-    # cfastlane registers its output before calling fastlane; only check earlier outputs.
+    # Older launch records can already contain this output directory. Only check earlier outputs.
     return sorted(outputs - {out}), None if packet else lane / 'review-outputs.jsonl'
 
 
