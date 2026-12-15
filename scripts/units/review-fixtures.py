@@ -1,4 +1,4 @@
-"""Offline fixtures for fastlane.test's external-contribution cases."""
+"""Offline fixtures for units.test's external-contribution cases."""
 
 from datetime import datetime, timedelta, timezone
 from itertools import count
@@ -626,36 +626,8 @@ run(launcher, repo, launch / "brief.md", out, "mode-invalid", "opus",
 assert not out.exists() and "mode-invalid" not in Path(env["FASTLANE_ARGV_LOG"]).read_text()
 print("  invalid mode: launcher starts no unit")
 
-skills = scripts.parent.parent
-loop = (skills / "multi-reviewer-loop/SKILL.md").read_text()
-panel = (skills / "multi-reviewer-loop/references/reviewer-panel.md").read_text()
+skills = scripts.parent.parent / "skills"
 pr = (skills / "pr-with-codex-bot-review/SKILL.md").read_text()
-assert '"$FASTLANE_SCRIPTS/review.sh"' in loop
-assert 'env FASTLANE_REVIEW_BASE="$REVIEW_BASE" "$FASTLANE_SCRIPTS/review.sh"' in panel
-run_pass = loop.split("### 2. Run one review pass\n", 1)[1].split("\n### 3.", 1)[0]
-assert ("return control" in run_pass and "pending" in run_pass
-        and "do not edit the worktree" not in loop.lower()), (
-    "the loop must return control with a pending pass and allow worktree edits during review"
-)
-loop_panel = panel.split("## Running a pass\n", 1)[1]
-for command in ("codex review --base", "claude -p"):
-    assert command not in loop and command not in loop_panel, command
-description = loop.split("description: >-\n", 1)[1].split("\nargument-hint:", 1)[0]
-assert "Suggest it proactively" not in description
-assert "## Proactive suggestion" not in loop
-assert 'There is no "too small to need this."' not in loop
-assert '#the-inverted-skeptical-audit-brief' in loop
-assert 'CODEX_CONTEXT_FLAGS=(-C / --skip-git-repo-check -c project_doc_max_bytes=0)' in panel
-assert ('env "FASTLANE_REVIEW_MODE=${FASTLANE_REVIEW_MODE:-}" '
-        '"$FASTLANE_SCRIPTS/review-mode.sh" "$PWD" "$DIFF_BASE"') in panel, (
-            "the mode block forwards the validated shell setting to the detector"
-        )
-assert 'printf \'review mode: %s\\n\' "$REVIEW_MODE"' in panel
-assert '"$FASTLANE_SCRIPTS/review-context.sh" "$PWD" "$DIFF_BASE" "$REVIEW_DIR/trusted-rules"' in panel
-assert "CLAUDE_REVIEW_FLAGS=()" in panel
-safe_flags = '--safe-mode --strict-mcp-config --mcp-config \'{"mcpServers":{}}\''
-assert f"CLAUDE_REVIEW_FLAGS=({safe_flags})" in panel
-assert f"PROBE_REVIEW_FLAGS=({safe_flags})" in panel
 claude_flags = '"${CLAUDE_REVIEW_FLAGS[@]+"${CLAUDE_REVIEW_FLAGS[@]}"}"'
 command = pr.split('claude -p "$(cat "$RD/prompt.txt")"', 1)[1].split("</dev/null", 1)[0]
 assert '--effort high' in command and '--output-format json' in command
@@ -666,8 +638,7 @@ assert claude_flags in command
 assert '"$REVIEW_CONTEXT" >>"$RD/prompt.txt"' in pr
 assert '#preparing-review-mode' in pr
 assert 'env REVIEW_MODE="$REVIEW_MODE" bash probe.sh' in pr
-assert 'env FASTLANE_REVIEW_BASE=<base> scripts/review.sh' in (scripts.parent / "SKILL.md").read_text()
 assert not any(line.startswith("DIFF_BASE=origin/") for line in pr.splitlines()), (
     "pre-review overwrites the resolved fork base"
 )
-print("  skill commands: review.sh loop and retained PR pre-review mode, probe and flags")
+print("  skill commands: PR pre-review mode, probe and flags")

@@ -14,7 +14,7 @@ import time
 
 
 SCRIPTS = Path(__file__).resolve().parent
-REVIEW = SCRIPTS.parents[1] / "skills/fastlane/scripts/review.sh"
+REVIEW = SCRIPTS / "review.sh"
 # The panel's core seats. astra joins only when FASTLANE_SEATS names it; the tally names any core seat
 # a launch left out, and without astra the vote rule needs opus in a unanimous vote.
 CORE = ("opus", "astra", "sol", "grok")

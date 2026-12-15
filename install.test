@@ -22,8 +22,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 INSTALL="$HERE/install.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-export CFASTLANE_REVIEW_MARKER_DIR="$WORK/review-markers"
-mkdir "$CFASTLANE_REVIEW_MARKER_DIR"
 PASS=0; FAIL=0
 
 pass() { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
@@ -53,7 +51,7 @@ new_repo_fixture() {
   local base skill_dir
   base=$(new_fixture "")
   for skill_dir in "$HERE"/skills/*/; do
-    [[ -f "$skill_dir/SKILL.md" ]] || continue
+    [[ ${skill_dir%/} == *-workspace ]] && continue
     ln -s "${skill_dir%/}" "$base/clone/skills/$(basename "$skill_dir")"
   done
   printf '%s' "$base"
@@ -167,13 +165,14 @@ if [[ $rc -ne 0 ]]; then fail "$t" "exit $rc on the second run"
 elif [[ "$out" != *"already linked"* ]]; then fail "$t" "did not report an existing link"
 else pass "$t"; fi
 
-t="upgrade prunes only the archived bead skill links from both targets"
+t="upgrade prunes only archived skill links from both targets"
 b=$(new_repo_fixture)
-archived_skills=(plan-to-beads-transfer bead-polish-loop second-model-bead-audit)
+archived_skills=(plan-to-beads-transfer bead-polish-loop second-model-bead-audit
+                 cfastlane fastlane delegate-to-manager multi-reviewer-loop multi-reviewer-loop-delegating-edits)
 for skill_dir in "$b"/clone/skills/*; do
-  link_skill "$b" "${skill_dir##*/}"
+  [[ -f "$skill_dir/SKILL.md" ]] && link_skill "$b" "${skill_dir##*/}"
 done
-# These links survived a previous install. Their old source paths are now dangling.
+# The compatibility directory still resolves, but its skill entry point is gone.
 for skill in "${archived_skills[@]}"; do
   link_skill "$b" "$skill"
 done
@@ -189,6 +188,7 @@ for target_dir in "$b/home/.claude/skills" "$b/codexhome/skills"; do
     fi
   done
   for source in "$b"/clone/skills/*; do
+    [[ -f "$source/SKILL.md" ]] || continue
     skill=${source##*/}
     if [[ ! -f "$target_dir/$skill/SKILL.md" || $(readlink "$target_dir/$skill") != "$source" ]]; then
       prune_failures+="$target_dir/$skill did not keep its skill link; "
@@ -197,7 +197,7 @@ for target_dir in "$b/home/.claude/skills" "$b/codexhome/skills"; do
 done
 if [[ $rc -ne 0 ]]; then fail "$t" "exit $rc: $out"
 elif [[ -n "$prune_failures" ]]; then fail "$t" "$prune_failures"
-elif [[ "$out" != *" pruned=6"$'\n'* ]]; then fail "$t" "wrong prune count: $out"
+elif [[ "$out" != *" pruned=$((2 * ${#archived_skills[@]}))"$'\n'* ]]; then fail "$t" "wrong prune count: $out"
 else pass "$t"; fi
 
 t="a real directory at the target is skipped, not clobbered"
@@ -281,11 +281,8 @@ while IFS='|' read -r consumer companion; do
     dependency_failures+="$consumer installed unrelated voice-dna; "
   fi
 done <<'DEPENDENCIES'
-multi-reviewer-loop|multi-reviewer-loop-delegating-edits
-multi-reviewer-loop-delegating-edits|multi-reviewer-loop
 pr-with-codex-bot-review|pr-with-codex-bot-review-merge
 pr-with-codex-bot-review-merge|pr-with-codex-bot-review
-fastlane|beads-jsonl-path
 DEPENDENCIES
 if [[ -n "$dependency_failures" ]]; then fail "$t" "$dependency_failures"
 else pass "$t"; fi
@@ -308,67 +305,50 @@ while IFS='|' read -r owner companion; do
     upgrade_failures+="$owner migrated the unrequested Codex directory; "
   fi
 done <<'UPGRADES'
-multi-reviewer-loop|multi-reviewer-loop-delegating-edits
-fastlane|beads-jsonl-path
 pr-with-codex-bot-review|pr-with-codex-bot-review-merge
 UPGRADES
 if [[ -n "$upgrade_failures" ]]; then fail "$t" "$upgrade_failures"
 else pass "$t"; fi
 
-t="upgrade repair adds only direct companions and shared failure paths count once"
-b=$(new_repo_fixture)
-ln -s "$b/clone/skills/fastlane" "$b/home/.claude/skills/fastlane"
-run "$b" --target claude voice-dna >/dev/null; rc=$?
-if [[ $rc -ne 0 ]]; then fail "$t" "asymmetric repair exited $rc"
-elif [[ ! -L "$b/home/.claude/skills/beads-jsonl-path" ]]; then
-  fail "$t" "fastlane's direct companion was not repaired"
-elif ! gone "$b/home/.claude/skills/cfastlane" || ! gone "$b/home/.claude/skills/multi-reviewer-loop"; then
-  fail "$t" "repair installed skills nothing managed referred to"
-else
-  # Both managed links resolve to fastlane and request the same companion path.
-  for link_name in fastlane fastlane-alias; do
-    ln -s "$b/clone/skills/fastlane" "$b/codexhome/skills/$link_name"
+t="upgrade repair counts shared failure paths once"
+for failure in blocked missing; do
+  b=$(new_repo_fixture)
+  for link_name in pr-with-codex-bot-review pr-with-codex-bot-review-alias; do
+    ln -s "$b/clone/skills/pr-with-codex-bot-review" "$b/codexhome/skills/$link_name"
   done
-  printf 'blocked\n' > "$b/codexhome/skills/beads-jsonl-path"
-  out=$(run "$b" --target codex voice-dna 2>&1); rc=$?
-  warning_count=$(grep -Fc 'required companion path exists but is not a loadable skill' <<< "$out")
-  if [[ $rc -eq 0 ]]; then fail "$t" "blocked companion returned success"
-  elif [[ $warning_count -ne 1 ]]; then fail "$t" "blocked path warned $warning_count times"
-  elif [[ "$out" != *"skipped=1"* ]]; then fail "$t" "blocked path was not counted once"
+  if [[ $failure == blocked ]]; then
+    printf 'blocked\n' > "$b/codexhome/skills/pr-with-codex-bot-review-merge"
+    warning="required companion path exists but is not a loadable skill"
+    count=skipped
   else
-    b=$(new_repo_fixture)
-    for link_name in fastlane fastlane-alias; do
-      ln -s "$b/clone/skills/fastlane" "$b/codexhome/skills/$link_name"
-    done
-    mv "$b/clone/skills/beads-jsonl-path" \
-      "$b/clone/skills/beads-jsonl-path.missing"
-    out=$(run "$b" --target codex voice-dna 2>&1); rc=$?
-    warning_count=$(grep -Fc 'required companion source is missing' <<< "$out")
-    if [[ $rc -eq 0 ]]; then fail "$t" "missing companion returned success"
-    elif [[ $warning_count -ne 1 ]]; then fail "$t" "missing source warned $warning_count times"
-    elif [[ "$out" != *"missing=1"* ]]; then fail "$t" "missing source was not counted once"
-    else pass "$t"; fi
+    mv "$b/clone/skills/pr-with-codex-bot-review-merge" "$b/clone/skills/missing"
+    warning="required companion source is missing"
+    count=missing
   fi
-fi
+  out=$(run "$b" --target codex voice-dna); rc=$?
+  if [[ $rc -eq 0 || $(grep -Fc "$warning" <<< "$out") -ne 1 || "$out" != *"$count=1"* ]]; then
+    fail "$t" "$failure companion exit $rc: $out"
+  else pass "$t ($failure)"; fi
+done
 
 t="upgrade repair replaces dangling companions and rejects wrong declared names"
 b=$(new_repo_fixture)
-ln -s "$b/clone/skills/fastlane" "$b/home/.claude/skills/fastlane"
-ln -s "$b/clone/skills/beads-jsonl-path-OLD" \
-  "$b/home/.claude/skills/beads-jsonl-path"
+ln -s "$b/clone/skills/pr-with-codex-bot-review" "$b/home/.claude/skills/pr-with-codex-bot-review"
+ln -s "$b/clone/skills/pr-with-codex-bot-review-merge-OLD" \
+  "$b/home/.claude/skills/pr-with-codex-bot-review-merge"
 out=$(run "$b" --target claude voice-dna 2>&1); rc=$?
 if [[ $rc -ne 0 ]]; then fail "$t" "dangling-link repair exited $rc: $out"
-elif [[ ! -L "$b/home/.claude/skills/beads-jsonl-path" ]]; then
+elif [[ ! -L "$b/home/.claude/skills/pr-with-codex-bot-review-merge" ]]; then
   fail "$t" "dangling companion was not replaced"
-elif [[ $(readlink "$b/home/.claude/skills/beads-jsonl-path") \
-     != "$b/clone/skills/beads-jsonl-path" ]]; then
+elif [[ $(readlink "$b/home/.claude/skills/pr-with-codex-bot-review-merge") \
+     != "$b/clone/skills/pr-with-codex-bot-review-merge" ]]; then
   fail "$t" "dangling companion points at the wrong source"
 else
   b=$(new_repo_fixture)
-  ln -s "$b/clone/skills/fastlane" "$b/home/.claude/skills/fastlane"
-  mkdir -p "$b/home/.claude/skills/beads-jsonl-path"
+  ln -s "$b/clone/skills/pr-with-codex-bot-review" "$b/home/.claude/skills/pr-with-codex-bot-review"
+  mkdir -p "$b/home/.claude/skills/pr-with-codex-bot-review-merge"
   printf '%s\n' '---' 'name: wrong-skill' 'description: wrong' '---' > \
-    "$b/home/.claude/skills/beads-jsonl-path/SKILL.md"
+    "$b/home/.claude/skills/pr-with-codex-bot-review-merge/SKILL.md"
   out=$(run "$b" --target claude voice-dna 2>&1); rc=$?
   if [[ $rc -eq 0 ]]; then fail "$t" "wrong-name companion returned success"
   elif [[ "$out" != *"required companion path exists but is not a loadable skill"* ]]; then
@@ -391,7 +371,8 @@ elif [[ -L "$b/home/.claude/skills/eval-workspace" || -L "$b/codexhome/skills/ev
 else pass "$t"; fi
 
 t="upgrade replaces the managed collection link with the same live links in both discovery roots"
-b=$(new_fixture "alpha beta fastlane")
+b=$(new_fixture "alpha beta")
+mkdir "$b/clone/skills/fastlane"
 collection="$b/home/.agents/skills/douglaz-skills"
 mkdir -p "${collection%/*}"
 ln -sr "$b/clone/skills" "$collection"
@@ -423,25 +404,11 @@ elif [[ ! -L $collection || ! $collection -ef $b/clone/foreign ]]; then
   fail "$t" "uninstall removed the foreign collection"
 else pass "$t"; fi
 
-t="all-skill install skips retired workflows; an explicit name still installs one"
+t="an explicit request cannot install the compatibility directory"
 b=$(new_repo_fixture)
-out=$(run "$b" --target both); rc=$?
-retired_failures=""
-for s in cfastlane fastlane delegate-to-manager multi-reviewer-loop multi-reviewer-loop-delegating-edits; do
-  [[ -d "$b/clone/skills/$s" ]] || retired_failures+="$s missing from the clone; "
-  gone "$b/home/.claude/skills/$s" || retired_failures+="Claude $s linked; "
-  gone "$b/codexhome/skills/$s" || retired_failures+="Codex $s linked; "
-done
-if [[ $rc -ne 0 ]]; then fail "$t" "all-skill install exited $rc: $out"
-elif [[ -n "$retired_failures" ]]; then fail "$t" "$retired_failures"
-elif [[ ! -L "$b/home/.claude/skills/pr-with-codex-bot-review" || ! -L "$b/codexhome/skills/beads-jsonl-path" ]]; then
-  fail "$t" "a current skill was not installed"
-else
-  run "$b" --target claude fastlane >/dev/null; rc=$?
-  if [[ $rc -ne 0 || ! -L "$b/home/.claude/skills/fastlane" ]]; then
-    fail "$t" "explicit fastlane request did not install it (exit $rc)"
-  else pass "$t"; fi
-fi
+if run "$b" --target claude fastlane >/dev/null || ! gone "$b/home/.claude/skills/fastlane"; then
+  fail "$t" "accepted fastlane without a skill entry point"
+else pass "$t"; fi
 
 # The all-skill install discovers the supervisor without provisioning its machine-local fleet.
 t="install leaves an absent session-supervisor fleet file absent"
@@ -534,7 +501,6 @@ t="critical companion-skill handoffs remain loadable"
 link_failures=""
 for required_ref in \
   skills/beads-jsonl-path/SKILL.md \
-  skills/multi-reviewer-loop-delegating-edits/SKILL.md \
   skills/pr-with-codex-bot-review-merge/SKILL.md; do
   if [[ ! -f "$HERE/$required_ref" ]]; then
     link_failures+="$required_ref missing; "
@@ -549,20 +515,14 @@ while IFS='|' read -r consumer target; do
 done <<'LINKS'
 skills/beads-jsonl-path/SKILL.md|name: beads-jsonl-path
 skills/beads-jsonl-path/SKILL.md|user-invocable: false
-skills/multi-reviewer-loop-delegating-edits/SKILL.md|name: multi-reviewer-loop-delegating-edits
-skills/multi-reviewer-loop-delegating-edits/SKILL.md|user-invocable: false
 skills/pr-with-codex-bot-review-merge/SKILL.md|name: pr-with-codex-bot-review-merge
 skills/pr-with-codex-bot-review-merge/SKILL.md|user-invocable: false
 skills/pr-with-codex-bot-review-merge/SKILL.md|## Normal merge
 skills/pr-with-codex-bot-review-merge/SKILL.md|## Degraded merge
 skills/pr-with-codex-bot-review-merge/SKILL.md|## Confirm landing and reset
-skills/fastlane/SKILL.md|../pr-with-codex-bot-review-merge/SKILL.md#normal-merge
-skills/cfastlane/SKILL.md|../pr-with-codex-bot-review-merge/SKILL.md#normal-merge
-skills/multi-reviewer-loop/SKILL.md|../multi-reviewer-loop-delegating-edits/SKILL.md
 skills/pr-with-codex-bot-review/SKILL.md|../pr-with-codex-bot-review-merge/SKILL.md
 skills/pr-with-codex-bot-review/SKILL.md|start at the companion's [Degraded merge](../pr-with-codex-bot-review-merge/SKILL.md#degraded-merge)
 skills/pr-with-codex-bot-review/SKILL.md|the companion from its [Degraded merge](../pr-with-codex-bot-review-merge/SKILL.md#degraded-merge)
-skills/multi-reviewer-loop-delegating-edits/SKILL.md|../multi-reviewer-loop/SKILL.md#1-preflight
 skills/pr-with-codex-bot-review-merge/SKILL.md|../pr-with-codex-bot-review/SKILL.md#8a-the-merge-report-must-quote-the-gate
 skills/pr-with-codex-bot-review-merge/SKILL.md|GATE_JSON=$("$BOT_GATE" <N> --json) || GATE_RC=$?
 skills/pr-with-codex-bot-review-merge/SKILL.md|unset REVIEWED_TIP
@@ -578,13 +538,9 @@ skills/pr-with-codex-bot-review/SKILL.md|LIVE_GATE_JSON=$("$BOT_GATE" <N> --json
 skills/pr-with-codex-bot-review/SKILL.md|--arg repo "$EXPECTED_REPO" --arg tip "$AUTHORIZED_TIP"
 skills/pr-with-codex-bot-review/SKILL.md|length == 1 and (.[0] | .repo == $repo and .tip == $tip)
 skills/pr-with-codex-bot-review/SKILL.md|_LIVE_TREE=$(git status --porcelain)
-skills/multi-reviewer-loop/SKILL.md|### 1. Preflight
 skills/pr-with-codex-bot-review/SKILL.md|### 8a. The merge report must quote the gate
 skills/pr-with-codex-bot-review/SKILL.md|### 8b. When the forge itself is degraded
-skills/fastlane/SKILL.md|../beads-jsonl-path/SKILL.md
 skills/pr-with-codex-bot-review-merge/SKILL.md|../beads-jsonl-path/SKILL.md
-skills/multi-reviewer-loop/references/disposition-rules.md|../../beads-jsonl-path/SKILL.md
-skills/multi-reviewer-loop/SKILL.md|Companion unavailable: do not delegate
 skills/pr-with-codex-bot-review/SKILL.md|Companion unavailable: stop
 LINKS
 if [[ -n "$link_failures" ]]; then fail "$t" "$link_failures"
@@ -600,7 +556,6 @@ printf '%s\n' '{"id":"fixture","description":"keep"}' >"$b/repo/.beads/issues.js
 git -C "$b/repo" add -- .beads/issues.jsonl
 git -C "$b/repo" commit -qm baseline
 companion="$HERE/skills/beads-jsonl-path/SKILL.md"
-panel="$HERE/skills/multi-reviewer-loop/references/reviewer-panel.md"
 awk '/^```bash$/ { code=1; next } code && /^```$/ { exit } code { print }' \
   "$companion" >"$b/admission.bash"
 clean='{"schema":"br.vcs-export-status.v2","available":true,"vcs":"git","tracked":true,"path_scope":"workspace","path":".beads/issues.jsonl","head":{"object_id":"h"},"index":{"object_id":"h"},"index_clean":true,"worktree_clean":true,"worktree_raw_git_blob_hash":"h"}'
@@ -660,60 +615,6 @@ if checkpoint=$(run_doc "$b/checkpoint.bash" "$dirty" 2>"$b/err"); then
 else
   fail "$t" "checkpoint failed: $(<"$b/err")"
 fi
-
-awk '/^```bash$/ { code=1; next } code && /^```$/ { exit } code { print }' \
-  "$panel" >"$b/probe.bash"
-cat >"$b/bin/claude" <<'PROBE_STUB'
-#!/bin/sh
-printf '%s\n' "$PROBE_REPLY"
-exit "$PROBE_RC"
-PROBE_STUB
-chmod +x "$b/bin/claude"
-for probe_case in success failed error malformed; do
-  reply='{"is_error":false,"result":"PANEL_OK"}'; probe_rc=0
-  case $probe_case in
-    failed) probe_rc=9 ;;
-    error) reply='{"is_error":true,"result":"PANEL_OK"}' ;;
-    malformed) reply='{' ;;
-  esac
-  (
-    set -euo pipefail
-    export PATH="$b/bin:$PATH" PROBE_REPLY="$reply" PROBE_RC="$probe_rc"
-    TMPDIR=$b CLAUDE_REVIEWER_MODELS=fable
-    source "$b/probe.bash"
-    [[ $probe_case == success && $CLAUDE_MODEL == fable || $probe_case != success && -z $CLAUDE_MODEL ]]
-  ) >"$b/out" 2>"$b/err"; rc=$?
-  t="reviewer probe: $probe_case"
-  if [[ $rc -eq 0 ]]; then pass "$t"; else fail "$t" "exit $rc: $(<"$b/err")"; fi
-done
-
-# With no pin, the default ladder is opus alone: fable is never probed, not even as a
-# fallback when opus fails (owner, 2026-11-19: fable runs only when a caller names it).
-cat >"$b/bin/claude" <<'PROBE_STUB'
-#!/bin/sh
-while [ $# -gt 0 ]; do
-  if [ "$1" = --model ]; then printf '%s\n' "$2" >>"$PROBE_LOG"; fi
-  shift
-done
-printf '%s\n' "$PROBE_REPLY"
-exit "$PROBE_RC"
-PROBE_STUB
-for probe_case in success failed; do
-  probe_rc=0; [[ $probe_case == failed ]] && probe_rc=9
-  : >"$b/probe.log"
-  (
-    set -euo pipefail
-    unset CLAUDE_REVIEWER_MODELS
-    export PATH="$b/bin:$PATH" PROBE_REPLY='{"is_error":false,"result":"PANEL_OK"}' \
-      PROBE_RC="$probe_rc" PROBE_LOG="$b/probe.log"
-    TMPDIR=$b
-    source "$b/probe.bash"
-    [[ $probe_case == success && $CLAUDE_MODEL == opus || $probe_case == failed && -z $CLAUDE_MODEL ]]
-    [[ $(<"$PROBE_LOG") == opus ]]
-  ) >"$b/out" 2>"$b/err"; rc=$?
-  t="reviewer probe default ladder is opus alone: $probe_case"
-  if [[ $rc -eq 0 ]]; then pass "$t"; else fail "$t" "exit $rc, probed: $(<"$b/probe.log")"; fi
-done
 
 printf '\npassed %d, failed %d\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

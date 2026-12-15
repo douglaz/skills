@@ -99,18 +99,6 @@ case "$target" in
     ;;
 esac
 
-# Retired workflows stay in the repo because other skills still run their scripts from
-# the clone, but an all-skill install or update no longer links them. Naming one
-# explicitly still installs it.
-retired_skill() {
-  case "$1" in
-    cfastlane|fastlane|delegate-to-manager|multi-reviewer-loop|multi-reviewer-loop-delegating-edits)
-      return 0
-      ;;
-  esac
-  return 1
-}
-
 # Discover available skills in the repo
 discover_skills() {
   local base="$1" d
@@ -118,7 +106,6 @@ discover_skills() {
   for d in "$base"/skills/*/; do
     # Matches .gitignore: eval-creator `*-workspace` scaffolds are not skills.
     [[ ${d%/} == *-workspace ]] && continue
-    retired_skill "$(basename "$d")" && continue
     [[ -f "$d/SKILL.md" ]] && found+=("$(basename "$d")")
   done
   printf '%s\n' "${found[@]}"
@@ -130,15 +117,6 @@ discover_skills() {
 # repository split; this is not a general dependency solver for workflow routing.
 companion_dependencies() {
   case "$1" in
-    multi-reviewer-loop)
-      printf '%s\n' multi-reviewer-loop-delegating-edits
-      ;;
-    multi-reviewer-loop-delegating-edits)
-      printf '%s\n' multi-reviewer-loop
-      ;;
-    fastlane)
-      printf '%s\n' beads-jsonl-path
-      ;;
     pr-with-codex-bot-review)
       printf '%s\n' pr-with-codex-bot-review-merge
       ;;
@@ -337,10 +315,9 @@ remove_symlinks_from_dir() {
   fi
 }
 
-# Drop installer-managed symlinks whose source is gone (skill renamed or removed
-# upstream). Only touches links that point into $install_dir and no longer
-# resolve, so a live skill or a user's own symlink is never at risk.
-prune_dangling_symlinks() {
+# A retired skill can leave a compatibility directory behind. For a link that
+# still resolves, require the exact managed path before pruning it.
+prune_stale_symlinks() {
   local dir="$1"
   local target_path
 
@@ -348,8 +325,10 @@ prune_dangling_symlinks() {
 
   for link in "$dir"/*; do
     [[ -L "$link" ]] || continue
-    [[ -e "$link" ]] && continue
     target_path=$(readlink "$link")
+    if [[ -e "$link" ]]; then
+      [[ "$target_path" == "$install_dir/skills/${link##*/}" && ! -f "$link/SKILL.md" ]] || continue
+    fi
     if [[ "$target_path" == "$install_dir"/* ]]; then
       rm "$link"
       echo "  $(basename "$link") [$dir]: pruned stale symlink (source no longer in repo)"
@@ -382,42 +361,6 @@ if $uninstall; then
   exit 0
 fi
 
-# A review holds its own marker lock while launching. Match only this user's
-# markers and probe the locks without waiting.
-warn_if_review_launching() {
-  $review_warned && return 0
-  if python3 -I - "${CFASTLANE_REVIEW_MARKER_DIR:-/tmp}" 2>/dev/null <<'PY'
-import fcntl
-import os
-import stat
-import sys
-from pathlib import Path
-
-
-uid = os.geteuid()
-for marker in Path(sys.argv[1]).glob(f'cfastlane-review.{uid}.*'):
-    try:
-        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            info = os.fstat(fd)
-            if info.st_uid != uid or not stat.S_ISREG(info.st_mode):
-                continue
-            try:
-                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                sys.exit(0)
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
-sys.exit(1)
-PY
-  then
-    (printf '%s\n' 'WARNING: A cfastlane review launch overlapped this install. Its record may name the wrong launcher version.' >&2) || :
-    review_warned=true
-  fi
-}
-
 # Clone or update. The process re-execed just below inherits a one-shot skip: the first
 # process already completed this mutable network step, so repeating it could fail after a
 # successful update or advance the script again while the reexec guard suppresses a retry.
@@ -425,8 +368,6 @@ if [[ ${DOUGLAZ_INSTALL_SKIP_UPDATE_ONCE:-0} == 1 ]]; then
   echo "Using the clone already updated by the previous installer process ..."
   unset DOUGLAZ_INSTALL_SKIP_UPDATE_ONCE
 else
-  review_warned=false
-  warn_if_review_launching
   update_status=0
   if [[ -d "$install_dir/.git" ]]; then
     echo "Updating existing install at $install_dir ..."
@@ -436,7 +377,6 @@ else
     mkdir -p "$(dirname "$install_dir")"
     git clone "$REPO_URL" "$install_dir" || update_status=$?
   fi
-  warn_if_review_launching
   if [[ $update_status != 0 ]]; then
     exit "$update_status"
   fi
@@ -498,7 +438,7 @@ done
 for skill in "${skills[@]}"; do
   skill_source="$install_dir/skills/$skill"
 
-  if [[ ! -d "$skill_source" ]]; then
+  if [[ ! -f "$skill_source/SKILL.md" ]]; then
     echo "WARNING: skill '$skill' not found at $skill_source, skipping"
     ((missing_count += 1))
     continue
@@ -541,7 +481,7 @@ for skill in "${skills[@]}"; do
 done
 
 for target_dir in "${target_dirs[@]}"; do
-  prune_dangling_symlinks "$target_dir"
+  prune_stale_symlinks "$target_dir"
   reconcile_target_companions "$target_dir"
 done
 

@@ -61,8 +61,8 @@ fi
 stage=(git -C "$WT" -c core.splitIndex=false)
 "${stage[@]}" add -u
 "${stage[@]}" ls-files --others --exclude-standard -z > "$scratch/untracked"
-# Git lists an embedded, untracked repository as a directory. Close's tree check rejects a
-# gitlink for it unless the candidate has explicitly added it to the index for review.
+# Git lists an embedded, untracked repository as a directory. Leave it out unless the caller
+# explicitly added its gitlink to the index.
 while IFS= read -r -d '' file; do
   [[ $file == */ ]] || printf '%s\0' "$file"
 done < "$scratch/untracked" > "$scratch/files"

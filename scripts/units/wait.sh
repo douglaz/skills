@@ -7,7 +7,7 @@
 #      2: a unit is gone without writing its exit file (result unknown). 124: deadline; re-arm.
 # Pass only the seats you need: never include the optional fable seat.
 #
-# Wait record: for each DIR that launch-unit.sh recorded (DIR/record names the lane's record), this
+# Wait record: for each DIR that launch-unit.sh recorded (DIR/record names the shared record), this
 # wait's line "MANAGER | UNIT | DIR/exit | DEADLINE" is written with its own deadline when it starts
 # (replacing launch-unit.sh's line for the same manager) and removed when it ends, on every exit
 # path, its own deadline included. MANAGER is FASTLANE_MANAGER, else the one that launched DIR, so

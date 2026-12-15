@@ -17,9 +17,9 @@
 # execution and privilege escalation. The probe and external reader use Default permissions and
 # cannot search. External mode runs without a version check.
 # Code review units use OUT_DIR/snapshot. See review-snapshot.py for cleanup.
-# Internal reviews also use the brief's lane folder (a fastlane work dir or a cfastlane
-# packet, found by its `waits` file, else the brief's folder). External reviews start in an empty
-# folder under /tmp and only add a lane folder that is separate from the worktree. neon.py removes
+# Internal reviews also use the nearest folder enclosing the brief with a `waits` file,
+# or the brief's own folder. External reviews start in an empty folder under /tmp and
+# only add a folder that is separate from the worktree. neon.py removes
 # the temporary workspace when its seat ends. Reads by path work outside the workspace too, except
 # for the no-read locations in OUT_DIR/neon/neon-settings.json (written by neon.py in the unit): every
 # hidden ~/.* entry but the installed skills (~/.claude/skills and where its entries link), and where
@@ -163,8 +163,8 @@ extra_seat() {
     FASTLANE_MEM=8G FASTLANE_CWD=$neon_unit_cwd "$@" --settings "$3/neon-settings.json"
   fi
 }
-# neon_dir: the folder agy may read besides the worktree: the lane folder (the nearest folder at or
-# above the brief's that holds a `waits` file, as launch-unit.sh finds it), else the brief's folder.
+# neon_dir: the folder agy may read besides the worktree: the nearest folder at or
+# above the brief's that holds a `waits` file, as launch-unit.sh finds it, else the brief's folder.
 # The brief's folder is resolved physically, as the file check above resolved it, so the walk starts
 # from an absolute path and ends at /.
 neon_dir() {
@@ -209,7 +209,7 @@ for s in "$@"; do
       P="$P Also read $OUT/$s.lens.md for your lens. Keep the brief's answer format."
     fi
   else
-    P="You are a code reviewer in a fast lane. Read the review brief $BRIEF in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
+    P="You are a code reviewer. Read the review brief $BRIEF in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
     P="$P Read project files only in the frozen checkout at $WT. Do not follow references or symlinks back to the live checkout."
   fi
   if [ -n "$RULES" ]; then P="$P $RULES"; fi

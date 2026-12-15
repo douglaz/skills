@@ -11,17 +11,17 @@
 # The stop command holds no `$`: a user-manager re-exec re-reads the saved unit, and an escaped
 # variable would then expand to something else.
 #
-# Lane guards. The lane folder is the nearest directory at or above DIR that holds a `waits` file.
+# The shared job directory is the nearest directory at or above DIR that holds a `waits` file.
 # - Wait record: when there is one, a line "MANAGER | UNIT | DIR/exit | DEADLINE" is appended to
 #   it (DEADLINE in UTC, 55 minutes out, like 2026-11-19T18:30Z), and DIR/record names the file so
 #   wait.sh can refresh and remove the line. MANAGER: --manager, else FASTLANE_MANAGER, else "-".
 # - Busy check: KIND is deploy, live or other (the default). A deploy refuses while a live unit
-#   started in the lane folder is active, and a live run refuses while a deploy is; nothing else
+#   started in this directory is active, and a live run refuses while a deploy is; nothing else
 #   blocks. Units are found by their DIR/kind files and checked by name, never by listing units.
 #   It sees only active units: run a deploy or a live run inside its --kind unit for the whole run,
 #   and keep a launcher that hands off to another unit active until that unit ends.
 #   `--check KIND [LANE_DIR]` is an early warning for a caller, never the guard (LANE_DIR defaults
-#   to the nearest lane folder at or above the current directory): exit 1 and the holders when a
+#   to the nearest directory with a waits file at or above the current directory): exit 1 and the holders when a
 #   launch of KIND would refuse now, else 0.
 # - Disk floor: refuse when the working directory's filesystem, or /nix/store's, has less than
 #   FASTLANE_MIN_FREE_GB GiB free (default 45).

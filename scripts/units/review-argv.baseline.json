@@ -157,7 +157,7 @@
       "model_reasoning_effort=high",
       "-o",
       "$OUT/astra/answer.md",
-      "You are a code reviewer in a fast lane. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
+      "You are a code reviewer. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
     ],
     "fastlane-mode-review-fable": [
       "--working-directory=$FIX/review-worktree",
@@ -169,7 +169,7 @@
       "5400",
       "$FIX/bin/claude",
       "-p",
-      "You are a code reviewer in a fast lane. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini.",
+      "You are a code reviewer. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini.",
       "--model",
       "claude-fable-5-2",
       "--effort",
@@ -189,7 +189,7 @@
       "$FIX/bin/grok",
       "--no-auto-update",
       "-p",
-      "You are a code reviewer in a fast lane. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini.",
+      "You are a code reviewer. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini.",
       "--model",
       "grok-4.7",
       "--effort",
@@ -245,7 +245,7 @@
       "5400",
       "$FIX/bin/agy",
       "-p",
-      "You are a code reviewer in a fast lane. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini.",
+      "You are a code reviewer. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini.",
       "--model",
       "gemini-4-neon-high",
       "--output-format",
@@ -292,7 +292,7 @@
       "5400",
       "$FIX/bin/claude",
       "-p",
-      "You are a code reviewer in a fast lane. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini.",
+      "You are a code reviewer. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini.",
       "--model",
       "claude-opus-5-5",
       "--effort",
@@ -320,7 +320,7 @@
       "model_reasoning_effort=high",
       "-o",
       "$OUT/sol/answer.md",
-      "You are a code reviewer in a fast lane. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
+      "You are a code reviewer. Read the review brief $FIX/review-launch/brief.md in full first and follow it. You are read-only: never edit files, commit, check out, stash, reset or clean, and never run builds or tests. Do not read credential files or the model config folders ~/.claude (except the installed skills in ~/.claude/skills), ~/.codex, ~/.grok, ~/.gemini."
     ]
   }
 }

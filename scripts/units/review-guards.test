@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Offline snapshot, seat and quota checks through both code-review launchers."""
+"""Offline snapshot, seat and quota checks for the shared launcher."""
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,6 @@ import unittest
 
 
 SCRIPTS = Path(__file__).resolve().parent
-CFASTLANE = SCRIPTS.parents[1] / 'cfastlane/scripts'
 
 SYSTEMCTL = '''
 case "$*" in
@@ -60,7 +58,6 @@ class ReviewGuardsTest(unittest.TestCase):
             'TMPDIR': str(self.fixture), 'REVIEW_FIXTURE': str(self.fixture),
             'FASTLANE_REVIEW_MODE': 'external', 'FASTLANE_MIN_FREE_GB': '0',
             'FASTLANE_CODEX_SESSIONS': str(self.sessions),
-            'CFASTLANE_REVIEW_MARKER_DIR': str(self.fixture),
         }
         self.stub('systemctl', SYSTEMCTL)
         self.stub('systemd-run', SYSTEMD_RUN)
@@ -226,7 +223,6 @@ class ReviewGuardsTest(unittest.TestCase):
 
     def test_busy_extra_with_review_output_inside_worktree(self):
         unit = self.previous('grok', active=True, exited=True)
-        self.prepare_packet()
         self.env['FASTLANE_REVIEW_BASE'] = self.base
         out = self.repo / 'review-output'
         self.run_command(SCRIPTS / 'review.sh', self.repo, self.brief, out, 'inside',
@@ -286,35 +282,6 @@ class ReviewGuardsTest(unittest.TestCase):
         self.assertIn(f'warning: Codex weekly quota at or above 74.5% for astra: {json.dumps(reading)}',
                       result.stderr)
         self.assert_started('fastlane-next-opus', 'fastlane-next-astra')
-
-    def prepare_packet(self):
-        (self.packet / 'config.json').write_text(json.dumps({
-            'name': 'fixture', 'worktree': str(self.repo), 'allowed_paths': ['candidate'],
-        }))
-        (self.packet / 'base').write_text(self.base + '\n')
-        (self.packet / 'commit-subject.txt').write_text('fix(review): guard reader launches\n')
-        (self.packet / 'commit-body.txt').write_text('Use the weekly quota at launch.\n')
-        (self.repo / 'candidate').write_text('reviewed\n')
-        diff = self.packet / 'diff.patch'
-        self.run_command(SCRIPTS / 'make-diff.sh', self.repo, self.base, diff)
-        digest = hashlib.sha256(diff.read_bytes()).hexdigest()
-        source = (SCRIPTS.parent / 'references/prompts.md').read_text()
-        template = source.split('## Review brief (', 1)[1].split('```markdown\n', 1)[1].split('\n```', 1)[0]
-        header, report = template.split('\n## Report\n', 1)
-        header = header.split('\n- (Re-review)', 1)[0].replace('<abs path>/iN/diff.patch', str(diff))
-        self.brief.write_text(header.replace('<sha>', digest) + '\n\n## Report\n' + report + '\n')
-
-    def test_at_the_guard_warns_for_both_codex_seats_and_records_quota(self):
-        reading = self.write_quota(80)
-        self.prepare_packet()
-        result = self.run_command(CFASTLANE / 'review.sh', self.packet, 'opus', 'astra', 'sol')
-        self.assert_started('fastlane-fixture-opus', 'fastlane-fixture-astra', 'fastlane-fixture-sol')
-        self.assertIn(f'Codex weekly quota: {json.dumps(reading)}', result.stdout)
-        self.assertIn(f'warning: Codex weekly quota at or above 80% for astra, sol: {json.dumps(reading)}',
-                      result.stderr)
-        self.assertEqual(json.loads((self.packet / 'review-launches.jsonl').read_text()).get('codex_quota'), reading)
-        self.run_command(sys.executable, '-I', CFASTLANE / 'close.py', self.packet, 'check')
-
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

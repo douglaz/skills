@@ -15,7 +15,7 @@ INSTALL = "install.test"
 FAST_GATE = "check-fast.test"
 TRACKER = "check-tracker.test"
 TRACKER_EXPORT = ".beads/issues.jsonl"
-FASTLANE = "skills/fastlane/scripts/fastlane.test"
+UNITS = "scripts/units/units.test"
 COPA = "skills/copa-booking/scripts/copa.test"
 BROWSER = "skills/browser-vm/scripts/browser-vm.test"
 PDF = "skills/pdf-to-kindle-epub/scripts/pdf2epub.test"
@@ -25,11 +25,7 @@ COPA_SOURCE = "skills/copa-booking/scripts/sample"
 BROWSER_SOURCE = "skills/browser-vm/scripts/sample"
 UNTESTED = "skills/galtland-architecture/references/sample.md"
 ALL_TESTS = {
-    INSTALL, TRACKER, FAST_GATE, FASTLANE, COPA, BROWSER, PDF, SUPERVISOR, WATCHDOG,
-    "skills/cfastlane/scripts/cfastlane.test",
-    "skills/cfastlane/scripts/closeout.test",
-    "skills/fastlane/scripts/decision-panel.test",
-    "skills/fastlane/scripts/file-followups.test",
+    INSTALL, TRACKER, FAST_GATE, UNITS, COPA, BROWSER, PDF, SUPERVISOR, WATCHDOG,
     "skills/pr-with-codex-bot-review/scripts/bot-gate.test",
     "skills/pr-with-codex-bot-review/scripts/gate-and-merge.test",
     "skills/pr-with-codex-bot-review/scripts/pr-watch.test",
@@ -122,25 +118,18 @@ class FastGateTest(unittest.TestCase):
         path = "skills/pr-with-codex-bot-review/SKILL.md"
         self.write(path, "new documentation\n")
         pr_tests = {test for test in ALL_TESTS if test.startswith("skills/pr-with-codex-bot-review/")}
-        result = self.assert_gate(pr_tests | {INSTALL, FASTLANE})
-        self.assertIn(f"Fastlane checks the PR pre-review commands and flags: {path!r}", result.stdout)
-
-    def test_pr_script_also_selects_packet_closeout(self):
-        path = "skills/pr-with-codex-bot-review/scripts/confirm-landing"
-        self.write(path, "untracked\n")
-        pr_tests = {test for test in ALL_TESTS if test.startswith("skills/pr-with-codex-bot-review/")}
-        result = self.assert_gate(pr_tests | {"skills/cfastlane/scripts/closeout.test"})
-        self.assertIn(f"Packet closeout exercises the PR watch, merge and landing scripts: {path!r}",
-                      result.stdout)
+        result = self.assert_gate(pr_tests | {INSTALL, UNITS})
+        self.assertIn(f"Shared tests check the PR watch and pre-review commands: {path!r}", result.stdout)
 
     def test_unit_script_selects_new_unit_tests(self):
         test = "scripts/units/tool.test"
         self.stub(test, len(ALL_TESTS), status=7)
         self.write("scripts/units/tool", "changed\n")
-        result = self.assert_gate({test, INSTALL, SUPERVISOR, WATCHDOG} |
-                                  {t for t in ALL_TESTS if t.startswith(("skills/fastlane/", "skills/cfastlane/"))},
-                                  status=1)
-        self.assertNotIn("Fallback", result.stdout)
+        self.assert_gate({test, UNITS, INSTALL, SUPERVISOR, WATCHDOG}, status=1)
+
+    def test_compatibility_link_selects_its_checks(self):
+        self.write("skills/fastlane/scripts/wait.sh", "changed\n")
+        self.assert_gate({UNITS, INSTALL})
 
     def test_tracker_export_selects_only_its_check(self):
         self.write(TRACKER_EXPORT, '{"id":"one","status":"open"}\n')

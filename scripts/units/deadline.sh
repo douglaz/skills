@@ -28,7 +28,7 @@ work_turn_deadline() {
 }
 
 # Replace only the prompt argument. Calculate after launch-unit.sh has passed its guards and acquired
-# the lane's lock, just before calling systemd-run. The submitted command then has the deadline.
+# the record lock, just before calling systemd-run. The submitted command then has the deadline.
 run_with_prompt_deadline() {
   case ${FASTLANE_PROMPT_DEADLINE:-} in
     turn:*) suffix=$(work_turn_deadline "${FASTLANE_PROMPT_DEADLINE#turn:}") || return ;;
