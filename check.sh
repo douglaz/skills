@@ -15,7 +15,9 @@ import time
 # Keep the full suite independent of the selection map. This order starts slower tests early.
 ROOT_TESTS = ("install.test", "check-fast.test", "check-tracker.test")
 TEST_PRIORITY = (
-    "skills/session-supervisor/scripts/session-supervisor.test",
+    "skills/session-supervisor/scripts/session-supervisor-relay.test",
+    "skills/session-supervisor/scripts/session-supervisor-relay-wrap.test",
+    "skills/session-supervisor/scripts/session-supervisor-relay-chunks.test",
     "skills/cfastlane/scripts/cfastlane.test",
     "skills/fastlane/scripts/fastlane.test",
     "skills/cfastlane/scripts/closeout.test",
@@ -24,6 +26,8 @@ TEST_PRIORITY = (
     "skills/pdf-to-kindle-epub/scripts/pdf2epub.test",
 )
 SKILL_TEST = "skills/*/scripts/*.test"
+UNIT_DIR = "scripts/units/"
+TEST_PATTERNS = (SKILL_TEST, UNIT_DIR + "*.test")
 SKILL_FILE = "skills/*/SKILL.md"
 MAP = "check-map.tsv"
 FULL_GATE_PATHS = {
@@ -41,8 +45,8 @@ KILL_GRACE_SECONDS = 0.25
 STARTUP_MARGIN_SECONDS = 0.25
 
 
-def test_inventory(skill_paths):
-    tests = {path for path in skill_paths if path_matches(path, SKILL_TEST)}
+def test_inventory(paths):
+    tests = {path for path in paths if any(path_matches(path, pattern) for pattern in TEST_PATTERNS)}
     priority = [test for test in TEST_PRIORITY if test in tests]
     return (*priority, *ROOT_TESTS, *sorted(tests.difference(priority)))
 
@@ -57,20 +61,21 @@ def git_paths(*args):
 
 def working_skill_paths():
     entries = git_paths("ls-files", "-t", "--cached", "--others", "--exclude-standard", "-z",
-                        "--", "skills/")
+                        "--", "skills/", UNIT_DIR)
     # Git marks a path left out by a sparse checkout with S. Keep it in the gate.
     return [entry[2:] for entry in entries if entry.startswith("S ") or os.path.lexists(entry[2:])]
 
 
 def tree_skill_paths(ref):
-    return git_paths("ls-tree", "-r", "--name-only", "-z", ref, "--", "skills/")
+    return git_paths("ls-tree", "-r", "--name-only", "-z", ref, "--", "skills/", UNIT_DIR)
 
 
 def full_skill_paths():
     if Path(".git").exists():
         return working_skill_paths()
     # The detached full gate can run from an archive of the candidate with no Git metadata.
-    return [path.as_posix() for path in Path().glob(SKILL_TEST) if not path.is_dir()]
+    return [path.as_posix() for pattern in TEST_PATTERNS
+            for path in Path().glob(pattern) if not path.is_dir()]
 
 
 def commit(ref):
@@ -132,11 +137,12 @@ def select_tests(paths, known_skills, inventory):
     for path in paths:
         parts = path.split("/", 2)
         known = len(parts) == 3 and parts[0] == "skills" and parts[1] in known_skills
-        if known:
-            prefix = f"skills/{parts[1]}/"
+        if known or path.startswith(UNIT_DIR):
+            prefix = f"skills/{parts[1]}/" if known else UNIT_DIR
+            reason = "own skill changed" if known else "unit scripts changed"
             for test in inventory:
                 if test.startswith(prefix):
-                    selected.setdefault(test, []).append(f"own skill changed: {path!r}")
+                    selected.setdefault(test, []).append(f"{reason}: {path!r}")
         for pattern, tests, reason in rules:
             if path_matches(path, pattern):
                 known = True

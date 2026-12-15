@@ -133,6 +133,15 @@ class FastGateTest(unittest.TestCase):
         self.assertIn(f"Packet closeout exercises the PR watch, merge and landing scripts: {path!r}",
                       result.stdout)
 
+    def test_unit_script_selects_new_unit_tests(self):
+        test = "scripts/units/tool.test"
+        self.stub(test, len(ALL_TESTS), status=7)
+        self.write("scripts/units/tool", "changed\n")
+        result = self.assert_gate({test, INSTALL, SUPERVISOR, WATCHDOG} |
+                                  {t for t in ALL_TESTS if t.startswith(("skills/fastlane/", "skills/cfastlane/"))},
+                                  status=1)
+        self.assertNotIn("Fallback", result.stdout)
+
     def test_tracker_export_selects_only_its_check(self):
         self.write(TRACKER_EXPORT, '{"id":"one","status":"open"}\n')
         result = self.assert_gate({TRACKER})
