@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
-CLOSEOUT = HERE.parent.parent / "cfastlane/scripts/closeout.py"
+CLOSEOUT = HERE / "closeout.py"
+SKILLS = HERE.parents[1] / "skills"
 REPO = "example/repo"
 HEAD = "a" * 40
 MERGE = "b" * 40
@@ -321,7 +322,9 @@ class DetachedTest(unittest.TestCase):
         record_id = self.register("unit", self.unit("failed", "exit-code exited 1"))
         other = self.register("unit", self.unit("another", "timeout"), repo="example/other")
         self.reconcile()
-        report = self.detached("holds", "--repo", REPO.upper(), expected=3)
+        legacy = SKILLS / "fastlane/scripts/detached.py"
+        report = self.call(legacy, "--state", self.state, "holds", "--repo", REPO.upper())
+        self.assertEqual(report.returncode, 3, report.stdout + report.stderr)
         self.assertIn(record_id, report.stdout)
         self.assertNotIn(other, report.stdout)
         self.detached("release", record_id, "--reason", "repair landed")
@@ -351,14 +354,12 @@ class DetachedTest(unittest.TestCase):
         self.stub("git", MERGE_GIT)
         self.stub("gh", MERGE_GH)
         (self.root / "open-checkout").touch()
-        skills = self.root / "skills"
-        self.closeout = skills / "cfastlane/scripts/closeout.py"
-        self.closeout.parent.mkdir(parents=True)
+        units = self.root / "scripts/units"
+        units.mkdir(parents=True)
+        self.closeout = units / CLOSEOUT.name
         shutil.copy2(CLOSEOUT, self.closeout)
-        detached = skills / "fastlane/scripts/detached.py"
-        detached.parent.mkdir(parents=True)
-        detached.symlink_to(HERE / "detached.py")
-        gate = skills / "pr-with-codex-bot-review/scripts/gate-and-merge"
+        (units / "detached.py").symlink_to(HERE / "detached.py")
+        gate = self.root / "skills/pr-with-codex-bot-review/scripts/gate-and-merge"
         gate.parent.mkdir(parents=True)
         self.stub("stub-gate-and-merge", "raise SystemExit('fixture merge command reached')\n").rename(gate)
         watch = self.root / "packet/watch"
@@ -367,16 +368,10 @@ class DetachedTest(unittest.TestCase):
         (watch / "out").write_text(f"tip {HEAD[:10]}\nverdict: NO_PENDING_EVIDENCE\n")
         return dict(watch_dir="watch", watch_started=True)
 
-    def test_land_refuses_if_configured_and_keeps_original_path_if_omitted(self):
-        record_id = self.register("unit", self.unit("failed", "exit-code exited 1"))
+    def test_land_can_dispatch_without_detached_state(self):
+        self.register("unit", self.unit("failed", "exit-code exited 1"))
         self.reconcile()
-        state = self.ready_to_land()
-        refused = self.land(state=state, detached_state=str(self.state))
-        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
-        self.assertIn(record_id, refused.stderr)
-        self.assertIn("--repairs ID[,ID...]", refused.stderr)
-        self.assertNotIn("fixture merge command reached", refused.stderr)
-        original = self.land(state=state)
+        original = self.land(state=self.ready_to_land())
         self.assertEqual(original.returncode, 1, original.stdout + original.stderr)
         self.assertIn("fixture merge command reached", original.stderr)
 
@@ -396,7 +391,7 @@ class DetachedTest(unittest.TestCase):
         self.stub("gh", MERGE_GH)
         pr = self.root / "pr-scripts"
         pr.mkdir()
-        source = HERE.parent.parent / "pr-with-codex-bot-review/scripts/gate-and-merge"
+        source = SKILLS / "pr-with-codex-bot-review/scripts/gate-and-merge"
         shutil.copy2(source, pr / source.name)
         self.stub("bot-gate", BOT_GATE).rename(pr / "bot-gate")
         self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}")

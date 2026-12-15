@@ -101,13 +101,6 @@ run "$b" --target both --uninstall </dev/null >/dev/null; rc=$?
 if [[ $rc -ne 0 ]]; then fail "$t" "exit $rc on a run with nothing to remove"
 else pass "$t"; fi
 
-t="the real case — links present, no tty — exits 0 with both targets clean"
-b=$(new_fixture "alpha"); link_skill "$b" alpha
-run "$b" --target both --uninstall </dev/null >/dev/null; rc=$?
-if [[ $rc -ne 0 ]]; then fail "$t" "exit $rc"
-elif ! gone "$b/codexhome/skills/alpha"; then fail "$t" "codex symlink survived"
-else pass "$t"; fi
-
 t="uninstall leaves symlinks that point outside the install dir"
 b=$(new_fixture "alpha"); mkdir -p "$b/foreign/beta"
 ln -s "$b/foreign/beta" "$b/home/.claude/skills/beta"

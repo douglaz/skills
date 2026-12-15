@@ -12,8 +12,8 @@ agent mode, reads open outside the workspace, and deny rules for commands, file 
 and reading the no-read locations of this process's home (the one agy runs with): every hidden
 entry (~/.claude, ~/.codex, ~/.grok, ~/.gemini, ~/.ssh and every other ~/.*, where model configs
 and credential files live) except the installed skills (~/.claude/skills and the folders its
-entries link to) and the OPEN_FOLDERs (the worktree and the brief's lane folder; one at or above
-home opens nothing), plus where a link inside those entries leads outside home. agy 1.5.13 checks
+entries link to) and the OPEN_FOLDERs (the worktree and the folder selected for the brief; one at
+or above home opens nothing), plus where a link inside those entries leads outside home. agy 1.5.13 checks
 a read_file rule against the file's resolved path, by whole path components, lets a deny beat any
 allow and matches no wildcards, so each rule names one resolved path, and a hidden entry that
 holds an open folder is denied entry by entry around it. When the rules cannot be built (a home

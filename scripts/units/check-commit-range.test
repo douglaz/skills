@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Exercise the commit-range scanner in local repositories.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+FAIL=0
+check() {
+  if eval "$2"; then
+    printf '  ok   %s\n' "$1"
+  else
+    printf '  FAIL %s\n' "$1"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+RG=$WORK/rng
+new_range() { # a repository with a base commit and a config beside it
+  rm -rf "$RG"; mkdir -p "$RG/wt/src"
+  git -C "$RG/wt" init -q
+  echo one > "$RG/wt/src/a.txt"; git -C "$RG/wt" add -A
+  git -C "$RG/wt" -c user.name=t -c user.email=t@t commit -q -m base
+  BASE=$(git -C "$RG/wt" rev-parse HEAD)
+  local message_pattern='^\s*(fixture-session|reviewed-by)\s*:|\bdenied\b'
+  python3 - "$RG/wt" "${1-forbidden}" "${2-$message_pattern}" > "$RG/config.json" <<'FIXTURE'
+import json
+import sys
+
+worktree, text_pattern, message_pattern = sys.argv[1:]
+config = dict(worktree=worktree, banned_text=text_pattern, allowed_paths=["src/"])
+if message_pattern:
+    config["banned_message"] = message_pattern
+print(json.dumps(config))
+FIXTURE
+}
+rcommit() { # FILE CONTENT MESSAGE...: write FILE, commit it with each MESSAGE as a paragraph
+  local f=$1 c=$2; shift 2; local args=()
+  for m in "$@"; do args+=(-m "$m"); done
+  mkdir -p "$(dirname "$RG/wt/$f")"; printf '%s\n' "$c" > "$RG/wt/$f"; git -C "$RG/wt" add -A
+  git -C "$RG/wt" -c user.name=t -c user.email=t@t commit -q "${args[@]}"
+}
+rrun() { RC=0; python3 -I "$HERE/check-commit-range.py" "$RG/config.json" "$BASE" > "$RG/out" 2> "$RG/err" || RC=$?; }
+new_range
+rcommit src/b.txt fine "feat: add b" "Describes a forbidden-word scan."
+rcommit src/c.txt fine "fix: c"
+H=$(git -C "$RG/wt" rev-parse HEAD)
+rrun
+check "range mode passes clean commits, names each one and commits nothing" \
+  '[ "$RC" = 0 ] && grep -q "^== 2 commits in" "$RG/out" && grep -q "feat: add b" "$RG/out" && grep -q "fix: c" "$RG/out" &&
+   grep -q "commit check passed" "$RG/out" && [ "$(git -C "$RG/wt" rev-parse HEAD)" = "$H" ] && [ -z "$(git -C "$RG/wt" status --porcelain)" ]'
+TRAILER_NAME="Reviewed-By"
+rcommit src/d.txt fine "feat: d" "Body." "$TRAILER_NAME: Fixture"
+rcommit src/e.txt fine "fix: e"
+rrun
+check "range mode blocks a banned trailer in any commit's message, not only the tip's" \
+  '[ "$RC" = 1 ] && [ "$(tail -n 1 "$RG/err")" = "blocked: $(git -C "$RG/wt" rev-parse HEAD~1 | cut -c1-12): banned text in the commit message" ]'
+new_range
+rcommit src/b.txt "this line is forbidden" "feat: b"
+rcommit src/b.txt "clean again" "fix: b"
+rrun
+check "range mode blocks banned text in an added line, even one a later commit removes" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err" && grep -q "this line is forbidden" "$RG/out"'
+new_range
+rcommit src/b.txt "++ forbidden" "feat: b"
+rrun
+check "range mode scans an added line whose content starts with ++" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err"'
+new_range
+printf '*.txt diff=hide\n' > "$RG/wt/src/.gitattributes"
+git -C "$RG/wt" config diff.hide.textconv true  # a converter that prints nothing
+rcommit src/b.txt "forbidden" "feat: b"
+rrun
+check "range mode ignores a configured text converter" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err"'
+new_range
+printf '*.txt -diff\n' > "$RG/wt/src/.gitattributes"
+rcommit src/b.txt "forbidden" "feat: b"
+rrun
+check "range mode scans a file git treats as binary" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err"'
+new_range
+rcommit src/b.txt "$(printf 'x\rdiff --git y\nforbidden')" "feat: b"
+rrun
+check "a carriage return inside a line does not end the hunk early" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err"'
+new_range
+new_range '^forbidden$'
+rcommit src/b.txt "$(printf 'forbidden\r')" "feat: b"
+rrun
+check "an anchored pattern still matches a line of a CRLF file" \
+  '[ "$RC" = 1 ] && grep -q "banned text in added lines" "$RG/err"'
+new_range
+RGIT() { git -c protocol.file.allow=always -c user.name=t -c user.email=t@t "$@"; }
+RGIT init -q "$RG/subsrc"; echo s > "$RG/subsrc/s.txt"; RGIT -C "$RG/subsrc" add -A; RGIT -C "$RG/subsrc" commit -q -m s
+RGIT -C "$RG/wt" submodule add -q "$RG/subsrc" lib 2> /dev/null
+git -C "$RG/wt" config -f "$RG/wt/.gitmodules" submodule.lib.ignore all
+git -C "$RG/wt" add -A; RGIT -C "$RG/wt" commit -q -m "add lib"
+BASE=$(git -C "$RG/wt" rev-parse HEAD)
+echo s2 > "$RG/wt/lib/s.txt"; RGIT -C "$RG/wt/lib" commit -q -am "s 2"
+git -C "$RG/wt" add -f lib; RGIT -C "$RG/wt" commit -q -m "move lib"
+rrun
+check "range mode sees a moved gitlink outside the allowed paths despite ignore = all" \
+  '[ "$RC" = 1 ] && grep -q "files outside the allowed paths" "$RG/err" && grep -qx "     lib" "$RG/out"'
+new_range
+rcommit top.txt fine "feat: top"
+rrun
+check "range mode blocks a path outside the allowed paths" \
+  '[ "$RC" = 1 ] && grep -q "files outside the allowed paths" "$RG/err" && grep -q "top.txt" "$RG/out"'
+new_range forbidden ""
+rcommit src/b.txt fine "feat: b is forbidden"
+rrun
+check "without banned_message the line pattern also covers messages" \
+  '[ "$RC" = 1 ] && grep -q "banned text in the commit message" "$RG/err"'
+new_range
+RC=0
+python3 -I "$HERE/check-commit-range.py" "$RG/config.json" no-such-base > /dev/null 2> "$RG/err" || RC=$?
+check "range mode refuses a base that is not a commit" '[ "$RC" = 1 ] && grep -q "failed" "$RG/err"'
+
+[[ $FAIL -eq 0 ]]

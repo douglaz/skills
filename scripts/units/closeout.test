@@ -11,7 +11,8 @@ import tempfile
 import unittest
 
 
-SKILLS = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
 GH = r'''
 import json
 import os
@@ -205,23 +206,24 @@ class CloseoutTest(unittest.TestCase):
                         GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.org")
         self.executable(bin_dir / "gh", "#!/usr/bin/env python3\n" + GH)
         self.executable(bin_dir / "br", "#!/usr/bin/env python3\n" + BR)
-        fake_skills = root / "skills"
-        for skill, names in [
-            ("cfastlane", ["closeout.py", "close.py"]),
-            ("fastlane", ["detached.py", "file-followups.py"]),
-            ("pr-with-codex-bot-review", ["confirm-landing", "gate-and-merge", "pr-watch"]),
-        ]:
-            scripts = fake_skills / skill / "scripts"
-            scripts.mkdir(parents=True)
-            for name in names:
-                shutil.copy2(SKILLS / skill / "scripts" / name, scripts)
-        self.closeout = fake_skills / "cfastlane/scripts/closeout.py"
-        self.detached = fake_skills / "fastlane/scripts/detached.py"
+        units = root / "scripts/units"
+        units.mkdir(parents=True)
+        for name in ("closeout.py", "check-commit-range.py", "detached.py", "file-followups.py"):
+            shutil.copy2(HERE / name, units)
+        self.executable(units / "launch-unit.sh", LAUNCH)
+        legacy = Path("skills/cfastlane/scripts/closeout.py")
+        self.closeout = root / legacy
+        self.closeout.parent.mkdir(parents=True)
+        self.closeout.symlink_to((ROOT / legacy).readlink())
+        self.detached = units / "detached.py"
         self.detached_state = root / "detached state"
-        pr_scripts = fake_skills / "pr-with-codex-bot-review/scripts"
+        pr = Path("skills/pr-with-codex-bot-review/scripts")
+        pr_scripts = root / pr
+        pr_scripts.mkdir(parents=True)
+        for name in ("confirm-landing", "gate-and-merge", "pr-watch"):
+            shutil.copy2(ROOT / pr / name, pr_scripts)
         self.confirm = pr_scripts / "confirm-landing"
         self.executable(pr_scripts / "bot-gate", BOT_GATE)
-        self.executable(fake_skills / "fastlane/scripts/launch-unit.sh", LAUNCH)
         self.git(root, "init", "--bare", "-q", "-b", "main", self.up)
         self.git(root, "clone", "-q", self.up, self.main)
         (self.main / "shared").write_text("base\n")
