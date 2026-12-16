@@ -63,7 +63,7 @@ refuse() {
 }
 base=$(cat "$dir/runs/base")
 for message in 'Session-Id: sample' 'Session URL: sample' 'Co-Authored-By: sample' \
-  'Generated with tooling' 'Use AI' 'Use Claude' 'Use OpenAI' 'Use GPT-6' 'Use Cursor Agent'; do
+  'Generated with tooling' 'Use AI' 'Use Claude' 'Use OpenAI' 'Use GPT-6' 'Use gpt4' 'Use ChatGPT' 'Use Cursor Agent'; do
   git -C "$repo" commit -qm "$message" --allow-empty
   stamp
   refuse 'forbidden message'
@@ -75,7 +75,8 @@ refuse 'unexpected author'
 git -C "$repo" reset -q "$base"
 git -C "$repo" commit -q --allow-empty \
   -m 'Add deterministic model replay and simulator checks' \
-  -m 'Session cleanup: retain the cursor, sol and neon settings.'
+  -m 'Session cleanup: retain the cursor, sol and neon settings.' \
+  -m 'Write the GPT partition table on 4Kn disks.'
 refuse DONE
 stamp
 touch "$repo/untracked"

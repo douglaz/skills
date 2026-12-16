@@ -61,7 +61,7 @@ git("merge-base", "--is-ancestor", base, head)
 
 author = git("var", "GIT_AUTHOR_IDENT").rsplit(" ", 2)[0]
 forbidden_name = re.compile(
-    r"\b(?:ai|assistant|claude|anthropic|openai|codex|chatgpt|gpt(?:[2-9][a-z0-9]*)?|llm|"
+    r"\b(?:ai|assistant|claude|anthropic|openai|codex|chatgpt|gpt-?[0-9][a-z0-9.-]*|llm|"
     r"grok|gemini|copilot|deepseek|cursor[ -](?:agent|composer|ide))\b", re.I)
 forbidden_trailer = re.compile(
     r"^[ \t]*(?:co-authored-by|generated[ -]+with(?:[ \t]+|[ \t]*:)|"
