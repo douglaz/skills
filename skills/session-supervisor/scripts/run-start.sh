@@ -15,11 +15,12 @@ for part in "$name" "$step"; do
   [[ $part =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "invalid run name or step"
 done
 case $model in
-  sol) mid=gpt-6.2-sol ;;
-  astra) mid=gpt-6.3-astra ;;
-  *) die "expected sol or astra" ;;
+  sol) runner=codex; mid=gpt-6.2-sol ;;
+  astra) runner=codex; mid=gpt-6.3-astra ;;
+  opus) runner=claude; mid=claude-opus-5-5 ;;
+  *) die "expected sol, astra or opus" ;;
 esac
-exe=$(PATH="$PATH:$HOME/.npm-global/bin" command -v codex) && [[ -x $exe ]] || die "missing executable"
+exe=$(PATH="$PATH:$HOME/.npm-global/bin" command -v "$runner") && [[ -x $exe ]] || die "missing executable"
 dir=${RUN_ROOT:-/var/tmp/compressed}/$name
 state=$HOME/.local/state/$name
 units=$(cd -P "$(dirname "$0")/../../../scripts/units" && pwd -P)
@@ -38,6 +39,7 @@ else
   case $1 in
     fresh) ;;
     resume)
+      [[ $runner == codex ]] || die "resume requires a codex model; use fresh for $model"
       [[ -s $state/thread ]] || die "no saved thread"
       resume=(resume "$(<"$state/thread")") ;;
     *) die "expected fresh or resume" ;;
@@ -53,13 +55,16 @@ script=$state/run-$step.sh
 {
   echo '#!/usr/bin/env bash'
   printf 'cd %q || exit 1\nexport CARGO_TARGET_DIR=%q\n' "$dir/repo" "$dir/target"
-  printf 'exec %q exec ' "$exe"
-  if (( ${#resume[@]} )); then printf '%q ' "${resume[@]}"; fi
-  printf '%q ' --json --dangerously-bypass-approvals-and-sandbox -m "$mid" -c model_reasoning_effort=high -o "$dir/runs/report-$step.md"
+  if [[ $runner == codex ]]; then
+    printf 'exec %q exec ' "$exe"
+    if (( ${#resume[@]} )); then printf '%q ' "${resume[@]}"; fi
+    printf '%q ' --json --dangerously-bypass-approvals-and-sandbox -m "$mid" -c model_reasoning_effort=high -o "$dir/runs/report-$step.md"
+  else
+    printf 'exec %q -p --model %q --effort high --dangerously-skip-permissions --output-format stream-json --verbose ' "$exe" "$mid"
+  fi
   printf '"$(cat %q)"\n' "$state/brief-$step.md"
 } > "$script"
 chmod 700 "$script"
-pct=$(python3 -I "$units/codex-quota.py" 2>/dev/null || echo unknown)
 load=$(cut -d' ' -f1 /proc/loadavg)
 now=$(date -u +%FT%TZ)
 for marker in DONE GATE notes.md; do
@@ -72,5 +77,10 @@ if (( ! ${#resume[@]} )) && [[ -s $state/thread ]]; then
 fi
 touch "$dir/runs/log.md"
 "$units/launch-unit.sh" --kind other "$name-$step" "$dir/unit-$step" -- "$script"
-echo "$now $name $step: unit $name-$step, $model, base $base on $branch, quota $pct, load $load; resume: run-start.sh $name NEXTSTEP MODEL BRIEF resume" >> "$state/state.txt"
+if [[ $runner == codex ]]; then
+  pct=$(python3 -I "$units/codex-quota.py" 2>/dev/null || echo unknown)
+  echo "$now $name $step: unit $name-$step, $model, base $base on $branch, quota $pct, load $load; resume: run-start.sh $name NEXTSTEP MODEL BRIEF resume" >> "$state/state.txt"
+else
+  echo "$now $name $step: unit $name-$step, $model, base $base on $branch, load $load; fresh: run-start.sh $name NEXTSTEP $model BRIEF fresh" >> "$state/state.txt"
+fi
 tail -1 "$state/state.txt"

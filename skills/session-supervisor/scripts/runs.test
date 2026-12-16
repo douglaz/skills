@@ -23,6 +23,10 @@ cat > bin/codex <<'STUB'
 echo '{"thread_id":"thread-1"}'
 echo "$@"
 STUB
+cat > bin/claude <<'STUB'
+#!/bin/sh
+echo "$@"
+STUB
 chmod +x scripts/units/launch-unit.sh
 git init -q -b main seed
 git -C seed commit -qm base --allow-empty
@@ -47,6 +51,18 @@ echo 'old 0' > "$dir/runs/GATE"
 [[ $(cat "$dir/runs/DONE-before-maint") == old && $(cat "$dir/runs/GATE-before-maint") == 'old 0' ]]
 [[ ! -e $dir/runs/DONE && ! -e $dir/runs/GATE && ! -e $HOME/.local/state/demo/thread ]]
 [[ $(cat "$dir/unit-maint/out") != *resume* ]]
+
+# Native opus support: fresh build from scratch, fresh fallback in existing checkout, refuse resume
+if PATH="$work/bin" "$BASH" "$start" opus-demo build opus brief "$work/upstream" HEAD work 2>err; then exit 1; fi
+grep -q 'missing executable' err
+chmod +x bin/claude
+"$start" opus-demo build opus brief "$work/upstream" HEAD work
+grep -q -- '-p --model claude-opus-5-5 --effort high --dangerously-skip-permissions --output-format stream-json --verbose fixture brief' "$RUN_ROOT/opus-demo/unit-build/out"
+[[ -s $RUN_ROOT/opus-demo/runs/base ]]
+if "$start" opus-demo retry opus brief resume 2>err; then exit 1; fi
+grep -q 'use fresh for opus' err
+"$start" demo fallback opus brief fresh
+grep -q -- '-p --model claude-opus-5-5 --effort high' "$dir/unit-fallback/out"
 
 repo=$dir/repo
 land=("$here/run-land.sh" "$dir" origin main)
