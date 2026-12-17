@@ -217,10 +217,11 @@ other one). Only `manifest.json`, `src` and `rules` are copied, into the guest's
 store like NopeCHA, with nothing shared from the host. The browser gets a fresh
 copy of that build in its home at every start, because Chromium writes into an
 unpacked extension's directory. The copy keeps one extension id whatever the
-files are, so its stored key and settings survive a rebuild. Switching does
-not keep them: Chromium drops the stored data of an extension it starts
-without, so after each switch the key has to be imported again.
-`nopecha-key --credit` reads the credit with NopeCHA loaded.
+files are, so its stored key and settings survive a rebuild. A switch can lose
+them: Captcha Assist's key was gone after the VM had run once with NopeCHA
+(NopeCHA's own key survived the other way). After each switch, check with
+`captcha-assist-key --check` or `nopecha-key --check` and import again if
+needed. `nopecha-key --credit` reads the credit with NopeCHA loaded.
 
 ## VPN (optional)
 
