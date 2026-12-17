@@ -41,10 +41,8 @@ die() { echo "browser-vm: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "needs \`$1\` on PATH"; }
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 
-# Every connection to the guest uses exactly these options. The forwarding ones are pinned off
-# because the user's own ssh config still applies: a `Host *` with `ForwardAgent yes` would
-# otherwise hand the host's authentication agent to the guest.
-SSH_OPTS=(-i "$KEY" -p "$SSH_PORT" -o IdentitiesOnly=yes -o BatchMode=yes
+# Keep loopback guest connections independent of host aliases, proxies, and shared control sockets.
+SSH_OPTS=(-F /dev/null -i "$KEY" -p "$SSH_PORT" -o IdentitiesOnly=yes -o BatchMode=yes
   -o ForwardAgent=no -o ForwardX11=no
   -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$STATE/known_hosts"
   -o ConnectTimeout=5 -o LogLevel=ERROR)

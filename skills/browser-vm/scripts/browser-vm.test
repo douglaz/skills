@@ -10,7 +10,8 @@ check() { n=$((n+1)); if "$@"; then echo "  ok   $desc"; else echo "  FAIL $desc
 out=$(mktemp); state=$(mktemp -d); trap 'rm -rf "$out" "$state"' EXIT
 # A port nothing listens on, an empty state directory and a unit name nothing runs under: no
 # call below can reach a real VM.
-export BROWSER_VM_CDP_PORT=1 BROWSER_VM_STATE="$state" BROWSER_VM_UNIT=browser-vm-test-none
+export BROWSER_VM_CDP_PORT=1 BROWSER_VM_SSH_PORT=1 BROWSER_VM_MEM=6G
+export BROWSER_VM_STATE="$state" BROWSER_VM_UNIT=browser-vm-test-none
 
 desc="browser-vm parses as bash"
 check bash -n browser-vm
@@ -84,16 +85,20 @@ check test "$(grep -c '^key: ' "$out")" -eq 0
 desc="nopecha-status.mjs parses as JavaScript"
 check node --check nopecha-status.mjs
 
-# The user's ssh config still applies to the script's connections, so a `Host *` that forwards
-# the agent or X11 must be overridden by the script's own options. `ssh -G` prints the effective
-# configuration without connecting.
+# Verify the effective configuration of a loopback connection without opening one.
 if command -v ssh >/dev/null 2>&1; then
-  cfg=$(mktemp); printf 'Host *\n  ForwardAgent yes\n  ForwardX11 yes\n' >"$cfg"
+  cfg=$(mktemp)
+  printf 'Host *\n  HostName 192.0.2.10\n  ProxyCommand /bin/false\n  ControlPath %s/socket\n' "$state" >"$cfg"
   mapfile -t opts < <(./browser-vm __ssh-options)
   ssh -F "$cfg" -G browser@127.0.0.1 >"$out" 2>&1 || true
-  desc="control: without the script's options that config does forward the agent"
-  check grep -qx 'forwardagent yes' "$out"
+  desc="control: host configuration can override the loopback address"
+  check grep -qx 'hostname 192.0.2.10' "$out"
   ssh -F "$cfg" "${opts[@]}" -G browser@127.0.0.1 >"$out" 2>&1 || true
+  desc="with the script's options SSH uses the instance address and port"
+  check grep -qx 'hostname 127.0.0.1' "$out"
+  check grep -qx 'port 1' "$out"
+  desc="with the script's options SSH has no configured proxy or control path"
+  check test "$(grep -cE '^(proxycommand|controlpath) ' "$out")" -eq 0
   desc="with the script's options the agent is not forwarded to the guest"
   check grep -qx 'forwardagent no' "$out"
   desc="with the script's options X11 is not forwarded to the guest"
@@ -147,7 +152,7 @@ stubbed_up() (
   }
   export -f [
   rm -f "$stub/run"
-  env "$@" PATH="$stub:$PATH" BROWSER_VM_SSH_PORT=1 ./browser-vm up
+  env "$@" PATH="$stub:$PATH" ./browser-vm up
 )
 stubbed_up -u BROWSER_VM_MEM >"$out" 2>&1 && rc=0 || rc=$?
 desc="up with a config whose tunnel is not running in the guest fails, says why and stops the VM"

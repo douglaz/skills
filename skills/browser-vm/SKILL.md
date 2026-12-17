@@ -68,6 +68,11 @@ If `up` fails, read its message: it names the busy port, the build log or the
 console log to look at. State lives in `~/.local/state/browser-vm` unless
 `BROWSER_VM_STATE` says otherwise.
 
+For a second instance, set `BROWSER_VM_STATE`, `BROWSER_VM_SSH_PORT`,
+`BROWSER_VM_CDP_PORT`, and `BROWSER_VM_UNIT` to distinct values and pass the same
+values on every call. `BROWSER_VM_MEM` sets that instance's memory cap. The CLI
+uses its own SSH identity and control socket for each state directory.
+
 ## Drive a page
 
 Every action is one call to `$B tab`, and each call prints what happened and
