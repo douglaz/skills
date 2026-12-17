@@ -22,6 +22,37 @@ let
     unzip -q ${nopechaZip} -d $out
   '';
 
+  # Captcha Assist, loaded in place of NopeCHA when `browser-vm up` was given a
+  # checkout (BROWSER_VM_EXTENSION): it copies the extension's files here, so
+  # they reach the guest in its store, like NopeCHA. Two additions to the
+  # manifest. The fixed public key gives the extension the same id, and so the
+  # same stored settings, whatever the files are. The last part of the version
+  # comes from the files, so the browser sees every change as an update and
+  # never keeps running an old background worker.
+  captchaAssistDir = ./captcha-assist;
+  captchaAssistKey = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1lHIHzMBLGmuA4CsRH7a8h4Pp8AklaeTN9QcSgkRbpJ5yD+ieVRxBeG8w7qcRezLflLJ4QeyacLUOWlPYejQXo5ERMjiwXSI+w3dP7bO6rMv77I0UxxpG5Gc5bYhVaRHi8xZb9M288BAs4ofwqnXHgFKjZrK8BokqftUAIMM3FpSbt39wT6rIcQl91dmNHvuerXsLktx1gIdqtm/Fyto+g4/VPjCVYNMLjhuEmVcQb+QfyT3t2Qw2RN2axQA3SvroncEYq3hgaq2IrGctxlBMCcMERy2XZoGribBQhaGhsDHe1/9dcaj1evVx0JXtM4DueTy1sZzzaeMqj0nZbO72wIDAQAB";
+  captchaAssistSrc = builtins.path {
+    path = captchaAssistDir;
+    name = "captcha-assist-src";
+  };
+  captchaAssist = pkgs.runCommand "captcha-assist-extension" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    cp -r ${captchaAssistSrc} $out
+    chmod -R u+w $out
+    build=$((16#${builtins.substring 0 4 (builtins.hashString "sha256" "${captchaAssistSrc}")}))
+    jq --arg key "${captchaAssistKey}" --arg build "$build" \
+      '.key = $key | .version = ((.version / ".")[:3] + [$build] | join("."))' \
+      ${captchaAssistSrc}/manifest.json > $out/manifest.json
+  '';
+
+  # One solver at a time: two on one challenge would get in each other's way.
+  # Chromium writes an index of an unpacked extension's network rules into the
+  # extension's own directory, which fails in the read-only store. So the
+  # browser gets a fresh copy of the store build in its home at every start:
+  # anything changed in that copy lasts only until the next start.
+  useCaptchaAssist = builtins.pathExists captchaAssistDir;
+  captchaAssistCopy = "/home/browser/captcha-assist";
+  extension = if useCaptchaAssist then captchaAssistCopy else nopecha;
+
   # Destinations the guest must never open a connection to: the host itself
   # (10.0.2.2 is the host's loopback under QEMU user networking), private
   # LANs, the CGNAT range that overlay networks such as Tailscale use, and
@@ -233,12 +264,17 @@ in
       MemoryMax = "3G";
       # `browser-vm reset-profile` drops the marker and kills the browser;
       # the profile is wiped here, while nothing has it open.
-      ExecStartPre = pkgs.writeShellScript "chromium-cdp-pre" ''
+      ExecStartPre = pkgs.writeShellScript "chromium-cdp-pre" (''
         if [ -e ${resetMarker} ]; then
           ${pkgs.coreutils}/bin/rm -rf ${profileDir}
           ${pkgs.coreutils}/bin/rm -f ${resetMarker}
         fi
-      '';
+      ''
+      + lib.optionalString useCaptchaAssist ''
+        ${pkgs.coreutils}/bin/rm -rf ${captchaAssistCopy}
+        ${pkgs.coreutils}/bin/cp -r ${captchaAssist} ${captchaAssistCopy}
+        ${pkgs.coreutils}/bin/chmod -R u+w ${captchaAssistCopy}
+      '');
       ExecStart = lib.concatStringsSep " " [
         "${pkgs.xvfb-run}/bin/xvfb-run -a -s '-screen 0 1366x900x24'"
         "${pkgs.chromium}/bin/chromium"
@@ -246,7 +282,7 @@ in
         "--remote-debugging-address=127.0.0.1"
         "--remote-debugging-port=${toString cdpPort}"
         "--remote-allow-origins=*"
-        "--load-extension=${nopecha}"
+        "--load-extension=${extension}"
         "--disable-features=DisableLoadExtensionCommandLineSwitch"
         "--no-first-run"
         "--no-default-browser-check"

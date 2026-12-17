@@ -195,6 +195,33 @@ account at risk. Use it where the user asked for automation. Where a
 site-specific skill or the user says a challenge is theirs to solve by hand,
 that instruction wins.
 
+### Captcha Assist instead of NopeCHA
+
+An instance can run the Captcha Assist extension (`douglaz/clean-captcha-ext`)
+from a local checkout instead of NopeCHA, one or the other, never both: two
+solvers on one challenge would get in each other's way. Use a second instance
+for this, not the default one, unless the user asks:
+
+```bash
+export BROWSER_VM_STATE=/var/tmp/fast/captcha-bench BROWSER_VM_SSH_PORT=2431 \
+  BROWSER_VM_CDP_PORT=9341 BROWSER_VM_UNIT=browser-vm-captcha-bench BROWSER_VM_MEM=6G
+BROWSER_VM_EXTENSION=/path/to/clean-captcha-ext $B up
+<password-manager command that prints the NopeCHA key> | $B captcha-assist-key
+$B captcha-assist-key --check     # key: set / key: not set
+$B captcha-assist-key --credit    # plan, credit left and quota of the stored key
+```
+
+`BROWSER_VM_EXTENSION` is read when `up` starts the VM; to switch, run `down`,
+then `up` with or without it (`up` on a running VM only notes that it runs the
+other one). Only `manifest.json`, `src` and `rules` are copied, into the guest's
+store like NopeCHA, with nothing shared from the host. The browser gets a fresh
+copy of that build in its home at every start, because Chromium writes into an
+unpacked extension's directory. The copy keeps one extension id whatever the
+files are, so its stored key and settings survive a rebuild. Switching does
+not keep them: Chromium drops the stored data of an extension it starts
+without, so after each switch the key has to be imported again.
+`nopecha-key --credit` reads the credit with NopeCHA loaded.
+
 ## VPN (optional)
 
 By default the guest reaches the internet from the host's own connection. When

@@ -21,7 +21,7 @@ check node --check tab.mjs
 ./browser-vm help >"$out" 2>&1 && rc=0 || rc=$?
 desc="browser-vm help exits 0 and lists every subcommand"
 check test "$rc" -eq 0
-for sub in up down status ssh tab reset-profile nopecha-key vpn isolation-check destroy; do
+for sub in up down status ssh tab reset-profile nopecha-key captcha-assist-key vpn isolation-check destroy; do
   desc="  help names \`$sub\`"
   check grep -qE "^ +browser-vm $sub( |\$)" "$out"
 done
@@ -84,6 +84,26 @@ check test "$rc" -eq 1
 check test "$(grep -c '^key: ' "$out")" -eq 0
 desc="nopecha-status.mjs parses as JavaScript"
 check node --check nopecha-status.mjs
+desc="captcha-assist-key.mjs parses as JavaScript"
+check node --check captcha-assist-key.mjs
+
+echo | ./browser-vm captcha-assist-key >"$out" 2>&1 && rc=0 || rc=$?
+desc="captcha-assist-key with an empty stdin exits 1 before touching the browser"
+check test "$rc" -eq 1
+check grep -qF 'reads the key from stdin' "$out"
+echo fake-key-456 | ./browser-vm captcha-assist-key >"$out" 2>&1 && rc=0 || rc=$?
+desc="captcha-assist-key with no browser exits 1 and never echoes the key"
+check test "$rc" -eq 1
+check test "$(grep -c 'fake-key-456' "$out")" -eq 0
+./browser-vm captcha-assist-key --check >"$out" 2>&1 && rc=0 || rc=$?
+desc="captcha-assist-key --check with no browser exits 1 and never prints 'key: set'"
+check test "$rc" -eq 1
+check test "$(grep -c '^key: ' "$out")" -eq 0
+# The id the key command opens must be the one Chromium derives from the manifest key the VM adds.
+key=$(sed -n 's/^  captchaAssistKey = "\(.*\)";$/\1/p' ../vm/configuration.nix)
+id=$(printf %s "$key" | base64 -d | sha256sum | cut -c1-32 | tr '0-9a-f' 'a-p')
+desc="captcha-assist-key opens the extension id that follows from the VM's manifest key"
+check grep -qF "const ID = '$id';" captcha-assist-key.mjs
 
 # Verify the effective configuration of a loopback connection without opening one.
 if command -v ssh >/dev/null 2>&1; then
@@ -168,7 +188,25 @@ for memory in 4G 8G; do
   desc="up uses BROWSER_VM_MEM=$memory"
   check grep -Fq -- " -p MemoryMax=$memory " "$stub/run"
 done
-rm -rf "$stub"
+
+# `up` with the extension switch: only the extension's own files reach the flake (and so the store).
+ext=$(mktemp -d); mkdir -p "$ext/src" "$ext/rules" "$ext/.git"; echo '{}' >"$ext/manifest.json"; echo private >"$ext/notes.txt"
+stubbed_up BROWSER_VM_EXTENSION="$ext" >"$out" 2>&1 || true
+desc="up with BROWSER_VM_EXTENSION stages manifest.json, src and rules and nothing else"
+check test "$(ls -A "$state/flake/captcha-assist" | tr '\n' ' ')" = "manifest.json rules src "
+desc="up records which extension the instance was started with"
+check test "$(cat "$state/extension")" = "$ext"
+rm -rf "$state/flake" "$state/extension"; rmdir "$ext/src"
+stubbed_up BROWSER_VM_EXTENSION="$ext" >"$out" 2>&1 && rc=0 || rc=$?
+desc="up refuses a BROWSER_VM_EXTENSION that is not a checkout of the extension, before building"
+check test "$rc" -eq 1
+check grep -qF 'is not a Captcha Assist checkout: it has no src' "$out"
+check test ! -e "$state/flake"
+stubbed_up >"$out" 2>&1 || true
+desc="up without the switch stages no extension (the VM keeps NopeCHA)"
+check test ! -e "$state/flake/captcha-assist"
+check test "$(cat "$state/extension")" = nopecha
+rm -rf "$stub" "$ext"
 
 ./browser-vm vpn clear >"$out" 2>&1 && rc=0 || rc=$?
 desc="vpn clear removes the stored config"
