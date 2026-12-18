@@ -265,7 +265,16 @@ if [ "${BROWSER_VM_TEST_FAIL_BUILD:-}" = 1 ]; then
 fi
 printf '%s/vm\n' "$stub"
 SH
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/run"\ntouch "%s/running"\n' "$stub" "$stub" >"$stub/systemd-run"
+cat >"$stub/systemd-run" <<'SH'
+#!/bin/sh
+stub=${0%/*}
+state=$BROWSER_VM_STATE
+printf '%s\n' "$*" >>"$stub/run"
+if [ -e "$state/pause-launch" ]; then
+  timeout 5 sh -c 'until [ -e "$1" ]; do sleep .02; done' sh "$state/release-launch" || exit 1
+fi
+touch "$stub/running"
+SH
 printf '#!/bin/sh\ncase "$*" in *is-active*) test -e %s/running ;; *stop*) rm -f %s/running ;; esac\n' "$stub" "$stub" >"$stub/systemctl"
 printf '#!/bin/sh
 read -r line || true
@@ -360,6 +369,7 @@ def until(check):
 browser_vm, stub, mode = sys.argv[1:]
 state = Path(os.environ['BROWSER_VM_STATE']) / mode
 run = Path(stub) / 'run'
+contender_log = Path(stub) / 'contender.err'
 for path in (run, Path(stub) / 'running'):
     path.unlink(missing_ok=True)
 env = dict(os.environ, BROWSER_VM_STATE=str(state),
@@ -367,6 +377,9 @@ env = dict(os.environ, BROWSER_VM_STATE=str(state),
 pid, terminal = pty.fork()
 if pid == 0:
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    if mode == 'concurrent':
+        with contender_log.open('w') as log:
+            os.dup2(log.fileno(), 2)
     os.execve(browser_vm, [browser_vm, 'up'], env)
 
 def reap():
@@ -389,8 +402,21 @@ try:
         assert result.returncode == 0, 'the stalled build blocked the instance lock'
     retry = dict(env, BROWSER_VM_EXTENSION='nopecha',
                  BROWSER_VM_TEST_BUILD='retry' if mode != 'concurrent' else '')
-    subprocess.run([browser_vm, 'up'], env=retry, timeout=3, check=True)
-    (state / 'release').touch()
+    if mode == 'concurrent':
+        pending = state / 'extension-starting'
+        (state / 'pause-launch').touch()
+        with subprocess.Popen([browser_vm, 'up'], env=retry) as winner:
+            try:
+                assert until(run.exists), 'the first launch never reached systemd-run'
+                (state / 'release').touch()
+                assert until(lambda: 'waiting for the instance lock' in contender_log.read_text()
+                             or pending.read_text() != 'nopecha\n'), 'the second build did not reach launch'
+                assert pending.read_text() == 'nopecha\n', 'the second up overwrote the pending selection'
+            finally:
+                (state / 'release-launch').touch()
+            assert winner.wait(timeout=3) == 0, 'the first launch failed'
+    else:
+        subprocess.run([browser_vm, 'up'], env=retry, timeout=3, check=True)
     assert until((state / 'written').exists), 'the paused build never wrote its output'
     if mode == 'concurrent':
         assert until(reap) == (0,), 'the first up did not reuse the running VM'
@@ -413,7 +439,7 @@ desc="Ctrl-C lets up exit while its terminal-detached, TERM-ignoring build is st
 check startup_race ctrl-c
 desc="after SIGKILL, a retry uses its own build even when the orphan writes last"
 check startup_race killed
-desc="concurrent up calls reuse the first VM and preserve its selection"
+desc="concurrent up calls serialize launch and preserve the winning selection"
 check startup_race concurrent
 stubbed_up BROWSER_VM_TEST_FAIL_BUILD=1 'GIT_SSH_COMMAND=ssh -F custom.conf' >/dev/null 2>"$out" && rc=0 || rc=$?
 desc="a failed default build preserves the caller's SSH command and prints the fallback"
@@ -421,6 +447,10 @@ check test "$rc" -eq 1
 check grep -qF 'stub: build failed' "$out"
 check grep -qF 'set BROWSER_VM_EXTENSION=nopecha' "$out"
 check test "$(cat "$stub/git-env")" = 'ssh -F custom.conf|0|never'
+failed_log=$(awk 'sub(/^browser-vm: build failed; full log in /, "")' "$out")
+desc="a failed build keeps its log and discards the staged flake"
+check grep -qF 'stub: build failed' "$failed_log"
+check test ! -e "${failed_log%/*}/flake"
 stubbed_up BROWSER_VM_EXTENSION=nopecha BROWSER_VM_TEST_FAIL_BUILD=1 >/dev/null 2>"$out" && rc=0 || rc=$?
 desc="a failed NopeCHA build exits 1 without the default build's fallback hint"
 check test "$rc" -eq 1
@@ -474,9 +504,9 @@ export BROWSER_VM_TEST_TIMEOUT
 BROWSER_VM_TEST_TIMEOUT=$(command -v timeout)
 cat >"$stub/timeout" <<'SH'
 #!/bin/sh
-test "$3" = 75 || exit 2
-shift 3
-exec "$BROWSER_VM_TEST_TIMEOUT" -k .1 .2 "$@"
+test "$1 $2 $3 $4" = '--foreground -k 1 75' || exit 2
+shift 4
+exec "$BROWSER_VM_TEST_TIMEOUT" --foreground -k .1 .2 "$@"
 SH
 chmod +x "$stub/node" "$stub/timeout"
 for option in --check --credit; do

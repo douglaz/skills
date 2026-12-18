@@ -91,14 +91,14 @@ SSH_OPTS=(-F /dev/null -i "$KEY" -p "$SSH_PORT" -o IdentitiesOnly=yes -o BatchMo
   -o ConnectTimeout=5 -o LogLevel=ERROR)
 ssh_base() { ssh "${SSH_OPTS[@]}" "$@"; }
 guest() { ssh_base browser@127.0.0.1 "$@"; }
-ssh_bounded() { timeout -k 1 10 ssh "${SSH_OPTS[@]}" "$@" 9<&-; }
+ssh_bounded() { timeout --foreground -k 1 10 ssh "${SSH_OPTS[@]}" "$@" 9<&-; }
 guest_bounded() { ssh_bounded browser@127.0.0.1 "$@"; }
 unit_active() { systemctl --user is-active --quiet "$UNIT" 9<&-; }
 tunnel_up() { ssh_bounded -S "$CTL" -O check browser@127.0.0.1 >/dev/null 2>&1; }
 cdp_up() { curl -sf -m 3 "http://127.0.0.1:$CDP_PORT/json/version" 9<&- >/dev/null 2>&1; }
 port_busy() {
   local status=0
-  timeout -k 1 3 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' bash "$1" 9<&- 2>/dev/null || status=$?
+  timeout --foreground -k 1 3 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' bash "$1" 9<&- 2>/dev/null || status=$?
   # A timed-out probe cannot establish that the port is free.
   [[ $status != 1 ]]
 }
@@ -174,14 +174,17 @@ cmd_up() {
       need setsid
       build=(build_pinned)
     fi
-    if ! "${build[@]}" --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
-      "path:$attempt/flake" >"$attempt/build.out" 2>"$attempt/build.err"; then
+    "${build[@]}" --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
+      "path:$attempt/flake" >"$attempt/build.out" 2>"$attempt/build.err" || {
+      local status=$?
+      # A signaled build may have left work running in this directory.
+      if (( status < 128 )); then rm -rf -- "$attempt/flake"; fi
       tail -20 "$attempt/build.err" >&2
       if [ "$EXTENSION" = captcha-assist ]; then
         echo "browser-vm: the default extension, Captcha Assist, is fetched over SSH from a private repository; without access to it, set BROWSER_VM_EXTENSION=nopecha" >&2
       fi
       die "build failed; full log in $attempt/build.err"
-    fi
+    }
     vm=$(<"$attempt/build.out")
     [ -n "$vm" ] || die "build returned no VM path; full log in $attempt/build.err"
     rm -rf -- "$attempt"
@@ -370,7 +373,7 @@ cmd_reset_profile() {
 
 key_node() {
   local status=0
-  timeout -k 1 75 node "$@" 9<&- || status=$?
+  timeout --foreground -k 1 75 node "$@" 9<&- || status=$?
   case "$status" in
     124 | 137) echo 'browser-vm: the browser did not finish the key operation within 75 s' >&2; return 1 ;;
   esac
