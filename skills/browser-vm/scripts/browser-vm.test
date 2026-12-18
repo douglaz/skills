@@ -223,31 +223,49 @@ check test "$rc" -eq 1
 check grep -qx 'configured: yes' "$out"
 # `up` with a config set, against stand-ins for nix, systemd and ssh: the "guest" boots and its
 # browser answers, but its tunnel unit is not running, as when the config never reached it.
-stub=$(mktemp -d); mkdir -p "$stub/vm/bin"; : >"$stub/vm/bin/run-browser-vm-vm"
-printf '#!/bin/sh
-if [ "${BROWSER_VM_TEST_CANCEL_BUILD:-}" = 1 ]; then
-  trap '\''sleep 0.1
-    if ! flock -xn "$BROWSER_VM_STATE" true; then
-      touch "$BROWSER_VM_STATE/stopped-under-lock"
-    fi
-    exit 0'\'' TERM
-  tty=no
-  if ( : </dev/tty ) 2>/dev/null; then tty=yes; fi
-  lock_fd=no
-  if [ -e "/proc/$$/fd/9" ]; then lock_fd=yes; fi
-  printf "%%s %%s %%s\n" "$$" "$tty" "$lock_fd" >"$BROWSER_VM_STATE/build-starting"
-  mv "$BROWSER_VM_STATE/build-starting" "$BROWSER_VM_STATE/build-started"
-  sleep 15 & wait $!
-  exit 1
-fi
-printf "%%s|%%s|%%s\\n" "${GIT_SSH_COMMAND:-}" "${GIT_TERMINAL_PROMPT:-}" "${SSH_ASKPASS_REQUIRE:-}" >"%s/git-env"
+stub=$(mktemp -d "$state/stub.XXXXXX"); mkdir -p "$stub/vm/bin"; : >"$stub/vm/bin/run-browser-vm-vm"
+cat >"$stub/nix" <<'SH'
+#!/bin/sh
+set -eu
+stub=${0%/*}
+state=$BROWSER_VM_STATE
+for flake do :; done
+flake=${flake#path:}
+if [ -e "/proc/$$/fd/9" ]; then touch "$stub/build-inherited-lock"; fi
+wait_for() {
+  for i in $(seq 1 250); do
+    [ ! -e "$1" ] || return 0
+    sleep .02
+  done
+  return 1
+}
+case "${BROWSER_VM_TEST_BUILD:-}" in
+  pause)
+    trap '' TERM
+    tty=no
+    if ( : </dev/tty ) 2>/dev/null; then tty=yes; fi
+    printf '%s %s\n' "$tty" "$(cat "$flake/extension")" >"$state/starting"
+    mv "$state/starting" "$state/started"
+    wait_for "$state/release"
+    printf '%s/obsolete\n' "$stub"
+    touch "$state/written"
+    exit ;;
+  retry)
+    printf '%s/vm\n' "$stub"
+    touch "$state/release"
+    wait_for "$state/written"
+    exit ;;
+esac
+rm -rf "$stub/staged"
+cp -r "$flake" "$stub/staged"
+printf '%s|%s|%s\n' "${GIT_SSH_COMMAND:-}" "${GIT_TERMINAL_PROMPT:-}" "${SSH_ASKPASS_REQUIRE:-}" >"$stub/git-env"
 if [ "${BROWSER_VM_TEST_FAIL_BUILD:-}" = 1 ]; then
   echo "stub: build failed" >&2
   exit 1
 fi
-echo %s/vm
-' "$stub" "$stub" >"$stub/nix"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/run"\ntouch "%s/running"\n' "$stub" "$stub" >"$stub/systemd-run"
+printf '%s/vm\n' "$stub"
+SH
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/run"\ntouch "%s/running"\n' "$stub" "$stub" >"$stub/systemd-run"
 printf '#!/bin/sh\ncase "$*" in *is-active*) test -e %s/running ;; *stop*) rm -f %s/running ;; esac\n' "$stub" "$stub" >"$stub/systemctl"
 printf '#!/bin/sh
 read -r line || true
@@ -303,26 +321,27 @@ check test "$remaining" = 'next command input'
 ext=$(mktemp -d); mkdir -p "$ext/src" "$ext/rules" "$ext/.git"; echo '{}' >"$ext/manifest.json"; echo private >"$ext/notes.txt"
 (cd "$(dirname "$ext")" && stubbed_up BROWSER_VM_EXTENSION="${ext##*/}") >"$out" 2>&1 || true
 desc="up accepts a bare relative checkout path and stages only the extension"
-check test "$(ls -A "$state/flake/captcha-assist" | tr '\n' ' ')" = "manifest.json rules src "
+check test "$(ls -A "$stub/staged/captcha-assist" | tr '\n' ' ')" = "manifest.json rules src "
 desc="up records which extension the instance was started with"
 check test "$(cat "$state/extension")" = "$ext"
-rm -rf "$state/flake" "$state/extension"; rmdir "$ext/src"; touch "$ext/src"
+rm -rf "$stub/staged" "$state/extension"; rmdir "$ext/src"; touch "$ext/src"
 stubbed_up BROWSER_VM_EXTENSION="$ext" >"$out" 2>&1 && rc=0 || rc=$?
 desc="up refuses a BROWSER_VM_EXTENSION that is not a checkout of the extension, before building"
 check test "$rc" -eq 1
 check grep -qF 'the Captcha Assist checkout needs a src directory' "$out"
-check test ! -e "$state/flake"
+check test ! -e "$stub/staged"
 stubbed_up -u GIT_SSH_COMMAND >"$out" 2>&1 || true
 desc="up without the switch loads the pinned Captcha Assist build and stages no checkout"
-check test "$(cat "$state/flake/extension")" = captcha-assist
-check test ! -e "$state/flake/captcha-assist"
+check test "$(cat "$stub/staged/extension")" = captcha-assist
+check test ! -e "$stub/staged/captcha-assist"
 check test "$(cat "$state/extension")" = captcha-assist
 desc="the pinned build passes the noninteractive SSH and Git settings to Nix"
 check test "$(cat "$stub/git-env")" = 'ssh -o BatchMode=yes|0|never'
-cancel_pinned_build() (
+printf '#!/bin/sh\nexit 0\n' >"$stub/curl"
+chmod +x "$stub/curl"
+startup_race() (
   allow_stub_kvm
-  PATH="$stub:$PATH" BROWSER_VM_TEST_CANCEL_BUILD=1 \
-    python3 - "$browser_vm" "$out" <<'PY'
+  PATH="$stub:$PATH" python3 - "$browser_vm" "$stub" "$1" <<'PY'
 import os
 import pty
 import signal
@@ -338,42 +357,64 @@ def until(check):
         time.sleep(0.02)
     return result
 
-state = Path(os.environ['BROWSER_VM_STATE']) / 'cancel'
-os.environ['BROWSER_VM_STATE'] = str(state)
-started = state / 'build-started'
+browser_vm, stub, mode = sys.argv[1:]
+state = Path(os.environ['BROWSER_VM_STATE']) / mode
+run = Path(stub) / 'run'
+for path in (run, Path(stub) / 'running'):
+    path.unlink(missing_ok=True)
+env = dict(os.environ, BROWSER_VM_STATE=str(state),
+           BROWSER_VM_EXTENSION='captcha-assist', BROWSER_VM_TEST_BUILD='pause')
 pid, terminal = pty.fork()
 if pid == 0:
-    with open(sys.argv[2], 'w') as log:
-        os.dup2(log.fileno(), 1)
-        os.dup2(log.fileno(), 2)
-    os.execv(sys.argv[1], [sys.argv[1], 'up'])
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.execve(browser_vm, [browser_vm, 'up'], env)
 
-build_pid = None
-status = None
+def reap():
+    result = os.waitpid(pid, os.WNOHANG)
+    return (os.waitstatus_to_exitcode(result[1]),) if result[0] else None
+
 try:
+    started = state / 'started'
     assert until(started.exists), 'the stand-in build never started'
-    build, tty, lock_fd = started.read_text().split()
-    build_pid = int(build)
-    assert tty == 'no', 'the pinned build could open /dev/tty'
-    os.write(terminal, b'\x03')
-    status = until(lambda: result if (result := os.waitpid(pid, os.WNOHANG))[0] else None)
-    assert subprocess.run(['flock', '-xn', state, 'true']).returncode == 0, 'Ctrl-C left the instance lock held'
-    assert status and os.waitstatus_to_exitcode(status[1]) == 130, 'up did not exit 130 on Ctrl-C'
-    assert (state / 'stopped-under-lock').exists(), 'up released the lock before the build stopped'
-    assert lock_fd == 'no', 'the pinned build inherited the instance lock descriptor'
+    assert started.read_text() == 'no captcha-assist\n', 'the pinned build could open /dev/tty'
+    if mode != 'concurrent':
+        if mode == 'ctrl-c':
+            os.write(terminal, b'\x03')
+        else:
+            os.kill(pid, signal.SIGKILL)
+        expected = signal.SIGINT if mode == 'ctrl-c' else signal.SIGKILL
+        assert until(reap) == (-expected,), 'up did not exit on signal during the stalled build'
+        # The build is still alive here and will write its output during the retry.
+        result = subprocess.run(['flock', '-xn', state, 'true'])
+        assert result.returncode == 0, 'the stalled build blocked the instance lock'
+    retry = dict(env, BROWSER_VM_EXTENSION='nopecha',
+                 BROWSER_VM_TEST_BUILD='retry' if mode != 'concurrent' else '')
+    subprocess.run([browser_vm, 'up'], env=retry, timeout=3, check=True)
+    (state / 'release').touch()
+    assert until((state / 'written').exists), 'the paused build never wrote its output'
+    if mode == 'concurrent':
+        assert until(reap) == (0,), 'the first up did not reuse the running VM'
+    assert len(run.read_text().splitlines()) == 1, 'both calls launched a VM'
+    assert run.read_text().endswith(f'{stub}/vm/bin/run-browser-vm-vm\n'), 'up used the other build output'
+    assert (state / 'extension').read_text() == 'nopecha\n', 'up overwrote the running selection'
 finally:
-    if build_pid is not None:
-        with suppress(ProcessLookupError):
-            os.killpg(build_pid, signal.SIGKILL)
-    if status is None:
-        with suppress(ProcessLookupError):
-            os.killpg(pid, signal.SIGKILL)
-        os.waitpid(pid, 0)
+    (state / 'release').touch()
+    if (state / 'started').exists():
+        until((state / 'written').exists)
+    with suppress(ChildProcessError):
+        if os.waitpid(pid, os.WNOHANG)[0] == 0:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
     os.close(terminal)
+    (Path(stub) / 'running').unlink(missing_ok=True)
 PY
 )
-desc="Ctrl-C stops the terminal-detached pinned build before up releases the instance lock"
-check cancel_pinned_build
+desc="Ctrl-C lets up exit while its terminal-detached, TERM-ignoring build is still running"
+check startup_race ctrl-c
+desc="after SIGKILL, a retry uses its own build even when the orphan writes last"
+check startup_race killed
+desc="concurrent up calls reuse the first VM and preserve its selection"
+check startup_race concurrent
 stubbed_up BROWSER_VM_TEST_FAIL_BUILD=1 'GIT_SSH_COMMAND=ssh -F custom.conf' >/dev/null 2>"$out" && rc=0 || rc=$?
 desc="a failed default build preserves the caller's SSH command and prints the fallback"
 check test "$rc" -eq 1
@@ -387,20 +428,20 @@ check grep -qF 'stub: build failed' "$out"
 check test "$(grep -cF 'set BROWSER_VM_EXTENSION=nopecha' "$out")" -eq 0
 stubbed_up BROWSER_VM_EXTENSION=nopecha >"$out" 2>&1 || true
 desc="up with BROWSER_VM_EXTENSION=nopecha builds the NopeCHA VM"
-check test "$(cat "$state/flake/extension")" = nopecha
+check test "$(cat "$stub/staged/extension")" = nopecha
 check test "$(cat "$state/extension")" = nopecha
 stubbed_up BROWSER_VM_EXTENSION=nopecah >"$out" 2>&1 && rc=0 || rc=$?
 desc="up refuses an unknown BROWSER_VM_EXTENSION before building"
 check test "$rc" -eq 1
 check grep -qF 'must be captcha-assist, nopecha or the path' "$out"
-check test "$(cat "$state/flake/extension")" = nopecha
+check test "$(cat "$stub/staged/extension")" = nopecha
+desc="no build inherits the instance lock descriptor"
+check test ! -e "$stub/build-inherited-lock"
 rm -rf "$ext"
 
 # CDP answers even when Chromium could not prepare its configured extension.
 mkdir "$state/degraded"
 printf 'nopecha\n' >"$state/degraded/extension"
-printf '#!/bin/sh\nexit 0\n' >"$stub/curl"
-chmod +x "$stub/curl"
 stubbed_up BROWSER_VM_STATE="$state/degraded" BROWSER_VM_TEST_RUNTIME_DIR=chromium-cdp >"$out" 2>&1 && rc=0 || rc=$?
 desc="a restart reports the extension change and exits unsuccessfully if extensions are disabled"
 check test "$rc" -eq 1
@@ -417,14 +458,33 @@ stubbed_up BROWSER_VM_STATE="$state/degraded" BROWSER_VM_TEST_RUNTIME_DIR=chromi
 desc="up rechecks a missing readiness marker after Chromium restarts"
 check test "$rc" -eq 0
 
+desc="VM startup stages the extension worker maintenance script"
+check cmp ../vm/clear-extension-worker.mjs "$stub/staged/clear-extension-worker.mjs"
+
 # The browser driver can report a dialog containing the setup URL on stderr.
 cat >"$stub/node" <<'SH'
 #!/bin/sh
 case "$*" in
+  *nopecha-status.mjs*) trap '' TERM; exec sleep 15 ;;
   *open) printf '%s\n' "$BROWSER_VM_URL" >&2 ;;
   *text) printf 'Imported settings\n' ;;
 esac
 SH
+export BROWSER_VM_TEST_TIMEOUT
+BROWSER_VM_TEST_TIMEOUT=$(command -v timeout)
+cat >"$stub/timeout" <<'SH'
+#!/bin/sh
+test "$3" = 75 || exit 2
+shift 3
+exec "$BROWSER_VM_TEST_TIMEOUT" -k .1 .2 "$@"
+SH
+chmod +x "$stub/node" "$stub/timeout"
+for option in --check --credit; do
+  timeout -k 1 3 env PATH="$stub:$PATH" ./browser-vm nopecha-key "$option" >"$out" 2>&1 && rc=0 || rc=$?
+  desc="nopecha-key $option times out when the browser helper never answers"
+  check test "$rc" -eq 1
+  check grep -qF 'did not finish the key operation within' "$out"
+done
 printf '#!/bin/sh\nexit 0\n' >"$stub/sleep"
 chmod +x "$stub/node" "$stub/sleep"
 echo fake-key-789 | PATH="$stub:$PATH" bash -x ./browser-vm nopecha-key >"$out" 2>&1 && rc=0 || rc=$?
@@ -451,8 +511,6 @@ desc="vpn clear removes the stored config"
 check test "$rc" -eq 0
 check test ! -e "$state/vpn/wg.conf"
 
-desc="VM startup stages the extension worker maintenance script"
-check cmp ../vm/clear-extension-worker.mjs "$state/flake/clear-extension-worker.mjs"
 desc="the extension worker maintenance script parses as JavaScript"
 check node --check ../vm/clear-extension-worker.mjs
 desc="worker maintenance uses the extension id derived from the manifest"

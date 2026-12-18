@@ -59,15 +59,19 @@ stores its key separately. After a switch, run `captcha-assist-key --check` or
 $B up
 ```
 
-`up` is idempotent. It waits for other commands using the same state directory.
-It builds the VM if needed, starts it as a capped
+`up` is idempotent. It waits to acquire the instance lock for the state directory.
+Builds run outside the lock using separate files for each attempt. Concurrent
+calls can build in parallel and reuse the first VM that starts. The lock covers
+launch, the selection record and bounded readiness checks. An interrupted build
+may keep running, with its logs in its own `build.*` directory under the state
+directory. `up` starts the VM as a capped
 `systemd-run --user` unit, waits for the browser and opens the tunnel. The unit
 sets `MemoryMax=6G` by default (`BROWSER_VM_MEM` overrides it), `MemorySwapMax=0`,
 `OOMPolicy=continue`, `CPUQuota=800%`, `CPUWeight=20` and `IOWeight=20`. The
 first ever run downloads Chromium and builds a store image, which can take
 several minutes. Once those are cached, a start takes about half a minute.
-It needs `nix`, KVM (`/dev/kvm`), `systemd-run --user`, `ssh`, `curl`, `flock`
-and Node 22 or newer. The pinned Captcha Assist build also needs `setsid`.
+It needs `nix`, KVM (`/dev/kvm`), `systemd-run --user`, `ssh`, `curl`, `flock`,
+`timeout` and Node 22 or newer. The pinned Captcha Assist build also needs `setsid`.
 
 Leave the VM running when you finish: the next task starts instantly and the
 logins stay warm. Run `$B down` only if the user asks or the machine is short

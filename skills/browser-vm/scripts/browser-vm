@@ -50,6 +50,10 @@ lock_instance() {
   mkdir -p -m 700 "$STATE" &&
     [[ -r "$STATE" && -x "$STATE" ]] &&
     exec 9<"$STATE" || die "cannot access the VM state directory: $STATE"
+  if [[ $* == -x ]]; then
+    flock -xn 9 && return
+    echo "browser-vm: waiting for the instance lock ($STATE)..." >&2
+  fi
   flock "$@" 9 || die "another browser-vm command is using the state directory ($STATE). Retry when it finishes."
 }
 
@@ -87,53 +91,37 @@ SSH_OPTS=(-F /dev/null -i "$KEY" -p "$SSH_PORT" -o IdentitiesOnly=yes -o BatchMo
   -o ConnectTimeout=5 -o LogLevel=ERROR)
 ssh_base() { ssh "${SSH_OPTS[@]}" "$@"; }
 guest() { ssh_base browser@127.0.0.1 "$@"; }
-unit_active() { systemctl --user is-active --quiet "$UNIT"; }
-tunnel_up() { ssh_base -S "$CTL" -O check browser@127.0.0.1 >/dev/null 2>&1; }
-cdp_up() { curl -sf -m 3 "http://127.0.0.1:$CDP_PORT/json/version" >/dev/null 2>&1; }
-port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+ssh_bounded() { timeout -k 1 10 ssh "${SSH_OPTS[@]}" "$@" 9<&-; }
+guest_bounded() { ssh_bounded browser@127.0.0.1 "$@"; }
+unit_active() { systemctl --user is-active --quiet "$UNIT" 9<&-; }
+tunnel_up() { ssh_bounded -S "$CTL" -O check browser@127.0.0.1 >/dev/null 2>&1; }
+cdp_up() { curl -sf -m 3 "http://127.0.0.1:$CDP_PORT/json/version" 9<&- >/dev/null 2>&1; }
+port_busy() {
+  local status=0
+  timeout -k 1 3 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' bash "$1" 9<&- 2>/dev/null || status=$?
+  # A timed-out probe cannot establish that the port is free.
+  [[ $status != 1 ]]
+}
 
 open_tunnel() {
   tunnel_up && return 0
   rm -f "$CTL"
-  # The SSH master outlives up and must release its copy of the instance lock.
-  ssh_base -M -S "$CTL" -f -N -o ExitOnForwardFailure=yes \
-    -L "127.0.0.1:$CDP_PORT:127.0.0.1:9222" browser@127.0.0.1 9<&-
+  ssh_bounded -M -S "$CTL" -f -N -o ExitOnForwardFailure=yes \
+    -L "127.0.0.1:$CDP_PORT:127.0.0.1:9222" browser@127.0.0.1
 }
-close_tunnel() { ssh_base -S "$CTL" -O exit browser@127.0.0.1 >/dev/null 2>&1 || true; rm -f "$CTL"; }
-
-cancel_build() {
-  local status=$1
-  if [[ -z "$build_pid" ]]; then
-    cancelled=$status
-    return
-  fi
-  trap '' HUP INT TERM
-  # Signal the detached group, or the child directly if it has yet to run setsid.
-  kill -TERM -- "-$build_pid" 2>/dev/null || kill -TERM "$build_pid" 2>/dev/null || true
-  wait "$build_pid" || true
-  exit "$status"
-}
+close_tunnel() { ssh_bounded -S "$CTL" -O exit browser@127.0.0.1 >/dev/null 2>&1 || true; rm -f "$CTL"; }
 
 build_pinned() {
-  local build_pid= cancelled=0 status=0
-  # With job control off, setsid can create the session without forking away from $!.
-  set +m
-  trap 'cancel_build 129' HUP
-  trap 'cancel_build 130' INT
-  trap 'cancel_build 143' TERM
-  # Detach from the terminal even for a caller-supplied SSH command.
+  # Detach even a caller-supplied SSH command. The shell's wait can be interrupted
+  # independently of the build, which has its own files and no instance lock.
   setsid --wait env "GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" \
-    GIT_TERMINAL_PROMPT=0 SSH_ASKPASS_REQUIRE=never nix "$@" 9<&- &
-  build_pid=$!
-  if (( cancelled )); then cancel_build "$cancelled"; fi
-  wait "$build_pid" || status=$?
-  trap - HUP INT TERM
-  return "$status"
+    GIT_TERMINAL_PROMPT=0 SSH_ASKPASS_REQUIRE=never nix "$@" &
+  wait "$!"
 }
 
 extension_preparation() {
   # Older guests did not configure a runtime directory for the readiness marker.
-  guest 'if test -d /run/chromium-cdp/captcha-assist-ready; then
+  guest_bounded 'if test -d /run/chromium-cdp/captcha-assist-ready; then
     echo ready
   else
     systemctl show --property=RuntimeDirectory --value chromium-cdp
@@ -158,29 +146,27 @@ cmd_up() {
         die "could not resolve the Captcha Assist checkout path"
       [[ "$EXTENSION" != *$'\n'* ]] || die "the checkout path must fit on one line" ;;
   esac
-  need nix; need ssh; need ssh-keygen; need systemd-run; need curl; need node
+  need nix; need ssh; need ssh-keygen; need systemd-run; need curl; need node; need timeout
   [ -w /dev/kvm ] || die "/dev/kvm is not writable: the VM needs KVM"
   lock_instance -x
   chmod 700 "$STATE"
   [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C browser-vm -f "$KEY"
 
-  local started_with_vpn=no previous= loaded vm pending record preparation
+  local started_with_vpn=no previous= loaded vm= attempt pending record preparation
   if ! unit_active; then
-    # A stopped instance can recover from an interrupted launch or a damaged record.
-    if [[ -e "$STATE/disk.qcow2" || -e "$STATE/extension" ]]; then
-      previous=$(loaded_extension 2>/dev/null) || previous=
-    fi
-    # The flake is copied next to the public key so the store only ever sees the public half.
-    rm -rf "$STATE/flake" && mkdir -p "$STATE/flake" "$STATE/tmp"
-    cp "$SKILL_DIR"/vm/{flake.nix,flake.lock,configuration.nix,clear-extension-worker.mjs} "$STATE/flake/"
-    cp "$KEY.pub" "$STATE/flake/authorized_key.pub"
-    printf '%s\n' "$kind" >"$STATE/flake/extension"
+    exec 9<&-
+    # Each build owns its flake and outputs, even if its caller exits before it does.
+    attempt=$(mktemp -d "$STATE/build.XXXXXX")
+    mkdir "$attempt/flake"
+    cp "$SKILL_DIR"/vm/{flake.nix,flake.lock,configuration.nix,clear-extension-worker.mjs} "$attempt/flake/"
+    cp "$KEY.pub" "$attempt/flake/authorized_key.pub"
+    printf '%s\n' "$kind" >"$attempt/flake/extension"
     # Only what the extension is made of goes to the store, which every account on the host can read.
     case "$EXTENSION" in
       captcha-assist | nopecha) ;;
       *)
-        mkdir "$STATE/flake/captcha-assist"
-        cp -r -- "$EXTENSION/manifest.json" "$EXTENSION/src" "$EXTENSION/rules" "$STATE/flake/captcha-assist/" ;;
+        mkdir "$attempt/flake/captcha-assist"
+        cp -r -- "$EXTENSION/manifest.json" "$EXTENSION/src" "$EXTENSION/rules" "$attempt/flake/captcha-assist/" ;;
     esac
     echo "browser-vm: building the VM (first build downloads Chromium)..." >&2
     local -a build=(nix)
@@ -189,16 +175,27 @@ cmd_up() {
       build=(build_pinned)
     fi
     if ! "${build[@]}" --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
-      "path:$STATE/flake" >"$STATE/tmp/build.out" 2>"$STATE/build.err"; then
-      tail -20 "$STATE/build.err" >&2
+      "path:$attempt/flake" >"$attempt/build.out" 2>"$attempt/build.err"; then
+      tail -20 "$attempt/build.err" >&2
       if [ "$EXTENSION" = captcha-assist ]; then
         echo "browser-vm: the default extension, Captcha Assist, is fetched over SSH from a private repository; without access to it, set BROWSER_VM_EXTENSION=nopecha" >&2
       fi
-      die "build failed; full log in $STATE/build.err"
+      die "build failed; full log in $attempt/build.err"
     fi
-    vm=$(<"$STATE/tmp/build.out")
+    vm=$(<"$attempt/build.out")
+    [ -n "$vm" ] || die "build returned no VM path; full log in $attempt/build.err"
+    rm -rf -- "$attempt"
+    lock_instance -x
+  fi
+  # Another up may have started the instance during the unlocked build.
+  if [ -n "$vm" ] && ! unit_active; then
+    # A stopped instance can recover from an interrupted launch or a damaged record.
+    if [[ -e "$STATE/disk.qcow2" || -e "$STATE/extension" ]]; then
+      previous=$(loaded_extension 2>/dev/null) || previous=
+    fi
+    mkdir -p "$STATE/tmp"
     if port_busy "$SSH_PORT"; then die "port $SSH_PORT is already in use; set BROWSER_VM_SSH_PORT"; fi
-    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+    systemctl --user reset-failed "$UNIT" 9<&- 2>/dev/null || true
     # The WireGuard config, when one is set, reaches the guest as a systemd credential through
     # QEMU's fw_cfg: only its path is on the command line, and only root in the guest reads it.
     local qemu_opts=""
@@ -220,7 +217,7 @@ cmd_up() {
       -p KillMode=mixed -p MemoryMax="$MEM" -p MemorySwapMax=0 \
       -p OOMPolicy=continue -p CPUQuota=800% -p CPUWeight=20 -p IOWeight=20 \
       -p "StandardOutput=file:$STATE/console.log" -p "StandardError=file:$STATE/console.err" \
-      "$vm/bin/run-browser-vm-vm"
+      "$vm/bin/run-browser-vm-vm" 9<&-
     if [ -n "$previous" ]; then
       case "$previous:$kind" in
         nopecha:captcha-assist)
@@ -234,23 +231,26 @@ cmd_up() {
   fi
 
   local deadline=$((SECONDS + BOOT_WAIT))
-  until guest 'curl -sf -m 3 127.0.0.1:9222/json/version >/dev/null' 2>/dev/null; do
+  until guest_bounded 'curl -sf -m 3 127.0.0.1:9222/json/version >/dev/null' 2>/dev/null; do
     unit_active || { tail -5 "$STATE/console.err" >&2; die "the VM unit stopped; see $STATE/console.log"; }
-    if guest 'systemctl is-failed --quiet vm-vpn' 2>/dev/null; then
-      guest 'journalctl -u vm-vpn -n 8 --no-pager -o cat' >&2 2>/dev/null || true
+    if guest_bounded 'systemctl is-failed --quiet vm-vpn' 2>/dev/null; then
+      guest_bounded 'journalctl -u vm-vpn -n 8 --no-pager -o cat' >&2 2>/dev/null || true
       die "the WireGuard tunnel did not come up, so the guest is offline and the browser is not started; fix the config with \`vpn set\` or drop it with \`vpn clear\`, then \`down\` and \`up\`"
     fi
     [ "$SECONDS" -lt "$deadline" ] || die "the guest did not answer within ${BOOT_WAIT}s; see $STATE/console.log"
-    sleep 5
+    sleep 5 9<&-
   done
+  local configured running
+  configured=$(vpn_configured)
+  running=$(exec 9<&-; vpn_running)
   # A VM this call started with a config must be running the tunnel. If the guest never took the
   # config, its tunnel unit is skipped and the browser would use the host's own connection.
-  if [ "$started_with_vpn" = yes ] && [ "$(vpn_running)" != yes ]; then
+  if [ "$started_with_vpn" = yes ] && [ "$running" != yes ]; then
     cmd_down >/dev/null
     die "the guest did not take the WireGuard config and would have used the direct connection, so the VM was stopped; see $STATE/console.log"
   fi
-  if [ "$(vpn_configured)" != "$(vpn_running)" ]; then
-    echo "browser-vm: note: the VPN setting changed since this VM started (configured: $(vpn_configured), running: $(vpn_running)); run \`down\` then \`up\` to apply it" >&2
+  if [ "$configured" != "$running" ]; then
+    echo "browser-vm: note: the VPN setting changed since this VM started (configured: $configured, running: $running); run \`down\` then \`up\` to apply it" >&2
   fi
   require_completed_start
   loaded=$(loaded_extension)
@@ -261,12 +261,12 @@ cmd_up() {
   open_tunnel
   cdp_up || die "tunnel opened but CDP does not answer on 127.0.0.1:$CDP_PORT"
   if [ "$loaded" != nopecha ]; then
-    preparation=$(extension_preparation)
+    preparation=$(exec 9<&-; extension_preparation)
     if [ "$preparation" = chromium-cdp ]; then
       # Chromium may have restarted between the CDP check and the marker read.
-      sleep 1
+      sleep 1 9<&-
       cdp_up || die "CDP stopped answering on 127.0.0.1:$CDP_PORT. Retry \`up\`."
-      preparation=$(extension_preparation)
+      preparation=$(exec 9<&-; extension_preparation)
     fi
     case "$preparation" in
       ready | '') ;;
@@ -278,7 +278,7 @@ cmd_up() {
 }
 
 vpn_configured() { if [ -f "$VPN_CONF" ]; then echo yes; else echo no; fi; }
-vpn_running() { if guest 'systemctl is-active --quiet vm-vpn' 2>/dev/null; then echo yes; else echo no; fi; }
+vpn_running() { if guest_bounded 'systemctl is-active --quiet vm-vpn' 2>/dev/null; then echo yes; else echo no; fi; }
 # The first IPv4 value of a key in a WireGuard config read from stdin, if it matches the pattern.
 vpn_value() {
   awk -F= -v k="$1" 'tolower($1) ~ "^[ \t]*" k "[ \t]*$" { sub(/^[^=]*=/, ""); gsub(/[ \t\r]/, ""); print }' \
@@ -332,8 +332,9 @@ cmd_vpn() {
 }
 
 cmd_down() {
+  need timeout
   close_tunnel
-  systemctl --user stop "$UNIT" 2>/dev/null || true
+  systemctl --user stop "$UNIT" 9<&- 2>/dev/null || true
   echo "browser-vm: down (disk and profile kept in $STATE)"
 }
 
@@ -367,18 +368,27 @@ cmd_reset_profile() {
   echo "browser-vm: profile wiped; logins and extension settings are gone"
 }
 
+key_node() {
+  local status=0
+  timeout -k 1 75 node "$@" 9<&- || status=$?
+  case "$status" in
+    124 | 137) echo 'browser-vm: the browser did not finish the key operation within 75 s' >&2; return 1 ;;
+  esac
+  return "$status"
+}
+
 cmd_nopecha_key() {
   local key=$1 out
   shift
-  case "${1:-}" in --check|--credit) exec node "$SELF_DIR/nopecha-status.mjs" "$1" ;; esac
+  case "${1:-}" in --check|--credit) key_node "$SELF_DIR/nopecha-status.mjs" "$1"; return ;; esac
   # The key travels in the URL fragment, handed to the driver through the environment so it
   # never appears in a process list. The tab is closed on every exit path: left open, its URL
   # would still hold the key.
-  trap 'node "$SELF_DIR/tab.mjs" --tab nopecha-setup close >/dev/null 2>&1 || true' EXIT
-  BROWSER_VM_URL="https://nopecha.com/setup#$key" node "$SELF_DIR/tab.mjs" --tab nopecha-setup open >/dev/null 2>&1 \
+  trap 'key_node "$SELF_DIR/tab.mjs" --tab nopecha-setup close >/dev/null 2>&1 || true' EXIT
+  BROWSER_VM_URL="https://nopecha.com/setup#$key" key_node "$SELF_DIR/tab.mjs" --tab nopecha-setup open >/dev/null 2>&1 \
     || die "could not open the NopeCHA setup page"
-  sleep 4
-  out=$(node "$SELF_DIR/tab.mjs" --tab nopecha-setup text 2>/dev/null) || die "could not read the NopeCHA setup page"
+  sleep 4 9<&-
+  out=$(exec 9<&-; key_node "$SELF_DIR/tab.mjs" --tab nopecha-setup text 2>/dev/null) || die "could not read the NopeCHA setup page"
   case "$out" in
     *"Imported settings"*) echo "browser-vm: NopeCHA key imported (stored in the guest profile only)" ;;
     # The page's text is not echoed: it can repeat the key.
@@ -408,7 +418,7 @@ cmd_extension_key() {
     0: | 1:--check | 1:--credit) ;;
     *) die "usage: browser-vm $command [--check|--credit]; import reads the key from stdin" ;;
   esac
-  need node
+  need node; need timeout
   if [ "$#" -eq 0 ]; then
     # The input producer can wait for a lifecycle command before it writes the key.
     exec 9<&-
@@ -420,7 +430,7 @@ cmd_extension_key() {
   if [ "$command" = nopecha-key ]; then
     cmd_nopecha_key "$key" "$@"
   else
-    exec node "$SELF_DIR/captcha-assist-key.mjs" "$@" <<<"$key"
+    key_node "$SELF_DIR/captcha-assist-key.mjs" "$@" <<<"$key"
   fi
 }
 

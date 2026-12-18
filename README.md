@@ -474,9 +474,9 @@ directories created by `--migrate-existing`.
   bundled copy) for `copa-booking`; `node` is also needed by `./check.sh`,
   which runs `copa-booking`'s offline test
 - `nix` with flakes, KVM (`/dev/kvm`), `systemd-run --user`, `ssh`, `curl`,
-  `flock` and `node` 22 or newer for `browser-vm`, plus `setsid` for the pinned
-  Captcha Assist build. Its offline test in `./check.sh` needs `flock`, `setsid`
-  and `python3`
+  `flock`, `timeout` and `node` 22 or newer for `browser-vm`, plus `setsid` for
+  the pinned Captcha Assist build. Its offline test in `./check.sh` needs `bash`,
+  `node`, `curl`, `ssh`, `ssh-keygen`, `flock`, `timeout`, `setsid` and `python3`
 - `python3`, poppler's `pdftohtml`, `pdftoppm` and `pdftotext`, and calibre's
   `ebook-convert` for `pdf-to-kindle-epub`; ImageMagick's `magick` is optional
   and shrinks images. Its offline test in `./check.sh` needs only `python3`
