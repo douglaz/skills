@@ -337,7 +337,6 @@ cmd_nopecha_key() {
 }
 
 cmd_extension_key() {
-  set +x
   local command=$1 loaded
   shift
   lock_instance -sn
@@ -413,7 +412,7 @@ case "${1:-}" in
   ssh) shift; guest "$@" ;;
   tab) shift; need node; exec node "$SELF_DIR/tab.mjs" "$@" ;;
   reset-profile) cmd_reset_profile ;;
-  nopecha-key | captcha-assist-key) cmd_extension_key "$@" ;;
+  nopecha-key | captcha-assist-key) set +x; cmd_extension_key "$@" ;;
   vpn) shift; cmd_vpn "$@" ;;
   isolation-check) cmd_isolation_check ;;
   destroy) lock_instance -x; cmd_destroy ;;
