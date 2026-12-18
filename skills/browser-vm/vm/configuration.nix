@@ -26,7 +26,10 @@ let
   # or Captcha Assist (the default), either the build pinned in flake.lock or a
   # local checkout whose files `up` copied to ./captcha-assist.
   choice = lib.removeSuffix "\n" (builtins.readFile ./extension);
-  useCaptchaAssist = choice != "nopecha";
+  useCaptchaAssist =
+    assert lib.assertMsg (builtins.elem choice [ "captcha-assist" "nopecha" ])
+      "The staged VM extension must be captcha-assist or nopecha.";
+    choice == "captcha-assist";
 
   # Captcha Assist reaches the guest in its store, like NopeCHA, and only what
   # the extension is made of goes there (the pinned commit itself is fetched

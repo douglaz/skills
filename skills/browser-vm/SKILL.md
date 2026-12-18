@@ -5,9 +5,8 @@ description: >-
   inside an isolated NixOS virtual machine, driven from the host over the
   DevTools protocol. The VM cannot reach the host, the LAN or the host's files,
   keeps logins in its own profile between runs, and carries a CAPTCHA
-  extension (Captcha Assist, or NopeCHA) so challenges get solved without a
-  human. Use this
-  whenever a session needs a live browser for a site that needs JavaScript, a
+  extension (Captcha Assist by default, or NopeCHA). Use this whenever a
+  session needs a live browser for a site that needs JavaScript, a
   login, a multi-step flow, a screenshot or a CAPTCHA: "open this page", "log
   into X", "sign in with the account in the password manager", "check what
   this dashboard shows", "fill this form", "take a screenshot of", "use our
@@ -65,8 +64,10 @@ Leave the VM running when you finish: the next task starts instantly and the
 logins stay warm. Run `$B down` only if the user asks or the machine is short
 of memory. The disk and the browser profile survive `down`.
 
-If `up` fails, read its message: it names the busy port, the build log or the
-console log to look at. State lives in `~/.local/state/browser-vm` unless
+The default build needs SSH access to the private Captcha Assist repository.
+Set `BROWSER_VM_EXTENSION=nopecha` before `up` to use the public fallback.
+
+If `up` fails, its message points to the port, build log or console log. State lives in `~/.local/state/browser-vm` unless
 `BROWSER_VM_STATE` says otherwise.
 
 For a second instance, set `BROWSER_VM_STATE`, `BROWSER_VM_SSH_PORT`,
@@ -160,11 +161,10 @@ user's go-ahead for that specific action unless they already asked for it.
 
 ## CAPTCHAs
 
-The VM's Chromium loads the Captcha Assist extension, which opens and solves
-reCAPTCHA, hCaptcha, Turnstile, FunCaptcha, AWS WAF, GeeTest, Lemin and
-PerimeterX challenges on its own. Recognition goes to NopeCHA's API, so it
-needs a NopeCHA API key, imported once and kept only in the guest's browser
-profile:
+Captcha Assist enables reCAPTCHA, hCaptcha, Turnstile and FunCaptcha by
+default. AWS WAF, text CAPTCHA, GeeTest, Lemin and PerimeterX need their own
+switches enabled in the extension's settings. Recognition uses the NopeCHA
+API key stored in the guest's browser profile.
 
 ```bash
 <password-manager command that prints the NopeCHA key> | $B captcha-assist-key
@@ -172,13 +172,12 @@ $B captcha-assist-key --check     # key: set / key: not set, never the key itsel
 $B captcha-assist-key --credit    # plan, credit left and quota of the stored key
 ```
 
-The key is read from stdin only; never pass it as an argument. Without a key,
-the challenges that need no recognition are still worked on: the Turnstile
-checkbox, the GeeTest slider (the gap is found in the page's own images) and
-PerimeterX "press and hold". The rest (reCAPTCHA and hCaptcha images,
-FunCaptcha, AWS WAF, Lemin, text) stay unsolved and no recognition request is
-sent; the extension's badge on that tab shows `!`, and its popup says "No API
-key is set". If no key is in the password manager, ask the user for one.
+Import reads the key from stdin. Without a key, Turnstile's checkbox still
+works. If enabled in settings, GeeTest can find the gap locally and
+PerimeterX can attempt "press and hold". A challenge that reaches the
+recognition step needs a key. In that case the badge shows `!` and the popup
+says "No API key is set". If no key is in the password manager, ask the
+user for one.
 
 When a page shows a challenge, do not click inside it: wait for the result.
 For reCAPTCHA the result is a response token, empty until the challenge is
@@ -209,15 +208,15 @@ that instruction wins.
 loaded at a time, never both: two solvers on one challenge would get in each
 other's way.
 
-- unset or `captcha-assist`: the Captcha Assist build pinned in
+- unset, empty or `captcha-assist`: the Captcha Assist build pinned in
   `vm/flake.lock` (the default). It is fetched over SSH from the private
   repository `douglaz/clean-captcha-ext`; without access to it, use NopeCHA.
 - `nopecha`: the original NopeCHA extension, release 0.6.1, pinned by hash.
   Its key command is `nopecha-key` (same stdin import, `--check` and
   `--credit`).
-- the path of a Captcha Assist checkout: that working tree, for testing a
-  change. Use a second instance for this, not the default one, unless the
-  user asks.
+- a relative or absolute path to a Captcha Assist checkout with a regular
+  `manifest.json` file and `src` and `rules` directories. Use a second instance
+  for checkout tests unless the user asks to use the default one.
 
 ```bash
 BROWSER_VM_EXTENSION=nopecha $B up       # on a stopped VM: `down` first to switch
@@ -225,8 +224,9 @@ BROWSER_VM_EXTENSION=nopecha $B up       # on a stopped VM: `down` first to swit
 ```
 
 To switch, run `down`, then `up` with the new value (`up` on a running VM
-only notes that it runs another one). Each key command refuses to run while
-the VM runs the other extension. A switch can lose settings: Captcha Assist's
+reports the existing selection). Use the key command for the recorded
+extension. Older instances without an extension record use `nopecha-key`.
+A switch can lose settings. Captcha Assist's
 key was gone after the VM had run once with NopeCHA (NopeCHA's own key
 survived the other way). After each switch, check with
 `captcha-assist-key --check` or `nopecha-key --check` and import again if

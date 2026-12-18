@@ -157,10 +157,10 @@ through an SSH tunnel on `127.0.0.1`. `scripts/browser-vm` builds and starts it
 as a memory-capped `systemd-run --user` unit and drives tabs (`open`, `text`,
 `elements`, `fill`, `click`, `wait`, `shot`); secrets go to the page over stdin,
 piped from the user's password manager. Logins persist in the VM's profile.
-A CAPTCHA extension, Captcha Assist by default or NopeCHA with
-`BROWSER_VM_EXTENSION=nopecha`, solves challenges and takes its NopeCHA API key
-at runtime. `isolation-check` prints what the guest can and cannot
-reach. Optionally, `vpn set` takes a WireGuard config on stdin and the guest
+The default Captcha Assist build requires SSH access to its private source
+repository and takes the NopeCHA API key through `captcha-assist-key` on stdin.
+For the public fallback, set `BROWSER_VM_EXTENSION=nopecha` before `up` and use
+`nopecha-key`. `isolation-check` prints what the guest can and cannot reach. Optionally, `vpn set` takes a WireGuard config on stdin and the guest
 then sends all its traffic through that tunnel, staying offline if the tunnel
 cannot be set up.
 

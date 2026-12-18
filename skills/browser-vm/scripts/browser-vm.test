@@ -13,6 +13,7 @@ out=$(mktemp); state=$(mktemp -d); trap 'rm -rf "$out" "$state"' EXIT
 export BROWSER_VM_CDP_PORT=1 BROWSER_VM_SSH_PORT=1 BROWSER_VM_MEM=6G
 export BROWSER_VM_STATE="$state" BROWSER_VM_UNIT=browser-vm-test-none
 unset BROWSER_VM_EXTENSION
+browser_vm=$PWD/browser-vm
 
 desc="browser-vm parses as bash"
 check bash -n browser-vm
@@ -88,6 +89,11 @@ check node --check nopecha-status.mjs
 desc="captcha-assist-key.mjs parses as JavaScript"
 check node --check captcha-assist-key.mjs
 
+./browser-vm captcha-assist-key --check >"$out" 2>&1 && rc=0 || rc=$?
+desc="captcha-assist-key refuses a legacy VM without an extension record"
+check test "$rc" -eq 1
+check grep -qF 'use `nopecha-key`' "$out"
+printf 'captcha-assist\n' >"$state/extension"
 echo | ./browser-vm captcha-assist-key >"$out" 2>&1 && rc=0 || rc=$?
 desc="captcha-assist-key with an empty stdin exits 1 before touching the browser"
 check test "$rc" -eq 1
@@ -100,6 +106,7 @@ check test "$(grep -c 'fake-key-456' "$out")" -eq 0
 desc="captcha-assist-key --check with no browser exits 1 and never prints 'key: set'"
 check test "$rc" -eq 1
 check test "$(grep -c '^key: ' "$out")" -eq 0
+rm -f "$state/extension"
 # The id the key command opens must be the one Chromium derives from the manifest key the VM adds.
 key=$(sed -n 's/^  captchaAssistKey = "\(.*\)";$/\1/p' ../vm/configuration.nix)
 id=$(printf %s "$key" | base64 -d | sha256sum | cut -c1-32 | tr '0-9a-f' 'a-p')
@@ -173,7 +180,7 @@ stubbed_up() (
   }
   export -f [
   rm -f "$stub/run"
-  env "$@" PATH="$stub:$PATH" ./browser-vm up
+  env "$@" PATH="$stub:$PATH" "$browser_vm" up
 )
 stubbed_up -u BROWSER_VM_MEM >"$out" 2>&1 && rc=0 || rc=$?
 desc="up with a config whose tunnel is not running in the guest fails, says why and stops the VM"
@@ -198,16 +205,16 @@ check test "$remaining" = 'next command input'
 
 # `up` with the extension switch: only the extension's own files reach the flake (and so the store).
 ext=$(mktemp -d); mkdir -p "$ext/src" "$ext/rules" "$ext/.git"; echo '{}' >"$ext/manifest.json"; echo private >"$ext/notes.txt"
-stubbed_up BROWSER_VM_EXTENSION="$ext" >"$out" 2>&1 || true
-desc="up with BROWSER_VM_EXTENSION stages manifest.json, src and rules and nothing else"
+(cd "$(dirname "$ext")" && stubbed_up BROWSER_VM_EXTENSION="${ext##*/}") >"$out" 2>&1 || true
+desc="up accepts a bare relative checkout path and stages only the extension"
 check test "$(ls -A "$state/flake/captcha-assist" | tr '\n' ' ')" = "manifest.json rules src "
 desc="up records which extension the instance was started with"
 check test "$(cat "$state/extension")" = "$ext"
-rm -rf "$state/flake" "$state/extension"; rmdir "$ext/src"
+rm -rf "$state/flake" "$state/extension"; rmdir "$ext/src"; touch "$ext/src"
 stubbed_up BROWSER_VM_EXTENSION="$ext" >"$out" 2>&1 && rc=0 || rc=$?
 desc="up refuses a BROWSER_VM_EXTENSION that is not a checkout of the extension, before building"
 check test "$rc" -eq 1
-check grep -qF 'is not a Captcha Assist checkout: it has no src' "$out"
+check grep -qF 'the Captcha Assist checkout needs a src directory' "$out"
 check test ! -e "$state/flake"
 stubbed_up >"$out" 2>&1 || true
 desc="up without the switch loads the pinned Captcha Assist build and stages no checkout"
@@ -223,11 +230,24 @@ desc="up refuses an unknown BROWSER_VM_EXTENSION before building"
 check test "$rc" -eq 1
 check grep -qF 'must be captcha-assist, nopecha or the path' "$out"
 check test "$(cat "$state/flake/extension")" = nopecha
-rm -rf "$stub" "$ext"
+rm -rf "$ext"
 
-echo fake-key-789 | ./browser-vm nopecha-key >"$out" 2>&1 && rc=0 || rc=$?
-desc="nopecha-key on a VM started with NopeCHA goes on to the browser"
-check grep -qF 'could not open the NopeCHA setup page' "$out"
+# The browser driver can report a dialog containing the setup URL on stderr.
+cat >"$stub/node" <<'SH'
+#!/bin/sh
+case "$*" in
+  *open) printf '%s\n' "$BROWSER_VM_URL" >&2 ;;
+  *text) printf 'Imported settings\n' ;;
+esac
+SH
+printf '#!/bin/sh\nexit 0\n' >"$stub/sleep"
+chmod +x "$stub/node" "$stub/sleep"
+echo fake-key-789 | PATH="$stub:$PATH" ./browser-vm nopecha-key >"$out" 2>&1 && rc=0 || rc=$?
+desc="nopecha-key confirms import without emitting browser diagnostics that include the input"
+check test "$rc" -eq 0
+check test "$(grep -cF fake-key-789 "$out")" -eq 0
+rm -rf "$stub"
+
 echo captcha-assist >"$state/extension"
 echo fake-key-789 | ./browser-vm nopecha-key >"$out" 2>&1 && rc=0 || rc=$?
 desc="nopecha-key on a VM running Captcha Assist exits 1, names captcha-assist-key and never echoes the key"
