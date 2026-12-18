@@ -59,7 +59,8 @@ stores its key separately. After a switch, run `captcha-assist-key --check` or
 $B up
 ```
 
-`up` is idempotent. It builds the VM if needed, starts it as a capped
+`up` is idempotent. It waits for other commands using the same state directory.
+It builds the VM if needed, starts it as a capped
 `systemd-run --user` unit, waits for the browser and opens the tunnel. The unit
 sets `MemoryMax=6G` by default (`BROWSER_VM_MEM` overrides it), `MemorySwapMax=0`,
 `OOMPolicy=continue`, `CPUQuota=800%`, `CPUWeight=20` and `IOWeight=20`. The
@@ -72,7 +73,6 @@ Leave the VM running when you finish: the next task starts instantly and the
 logins stay warm. Run `$B down` only if the user asks or the machine is short
 of memory. The disk and the browser profile survive `down`.
 
-If `up` fails, its message points to the relevant port or log.
 State lives in `~/.local/state/browser-vm` unless `BROWSER_VM_STATE` says
 otherwise.
 

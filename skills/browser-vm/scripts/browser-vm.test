@@ -128,7 +128,7 @@ remaining=$(
 )
 desc="a startup lock blocks a key command before it reads stdin"
 check test "$remaining" = 'unread input'
-check grep -qF "the VM's state is busy" "$out"
+check grep -qF "another browser-vm command is using the state directory ($state)" "$out"
 (
   exec 8<"$state"
   flock -x 8
@@ -136,7 +136,7 @@ check grep -qF "the VM's state is busy" "$out"
 ) >"$out" 2>&1 && rc=0 || rc=$?
 desc="down reports a busy instance within the lock wait limit"
 check test "$rc" -eq 1
-check grep -qF "the VM's state is busy" "$out"
+check grep -qF "Retry when it finishes." "$out"
 printf 'nopecha\n' >"$state/extension"
 (
   read() {
@@ -225,6 +225,21 @@ check grep -qx 'configured: yes' "$out"
 # browser answers, but its tunnel unit is not running, as when the config never reached it.
 stub=$(mktemp -d); mkdir -p "$stub/vm/bin"; : >"$stub/vm/bin/run-browser-vm-vm"
 printf '#!/bin/sh
+if [ "${BROWSER_VM_TEST_CANCEL_BUILD:-}" = 1 ]; then
+  trap '\''sleep 0.1
+    if ! flock -xn "$BROWSER_VM_STATE" true; then
+      touch "$BROWSER_VM_STATE/stopped-under-lock"
+    fi
+    exit 0'\'' TERM
+  tty=no
+  if ( : </dev/tty ) 2>/dev/null; then tty=yes; fi
+  lock_fd=no
+  if [ -e "/proc/$$/fd/9" ]; then lock_fd=yes; fi
+  printf "%%s %%s %%s\n" "$$" "$tty" "$lock_fd" >"$BROWSER_VM_STATE/build-starting"
+  mv "$BROWSER_VM_STATE/build-starting" "$BROWSER_VM_STATE/build-started"
+  sleep 15 & wait $!
+  exit 1
+fi
 printf "%%s|%%s|%%s\\n" "${GIT_SSH_COMMAND:-}" "${GIT_TERMINAL_PROMPT:-}" "${SSH_ASKPASS_REQUIRE:-}" >"%s/git-env"
 if [ "${BROWSER_VM_TEST_FAIL_BUILD:-}" = 1 ]; then
   echo "stub: build failed" >&2
@@ -238,12 +253,17 @@ printf '#!/bin/sh
 read -r line || true
 case "$*" in
   *"is-active --quiet vm-vpn"*|*is-failed*|*"-O check"*) exit 1 ;;
-  *"systemctl show"*"RuntimeDirectory"*) echo "${BROWSER_VM_TEST_RUNTIME_DIR:-}" ;;
+  *"systemctl show"*"RuntimeDirectory"*)
+    if [ "${BROWSER_VM_TEST_RESTARTING:-}" = 1 ]; then
+      if [ -e "$BROWSER_VM_STATE/preparation-checked" ]; then echo ready; exit; fi
+      touch "$BROWSER_VM_STATE/preparation-checked"
+    fi
+    echo "${BROWSER_VM_TEST_RUNTIME_DIR:-}" ;;
 esac
 ' >"$stub/ssh"
 chmod +x "$stub"/nix "$stub"/systemd-run "$stub"/systemctl "$stub"/ssh
 
-stubbed_up() (
+allow_stub_kvm() {
   # Allow the KVM check to pass on hosts without KVM. The systemd-run stub only records arguments.
   function [ {
     if [[ $# == 3 && $1 == -w && $2 == /dev/kvm && $3 == ']' ]]; then
@@ -252,6 +272,9 @@ stubbed_up() (
     builtin [ "$@"
   }
   export -f [
+}
+stubbed_up() (
+  allow_stub_kvm
   rm -f "$stub/run"
   env "$@" PATH="$stub:$PATH" "$browser_vm" up
 )
@@ -294,8 +317,63 @@ desc="up without the switch loads the pinned Captcha Assist build and stages no 
 check test "$(cat "$state/flake/extension")" = captcha-assist
 check test ! -e "$state/flake/captcha-assist"
 check test "$(cat "$state/extension")" = captcha-assist
-desc="the pinned build disables SSH and Git prompts"
+desc="the pinned build passes the noninteractive SSH and Git settings to Nix"
 check test "$(cat "$stub/git-env")" = 'ssh -o BatchMode=yes|0|never'
+cancel_pinned_build() (
+  allow_stub_kvm
+  PATH="$stub:$PATH" BROWSER_VM_TEST_CANCEL_BUILD=1 \
+    python3 - "$browser_vm" "$out" <<'PY'
+import os
+import pty
+import signal
+import subprocess
+import sys
+import time
+from contextlib import suppress
+from pathlib import Path
+
+def until(check):
+    deadline = time.monotonic() + 3
+    while not (result := check()) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return result
+
+state = Path(os.environ['BROWSER_VM_STATE']) / 'cancel'
+os.environ['BROWSER_VM_STATE'] = str(state)
+started = state / 'build-started'
+pid, terminal = pty.fork()
+if pid == 0:
+    with open(sys.argv[2], 'w') as log:
+        os.dup2(log.fileno(), 1)
+        os.dup2(log.fileno(), 2)
+    os.execv(sys.argv[1], [sys.argv[1], 'up'])
+
+build_pid = None
+status = None
+try:
+    assert until(started.exists), 'the stand-in build never started'
+    build, tty, lock_fd = started.read_text().split()
+    build_pid = int(build)
+    assert tty == 'no', 'the pinned build could open /dev/tty'
+    os.write(terminal, b'\x03')
+    status = until(lambda: result if (result := os.waitpid(pid, os.WNOHANG))[0] else None)
+    assert subprocess.run(['flock', '-xn', state, 'true']).returncode == 0, 'Ctrl-C left the instance lock held'
+    assert status and os.waitstatus_to_exitcode(status[1]) == 130, 'up did not exit 130 on Ctrl-C'
+    assert (state / 'stopped-under-lock').exists(), 'up released the lock before the build stopped'
+    assert lock_fd == 'no', 'the pinned build inherited the instance lock descriptor'
+finally:
+    if build_pid is not None:
+        with suppress(ProcessLookupError):
+            os.killpg(build_pid, signal.SIGKILL)
+    if status is None:
+        with suppress(ProcessLookupError):
+            os.killpg(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    os.close(terminal)
+PY
+)
+desc="Ctrl-C stops the terminal-detached pinned build before up releases the instance lock"
+check cancel_pinned_build
 stubbed_up BROWSER_VM_TEST_FAIL_BUILD=1 'GIT_SSH_COMMAND=ssh -F custom.conf' >/dev/null 2>"$out" && rc=0 || rc=$?
 desc="a failed default build preserves the caller's SSH command and prints the fallback"
 check test "$rc" -eq 1
@@ -334,6 +412,10 @@ stubbed_up BROWSER_VM_STATE="$state/degraded" BROWSER_VM_TEST_RUNTIME_DIR= >"$ou
 desc="up accepts a running Captcha Assist guest predating the readiness marker"
 check test "$rc" -eq 0
 check grep -qF 'browser-vm: up.' "$out"
+stubbed_up BROWSER_VM_STATE="$state/degraded" BROWSER_VM_TEST_RUNTIME_DIR=chromium-cdp \
+  BROWSER_VM_TEST_RESTARTING=1 >"$out" 2>&1 && rc=0 || rc=$?
+desc="up rechecks a missing readiness marker after Chromium restarts"
+check test "$rc" -eq 0
 
 # The browser driver can report a dialog containing the setup URL on stderr.
 cat >"$stub/node" <<'SH'

@@ -50,7 +50,7 @@ lock_instance() {
   mkdir -p -m 700 "$STATE" &&
     [[ -r "$STATE" && -x "$STATE" ]] &&
     exec 9<"$STATE" || die "cannot access the VM state directory: $STATE"
-  flock "$@" 9 || die "the VM's state is busy"
+  flock "$@" 9 || die "another browser-vm command is using the state directory ($STATE). Retry when it finishes."
 }
 
 # Older VMs ran NopeCHA before startup recorded the selection.
@@ -101,6 +101,45 @@ open_tunnel() {
 }
 close_tunnel() { ssh_base -S "$CTL" -O exit browser@127.0.0.1 >/dev/null 2>&1 || true; rm -f "$CTL"; }
 
+cancel_build() {
+  local status=$1
+  if [[ -z "$build_pid" ]]; then
+    cancelled=$status
+    return
+  fi
+  trap '' HUP INT TERM
+  # Signal the detached group, or the child directly if it has yet to run setsid.
+  kill -TERM -- "-$build_pid" 2>/dev/null || kill -TERM "$build_pid" 2>/dev/null || true
+  wait "$build_pid" || true
+  exit "$status"
+}
+
+build_pinned() {
+  local build_pid= cancelled=0 status=0
+  # With job control off, setsid can create the session without forking away from $!.
+  set +m
+  trap 'cancel_build 129' HUP
+  trap 'cancel_build 130' INT
+  trap 'cancel_build 143' TERM
+  # Detach from the terminal even for a caller-supplied SSH command.
+  setsid --wait env "GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" \
+    GIT_TERMINAL_PROMPT=0 SSH_ASKPASS_REQUIRE=never nix "$@" 9<&- &
+  build_pid=$!
+  if (( cancelled )); then cancel_build "$cancelled"; fi
+  wait "$build_pid" || status=$?
+  trap - HUP INT TERM
+  return "$status"
+}
+
+extension_preparation() {
+  # Older guests did not configure a runtime directory for the readiness marker.
+  guest 'if test -d /run/chromium-cdp/captcha-assist-ready; then
+    echo ready
+  else
+    systemctl show --property=RuntimeDirectory --value chromium-cdp
+  fi' || die "CDP is available, but the extension preparation status could not be checked"
+}
+
 cmd_up() {
   # The guest calls below are ssh, which would read this command's stdin (a key piped to the next command).
   exec </dev/null
@@ -121,7 +160,7 @@ cmd_up() {
   esac
   need nix; need ssh; need ssh-keygen; need systemd-run; need curl; need node
   [ -w /dev/kvm ] || die "/dev/kvm is not writable: the VM needs KVM"
-  lock_instance -x -w 5
+  lock_instance -x
   chmod 700 "$STATE"
   [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C browser-vm -f "$KEY"
 
@@ -147,17 +186,17 @@ cmd_up() {
     local -a build=(nix)
     if [ "$EXTENSION" = captcha-assist ]; then
       need setsid
-      # Detach from the terminal and suppress askpass even for a caller-supplied SSH command.
-      build=(setsid --wait env "GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}"
-        GIT_TERMINAL_PROMPT=0 SSH_ASKPASS_REQUIRE=never nix)
+      build=(build_pinned)
     fi
-    vm=$("${build[@]}" --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
-      "path:$STATE/flake" 2>"$STATE/build.err") || {
+    if ! "${build[@]}" --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
+      "path:$STATE/flake" >"$STATE/tmp/build.out" 2>"$STATE/build.err"; then
       tail -20 "$STATE/build.err" >&2
       if [ "$EXTENSION" = captcha-assist ]; then
         echo "browser-vm: the default extension, Captcha Assist, is fetched over SSH from a private repository; without access to it, set BROWSER_VM_EXTENSION=nopecha" >&2
       fi
-      die "build failed; full log in $STATE/build.err"; }
+      die "build failed; full log in $STATE/build.err"
+    fi
+    vm=$(<"$STATE/tmp/build.out")
     if port_busy "$SSH_PORT"; then die "port $SSH_PORT is already in use; set BROWSER_VM_SSH_PORT"; fi
     systemctl --user reset-failed "$UNIT" 2>/dev/null || true
     # The WireGuard config, when one is set, reaches the guest as a systemd credential through
@@ -222,13 +261,13 @@ cmd_up() {
   open_tunnel
   cdp_up || die "tunnel opened but CDP does not answer on 127.0.0.1:$CDP_PORT"
   if [ "$loaded" != nopecha ]; then
-    # Older guests did not configure a runtime directory for the readiness marker.
-    preparation=$(guest 'if test -d /run/chromium-cdp/captcha-assist-ready; then
-      echo ready
-    else
-      systemctl show --property=RuntimeDirectory --value chromium-cdp
-    fi') ||
-      die "CDP is available, but the extension preparation status could not be checked"
+    preparation=$(extension_preparation)
+    if [ "$preparation" = chromium-cdp ]; then
+      # Chromium may have restarted between the CDP check and the marker read.
+      sleep 1
+      cdp_up || die "CDP stopped answering on 127.0.0.1:$CDP_PORT. Retry \`up\`."
+      preparation=$(extension_preparation)
+    fi
     case "$preparation" in
       ready | '') ;;
       chromium-cdp) die "CDP is available, but Chromium started with extensions disabled. See the guest's chromium-cdp journal." ;;

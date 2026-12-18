@@ -475,7 +475,8 @@ directories created by `--migrate-existing`.
   which runs `copa-booking`'s offline test
 - `nix` with flakes, KVM (`/dev/kvm`), `systemd-run --user`, `ssh`, `curl`,
   `flock` and `node` 22 or newer for `browser-vm`, plus `setsid` for the pinned
-  Captcha Assist build. Its offline test in `./check.sh` needs `flock` and `setsid`
+  Captcha Assist build. Its offline test in `./check.sh` needs `flock`, `setsid`
+  and `python3`
 - `python3`, poppler's `pdftohtml`, `pdftoppm` and `pdftotext`, and calibre's
   `ebook-convert` for `pdf-to-kindle-epub`; ImageMagick's `magick` is optional
   and shrinks images. Its offline test in `./check.sh` needs only `python3`
