@@ -45,13 +45,37 @@ export BROWSER_VM_STATE=$STATE BROWSER_VM_CDP_PORT=$CDP_PORT
 
 die() { echo "browser-vm: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "needs \`$1\` on PATH"; }
+lock_instance() {
+  need flock
+  mkdir -p -m 700 "$STATE"
+  exec 9<"$STATE"
+  flock "$@" 9 || die "the VM's state is busy"
+}
+
 # Older VMs ran NopeCHA before startup recorded the selection.
 loaded_extension() {
-  if [ -e "$STATE/extension" ]; then
-    cat "$STATE/extension" || die "could not read the VM's recorded extension"
-  else
+  local record=$STATE/extension saved=
+  if [[ ! -e "$record" && ! -L "$record" ]]; then
     echo nopecha
+    return
   fi
+  # Read through EOF. Finding a NUL, or failing to read, invalidates the record.
+  [[ -f "$record" && ! -L "$record" && -r "$record" ]] &&
+    ! IFS= read -r -d '' saved <"$record" ||
+    die "the VM's extension record is invalid"
+  [[ "$saved" == *$'\n' ]] || die "the VM's extension record is invalid"
+  saved=${saved%$'\n'}
+  [[ "$saved" != *$'\n'* ]] || die "the VM's extension record is invalid"
+  case "$saved" in
+    # The first version recorded checkout paths as supplied, including relative paths.
+    nopecha | captcha-assist | */*) printf '%s\n' "$saved" ;;
+    *) die "the VM's extension record is invalid" ;;
+  esac
+}
+
+require_completed_start() {
+  [[ ! -e "$STATE/extension-starting" && ! -L "$STATE/extension-starting" ]] ||
+    die "extension startup was interrupted; stop the VM before starting it again"
 }
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 
@@ -70,8 +94,9 @@ port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 open_tunnel() {
   tunnel_up && return 0
   rm -f "$CTL"
+  # The SSH master outlives up and must release its copy of the instance lock.
   ssh_base -M -S "$CTL" -f -N -o ExitOnForwardFailure=yes \
-    -L "127.0.0.1:$CDP_PORT:127.0.0.1:9222" browser@127.0.0.1
+    -L "127.0.0.1:$CDP_PORT:127.0.0.1:9222" browser@127.0.0.1 9<&-
 }
 close_tunnel() { ssh_base -S "$CTL" -O exit browser@127.0.0.1 >/dev/null 2>&1 || true; rm -f "$CTL"; }
 
@@ -89,15 +114,22 @@ cmd_up() {
       for part in src rules; do
         [[ -d "$EXTENSION/$part" && ! -L "$EXTENSION/$part" ]] || die "the Captcha Assist checkout needs a $part directory"
       done
-      EXTENSION=$(realpath -- "$EXTENSION") ;;
+      IFS= read -r -d '' EXTENSION < <(realpath -z -- "$EXTENSION") ||
+        die "could not resolve the Captcha Assist checkout path"
+      [[ "$EXTENSION" != *$'\n'* ]] || die "the checkout path must fit on one line" ;;
   esac
   need nix; need ssh; need ssh-keygen; need systemd-run; need curl; need node
   [ -w /dev/kvm ] || die "/dev/kvm is not writable: the VM needs KVM"
-  mkdir -p "$STATE" && chmod 700 "$STATE"
+  lock_instance -x
+  chmod 700 "$STATE"
   [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C browser-vm -f "$KEY"
 
-  local started_with_vpn=no
+  local started_with_vpn=no previous= loaded vm pending record preparation
   if ! unit_active; then
+    # A stopped instance can recover from an interrupted launch or a damaged record.
+    if [[ -e "$STATE/disk.qcow2" || -e "$STATE/extension" ]]; then
+      previous=$(loaded_extension 2>/dev/null) || previous=
+    fi
     # The flake is copied next to the public key so the store only ever sees the public half.
     rm -rf "$STATE/flake" && mkdir -p "$STATE/flake" "$STATE/tmp"
     cp "$SKILL_DIR"/vm/{flake.nix,flake.lock,configuration.nix,clear-extension-worker.mjs} "$STATE/flake/"
@@ -111,7 +143,11 @@ cmd_up() {
         cp -r -- "$EXTENSION/manifest.json" "$EXTENSION/src" "$EXTENSION/rules" "$STATE/flake/captcha-assist/" ;;
     esac
     echo "browser-vm: building the VM (first build downloads Chromium)..." >&2
-    vm=$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
+    local -a build=(nix)
+    if [ "$EXTENSION" = captcha-assist ]; then
+      build=(env 'GIT_SSH_COMMAND=ssh -o BatchMode=yes' GIT_TERMINAL_PROMPT=0 nix)
+    fi
+    vm=$("${build[@]}" --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
       "path:$STATE/flake" 2>"$STATE/build.err") || {
       tail -20 "$STATE/build.err" >&2
       if [ "$EXTENSION" = captcha-assist ]; then
@@ -129,6 +165,11 @@ cmd_up() {
       started_with_vpn=yes
       echo "browser-vm: starting with the WireGuard tunnel" >&2
     fi
+    # Keep the prepared record pending until systemd confirms the launch.
+    pending="$STATE/extension-starting"
+    record=$(mktemp "$STATE/extension.XXXXXX")
+    printf '%s\n' "$EXTENSION" >"$record"
+    mv -fT -- "$record" "$pending"
     systemd-run --user --unit="$UNIT" --collect --quiet \
       --working-directory="$STATE" \
       -E PATH="$PATH" -E NIX_DISK_IMAGE="$STATE/disk.qcow2" -E TMPDIR="$STATE/tmp" \
@@ -137,7 +178,15 @@ cmd_up() {
       -p OOMPolicy=continue -p CPUQuota=800% -p CPUWeight=20 -p IOWeight=20 \
       -p "StandardOutput=file:$STATE/console.log" -p "StandardError=file:$STATE/console.err" \
       "$vm/bin/run-browser-vm-vm"
-    printf '%s\n' "$EXTENSION" >"$STATE/extension"
+    if [ -n "$previous" ]; then
+      case "$previous:$kind" in
+        nopecha:captcha-assist)
+          echo "browser-vm: the extension changed from NopeCHA to Captcha Assist. Each extension keeps its own key." >&2 ;;
+        captcha-assist:nopecha | */*:nopecha)
+          echo "browser-vm: the extension changed from Captcha Assist to NopeCHA. Each extension keeps its own key." >&2 ;;
+      esac
+    fi
+    mv -fT -- "$pending" "$STATE/extension"
     echo "browser-vm: booting (the first boot builds a store image and takes a few minutes)..." >&2
   fi
 
@@ -160,7 +209,7 @@ cmd_up() {
   if [ "$(vpn_configured)" != "$(vpn_running)" ]; then
     echo "browser-vm: note: the VPN setting changed since this VM started (configured: $(vpn_configured), running: $(vpn_running)); run \`down\` then \`up\` to apply it" >&2
   fi
-  local loaded
+  require_completed_start
   loaded=$(loaded_extension)
   if [ "$loaded" != "$EXTENSION" ]; then
     echo "browser-vm: note: this VM was started with another extension ($loaded); run \`down\` then \`up\` to switch" >&2
@@ -168,6 +217,12 @@ cmd_up() {
   if ! tunnel_up && port_busy "$CDP_PORT"; then die "port $CDP_PORT is already in use; set BROWSER_VM_CDP_PORT"; fi
   open_tunnel
   cdp_up || die "tunnel opened but CDP does not answer on 127.0.0.1:$CDP_PORT"
+  if [ "$loaded" != nopecha ]; then
+    preparation=$(guest 'if test -d /run/chromium-cdp/captcha-assist-ready; then echo ready; fi') ||
+      die "CDP is available, but the extension preparation status could not be checked"
+    [ "$preparation" = ready ] ||
+      die "CDP is available, but Chromium started with extensions disabled; see the guest's chromium-cdp journal"
+  fi
   echo "browser-vm: up. CDP at http://127.0.0.1:$CDP_PORT (state: $STATE)"
 }
 
@@ -282,8 +337,11 @@ cmd_nopecha_key() {
 }
 
 cmd_extension_key() {
+  set +x
   local command=$1 loaded
   shift
+  lock_instance -sn
+  require_completed_start
   loaded=$(loaded_extension)
   case "$command:$loaded" in
     captcha-assist-key:nopecha)
@@ -350,7 +408,7 @@ cmd_destroy() {
 
 case "${1:-}" in
   up) cmd_up ;;
-  down) cmd_down ;;
+  down) lock_instance -x; cmd_down ;;
   status) cmd_status ;;
   ssh) shift; guest "$@" ;;
   tab) shift; need node; exec node "$SELF_DIR/tab.mjs" "$@" ;;
@@ -358,7 +416,7 @@ case "${1:-}" in
   nopecha-key | captcha-assist-key) cmd_extension_key "$@" ;;
   vpn) shift; cmd_vpn "$@" ;;
   isolation-check) cmd_isolation_check ;;
-  destroy) cmd_destroy ;;
+  destroy) lock_instance -x; cmd_destroy ;;
   __ssh-options) printf '%s\n' "${SSH_OPTS[@]}" ;;   # for browser-vm.test
   -h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;

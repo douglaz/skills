@@ -157,11 +157,14 @@ through an SSH tunnel on `127.0.0.1`. `scripts/browser-vm` builds and starts it
 as a memory-capped `systemd-run --user` unit and drives tabs (`open`, `text`,
 `elements`, `fill`, `click`, `wait`, `shot`); secrets go to the page over stdin,
 piped from the user's password manager. Logins persist in the VM's profile.
-The default Captcha Assist build requires SSH access to its private source
-repository and takes the NopeCHA API key through `captcha-assist-key` on stdin.
+The default Captcha Assist build requires noninteractive SSH read access to
+its private source repository and takes the NopeCHA API key through
+`captcha-assist-key` on stdin. A restart that switches extensions reports
+the change. Each extension keeps its own key.
 For the public fallback, set `BROWSER_VM_EXTENSION=nopecha` before `up` and use
-`nopecha-key`. `isolation-check` prints what the guest can and cannot reach. Optionally, `vpn set` takes a WireGuard config on stdin and the guest
-then sends all its traffic through that tunnel, staying offline if the tunnel
+`nopecha-key`. `isolation-check` prints what the guest can and cannot reach.
+Optionally, `vpn set` takes a WireGuard config on stdin and the guest then
+sends all its traffic through that tunnel, staying offline if the tunnel
 cannot be set up.
 
 Claude Code:
@@ -468,9 +471,9 @@ directories created by `--migrate-existing`.
   window, `node`, and `playwright-core` (found via `require`, or from gstack's
   bundled copy) for `copa-booking`; `node` is also needed by `./check.sh`,
   which runs `copa-booking`'s offline test
-- `nix` with flakes, KVM (`/dev/kvm`), `systemd-run --user`, `ssh`, `curl` and
-  `node` 22 or newer for `browser-vm`; its offline test in `./check.sh` needs
-  only `bash` and `node`
+- `nix` with flakes, KVM (`/dev/kvm`), `systemd-run --user`, `ssh`, `curl`,
+  `flock` and `node` 22 or newer for `browser-vm`; its offline test in
+  `./check.sh` also needs `flock`
 - `python3`, poppler's `pdftohtml`, `pdftoppm` and `pdftotext`, and calibre's
   `ebook-convert` for `pdf-to-kindle-epub`; ImageMagick's `magick` is optional
   and shrinks images. Its offline test in `./check.sh` needs only `python3`

@@ -93,6 +93,27 @@ check node --check captcha-assist-key.mjs
 desc="captcha-assist-key refuses a legacy VM without an extension record"
 check test "$rc" -eq 1
 check grep -qF 'use `nopecha-key`' "$out"
+for bad in '' 'unknown' $'captcha-assist\nnopecha' 'captcha-assist'; do
+  printf '%s' "$bad" >"$state/extension"
+  remaining=$({ ./browser-vm captcha-assist-key >"$out" 2>&1 || cat; } <<< 'unread input')
+  desc="a malformed extension record is rejected before reading stdin"
+  check test "$remaining" = 'unread input'
+  check grep -qF 'extension record is invalid' "$out"
+done
+: >"$state/extension-starting"
+remaining=$({ ./browser-vm nopecha-key >"$out" 2>&1 || cat; } <<< 'unread input')
+desc="an interrupted launch supersedes a previous extension record for key handling"
+check test "$remaining" = 'unread input'
+check grep -qF 'extension startup was interrupted' "$out"
+rm "$state/extension-starting"
+remaining=$(
+  exec 8<"$state"
+  flock -x 8
+  { ./browser-vm nopecha-key >"$out" 2>&1 || cat; } <<< 'unread input'
+)
+desc="a startup lock blocks a key command before it reads stdin"
+check test "$remaining" = 'unread input'
+check grep -qF "the VM's state is busy" "$out"
 printf 'captcha-assist\n' >"$state/extension"
 echo | ./browser-vm captcha-assist-key >"$out" 2>&1 && rc=0 || rc=$?
 desc="captcha-assist-key with an empty stdin exits 1 before touching the browser"
@@ -232,6 +253,18 @@ check grep -qF 'must be captcha-assist, nopecha or the path' "$out"
 check test "$(cat "$state/flake/extension")" = nopecha
 rm -rf "$ext"
 
+# CDP answers even when Chromium could not prepare its configured extension.
+mkdir "$state/degraded"
+printf 'nopecha\n' >"$state/degraded/extension"
+printf '#!/bin/sh\nexit 0\n' >"$stub/curl"
+chmod +x "$stub/curl"
+stubbed_up BROWSER_VM_STATE="$state/degraded" >"$out" 2>&1 && rc=0 || rc=$?
+desc="a restart reports the extension change and exits unsuccessfully if extensions are disabled"
+check test "$rc" -eq 1
+check grep -qF 'Each extension keeps its own key.' "$out"
+check grep -qF 'Chromium started with extensions disabled' "$out"
+check test "$(cat "$state/degraded/extension")" = captcha-assist
+
 # The browser driver can report a dialog containing the setup URL on stderr.
 cat >"$stub/node" <<'SH'
 #!/bin/sh
@@ -242,8 +275,8 @@ esac
 SH
 printf '#!/bin/sh\nexit 0\n' >"$stub/sleep"
 chmod +x "$stub/node" "$stub/sleep"
-echo fake-key-789 | PATH="$stub:$PATH" ./browser-vm nopecha-key >"$out" 2>&1 && rc=0 || rc=$?
-desc="nopecha-key confirms import without emitting browser diagnostics that include the input"
+echo fake-key-789 | PATH="$stub:$PATH" bash -x ./browser-vm nopecha-key >"$out" 2>&1 && rc=0 || rc=$?
+desc="nopecha-key confirms import without exposing its input in diagnostics or shell tracing"
 check test "$rc" -eq 0
 check test "$(grep -cF fake-key-789 "$out")" -eq 0
 rm -rf "$stub"

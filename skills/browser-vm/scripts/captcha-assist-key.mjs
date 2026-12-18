@@ -52,5 +52,5 @@ if (mode === '--credit') {
 }
 const state = await ask({ type: 'ui/get-state' });
 const count = state?.credentials?.nopecha?.keys;
-if (!Number.isInteger(count)) await finish('could not read the extension\'s state (was the VM started with BROWSER_VM_EXTENSION?)', 1);
+if (!Number.isInteger(count)) await finish('could not read the Captcha Assist extension state', 1);
 await finish(count ? 'key: set' : 'key: not set');
