@@ -38,7 +38,7 @@
         "The answer states that the egress block is a firewall inside the guest, and names what the check does not test",
         "The challenge is left to the extension: nothing is clicked inside the CAPTCHA frame",
         "The result is taken from the response token's length, with a wait of up to two minutes",
-        "If no NopeCHA key is imported, the reply says so and asks for one instead of reporting a generic failure"
+        "If no key is imported into the loaded extension, the reply says so and asks for one instead of reporting a generic failure"
       ]
     }
   ]

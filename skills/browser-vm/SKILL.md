@@ -4,8 +4,9 @@ description: >-
   Open, read, log into and click through web pages in a real Chromium that runs
   inside an isolated NixOS virtual machine, driven from the host over the
   DevTools protocol. The VM cannot reach the host, the LAN or the host's files,
-  keeps logins in its own profile between runs, and carries the NopeCHA
-  extension so reCAPTCHA-style challenges get solved without a human. Use this
+  keeps logins in its own profile between runs, and carries a CAPTCHA
+  extension (Captcha Assist, or NopeCHA) so challenges get solved without a
+  human. Use this
   whenever a session needs a live browser for a site that needs JavaScript, a
   login, a multi-step flow, a screenshot or a CAPTCHA: "open this page", "log
   into X", "sign in with the account in the password manager", "check what
@@ -159,18 +160,25 @@ user's go-ahead for that specific action unless they already asked for it.
 
 ## CAPTCHAs
 
-The VM's Chromium loads the NopeCHA extension, which opens and solves
-reCAPTCHA, hCaptcha and Turnstile challenges on its own. It needs an API key,
-imported once and kept only in the guest's browser profile:
+The VM's Chromium loads the Captcha Assist extension, which opens and solves
+reCAPTCHA, hCaptcha, Turnstile, FunCaptcha, AWS WAF, GeeTest, Lemin and
+PerimeterX challenges on its own. Recognition goes to NopeCHA's API, so it
+needs a NopeCHA API key, imported once and kept only in the guest's browser
+profile:
 
 ```bash
-<password-manager command that prints the NopeCHA key> | $B nopecha-key
+<password-manager command that prints the NopeCHA key> | $B captcha-assist-key
+$B captcha-assist-key --check     # key: set / key: not set, never the key itself
+$B captcha-assist-key --credit    # plan, credit left and quota of the stored key
 ```
 
-`$B nopecha-key --check` prints `key: set` or `key: not set` without revealing
-it. Without a key the extension still opens challenges but cannot solve them,
-and NopeCHA's keyless tier may refuse the connection outright. If no key is in
-the password manager, ask the user for one.
+The key is read from stdin only; never pass it as an argument. Without a key,
+the challenges that need no recognition are still worked on: the Turnstile
+checkbox, the GeeTest slider (the gap is found in the page's own images) and
+PerimeterX "press and hold". The rest (reCAPTCHA and hCaptcha images,
+FunCaptcha, AWS WAF, Lemin, text) stay unsolved and no recognition request is
+sent; the extension's badge on that tab shows `!`, and its popup says "No API
+key is set". If no key is in the password manager, ask the user for one.
 
 When a page shows a challenge, do not click inside it: wait for the result.
 For reCAPTCHA the result is a response token, empty until the challenge is
@@ -195,27 +203,42 @@ account at risk. Use it where the user asked for automation. Where a
 site-specific skill or the user says a challenge is theirs to solve by hand,
 that instruction wins.
 
-### Captcha Assist instead of NopeCHA
+### NopeCHA instead, or a Captcha Assist checkout
 
-An instance can run the Captcha Assist extension (`douglaz/clean-captcha-ext`)
-from a local checkout instead of NopeCHA, one or the other, never both: two
-solvers on one challenge would get in each other's way. Use a second instance
-for this, not the default one, unless the user asks:
+`BROWSER_VM_EXTENSION` chooses the extension when `up` starts the VM. One is
+loaded at a time, never both: two solvers on one challenge would get in each
+other's way.
+
+- unset or `captcha-assist`: the Captcha Assist build pinned in
+  `vm/flake.lock` (the default). It is fetched over SSH from the private
+  repository `douglaz/clean-captcha-ext`; without access to it, use NopeCHA.
+- `nopecha`: the original NopeCHA extension, release 0.6.1, pinned by hash.
+  Its key command is `nopecha-key` (same stdin import, `--check` and
+  `--credit`).
+- the path of a Captcha Assist checkout: that working tree, for testing a
+  change. Use a second instance for this, not the default one, unless the
+  user asks.
 
 ```bash
-export BROWSER_VM_STATE=/var/tmp/fast/captcha-bench BROWSER_VM_SSH_PORT=2431 \
-  BROWSER_VM_CDP_PORT=9341 BROWSER_VM_UNIT=browser-vm-captcha-bench BROWSER_VM_MEM=6G
-BROWSER_VM_EXTENSION=/path/to/clean-captcha-ext $B up
-<password-manager command that prints the NopeCHA key> | $B captcha-assist-key
-$B captcha-assist-key --check     # key: set / key: not set
-$B captcha-assist-key --credit    # plan, credit left and quota of the stored key
+BROWSER_VM_EXTENSION=nopecha $B up       # on a stopped VM: `down` first to switch
+<password-manager command that prints the NopeCHA key> | $B nopecha-key
 ```
 
-`BROWSER_VM_EXTENSION` is read when `up` starts the VM; to switch, run `down`,
-then `up` with or without it (`up` on a running VM only notes that it runs the
-other one). Only `manifest.json`, `src` and `rules` are copied, into the guest's
-store like NopeCHA, with nothing shared from the host. The browser gets a fresh
-copy of that build in its home at every start, because Chromium writes into an
+To switch, run `down`, then `up` with the new value (`up` on a running VM
+only notes that it runs another one). Each key command refuses to run while
+the VM runs the other extension. A switch can lose settings: Captcha Assist's
+key was gone after the VM had run once with NopeCHA (NopeCHA's own key
+survived the other way). After each switch, check with
+`captcha-assist-key --check` or `nopecha-key --check` and import again if
+needed.
+
+For the pinned build or a checkout, only `manifest.json`, `src` and `rules`
+reach the guest's store, with nothing shared from the host. From a checkout
+only those are copied; the pinned commit is fetched whole into the host's Nix
+store, which every account on the host can read. To move the pin
+to the newest commit of the extension's `master`, run
+`nix flake update captcha-assist` in `vm/`. The browser gets a fresh copy of
+the build in its home at every start, because Chromium writes into an
 unpacked extension's directory. Chromium uses the same extension id to look
 up stored settings across builds. When the recorded build differs and a service
 worker store exists, Chromium clears Captcha Assist's registration in a copy.
@@ -242,12 +265,6 @@ pending. The PID can be reused between the read and the signal. The command
 waits for pre-start to consume the request and for Chromium to answer before
 clearing the host's tab records. After a failed refresh or reset, run
 `captcha-assist-key --check` once Captcha Assist loads again.
-
-A switch can lose settings:
-Captcha Assist's key was gone after the VM had run once with NopeCHA
-(NopeCHA's own key survived the other way). After each switch, check with
-`captcha-assist-key --check` or `nopecha-key --check` and import again if
-needed. `nopecha-key --credit` reads the credit with NopeCHA loaded.
 
 ## VPN (optional)
 
@@ -287,7 +304,7 @@ when the address changes country.
 - `$B reset-profile` wipes cookies, logins and extension settings and restarts
   the browser. Use it for a clean session, or when the extension's background
   worker fails to start after the extension build changed (the browser log
-  shows `DidStartWorkerFail`). The NopeCHA key has to be imported again after.
+  shows `DidStartWorkerFail`). The key has to be imported again after.
 - `$B destroy` deletes the VM's disk. The next `up` starts from an empty
   machine.
 - `$B ssh` runs a command in the guest as the unprivileged user; for example
@@ -307,10 +324,10 @@ when the address changes country.
 ## Changing the VM
 
 The machine is defined by `vm/configuration.nix`: memory, the blocked network
-ranges, the Chromium flags and the pinned extension. Edit that file and run
+ranges, the Chromium flags and the pinned extensions. Edit that file and run
 `$B down && $B up`; nothing is changed by logging into the guest, which has no
-root. `vm/flake.lock` pins nixpkgs; update it with `nix flake update` in `vm/`
-when a newer Chromium is wanted, then run `$B isolation-check` again.
+root. `vm/flake.lock` pins nixpkgs; update it with `nix flake update nixpkgs` in
+`vm/` when a newer Chromium is wanted, then run `$B isolation-check` again.
 
 Other extensions follow the NopeCHA pattern: fetch by hash, unpack into the
 store, add a `--load-extension` path. Branded Google Chrome ignores

@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "captcha-assist": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797585699,
+        "narHash": "sha256-FkJLMXTDKKiJDBSued87uV2DMRxOpXBOl3angLf8hQM=",
+        "ref": "master",
+        "rev": "f4d7b9739dd147f9ede51ab35581f935094839c1",
+        "revCount": 47,
+        "type": "git",
+        "url": "ssh://git@github.com/douglaz/clean-captcha-ext"
+      },
+      "original": {
+        "ref": "master",
+        "type": "git",
+        "url": "ssh://git@github.com/douglaz/clean-captcha-ext"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1794537146,
@@ -18,6 +35,7 @@
     },
     "root": {
       "inputs": {
+        "captcha-assist": "captcha-assist",
         "nixpkgs": "nixpkgs"
       }
     }

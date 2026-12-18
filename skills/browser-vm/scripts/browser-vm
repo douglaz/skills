@@ -7,10 +7,10 @@
 #   browser-vm ssh [CMD...]    run a command (or a shell) in the guest as user `browser`
 #   browser-vm tab ...         drive a tab; see `browser-vm tab help`
 #   browser-vm reset-profile   wipe the guest browser profile (cookies, logins, extension state)
-#   browser-vm nopecha-key     read a NopeCHA API key on stdin and import it into the extension
-#   browser-vm nopecha-key --check   say whether a key is stored, without revealing it
-#   browser-vm nopecha-key --credit  print the plan and the credit left on the stored key
-#   browser-vm captcha-assist-key [--check|--credit]   the same three for Captcha Assist
+#   browser-vm captcha-assist-key    read a NopeCHA API key on stdin and store it in Captcha Assist
+#   browser-vm captcha-assist-key --check   say whether a key is stored, without revealing it
+#   browser-vm captcha-assist-key --credit  print the plan and the credit left on the stored key
+#   browser-vm nopecha-key [--check|--credit]   the same three when the VM runs NopeCHA instead
 #   browser-vm vpn set         read a WireGuard config on stdin; all guest traffic uses it from the next start
 #   browser-vm vpn clear       forget the WireGuard config (direct connection from the next start)
 #   browser-vm vpn status      whether a tunnel is configured and running, and the guest's public address
@@ -23,8 +23,9 @@
 #   BROWSER_VM_CDP_PORT  host port of the CDP tunnel, bound to 127.0.0.1 (default 9333)
 #   BROWSER_VM_UNIT      systemd user unit name (default browser-vm)
 #   BROWSER_VM_MEM       MemoryMax of the unit (default 6G; the guest itself has 4G)
-#   BROWSER_VM_EXTENSION a Captcha Assist checkout to load instead of NopeCHA, read by `up` when it
-#                        starts the VM (default: unset, the pinned NopeCHA build)
+#   BROWSER_VM_EXTENSION the CAPTCHA extension `up` loads when it starts the VM: `captcha-assist`
+#                        (default, the build pinned in vm/flake.lock), `nopecha` (the pinned NopeCHA
+#                        build), or the path of a Captcha Assist checkout
 #   BROWSER_VM_BOOT_WAIT seconds to wait for the guest to answer (default 600)
 set -euo pipefail
 
@@ -36,7 +37,7 @@ CDP_PORT=${BROWSER_VM_CDP_PORT:-9333}
 UNIT=${BROWSER_VM_UNIT:-browser-vm}
 MEM=${BROWSER_VM_MEM:-6G}
 BOOT_WAIT=${BROWSER_VM_BOOT_WAIT:-600}
-EXTENSION=${BROWSER_VM_EXTENSION:-}
+EXTENSION=${BROWSER_VM_EXTENSION:-captcha-assist}
 KEY=$STATE/id_ed25519
 CTL=$STATE/ssh-ctl
 VPN_CONF=$STATE/vpn/wg.conf
@@ -44,6 +45,17 @@ export BROWSER_VM_STATE=$STATE BROWSER_VM_CDP_PORT=$CDP_PORT
 
 die() { echo "browser-vm: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "needs \`$1\` on PATH"; }
+# The extension the VM was last started with: `nopecha`, or `captcha-assist` for the pinned build or a
+# checkout. A VM started before this was recorded ran NopeCHA.
+loaded_kind() { if [ "$(cat "$STATE/extension" 2>/dev/null || echo nopecha)" = nopecha ]; then echo nopecha; else echo captcha-assist; fi; }
+# A key command talks to one extension: refuse before reading stdin when the VM runs the other one.
+require_loaded() {
+  [ -f "$STATE/extension" ] && [ "$(loaded_kind)" != "$1" ] || return 0
+  if [ "$1" = nopecha ]; then
+    die "this VM runs Captcha Assist: use \`captcha-assist-key\` (it takes the same NopeCHA key), or start the VM with BROWSER_VM_EXTENSION=nopecha"
+  fi
+  die "this VM runs NopeCHA: use \`nopecha-key\`, or \`down\` then \`up\` without BROWSER_VM_EXTENSION=nopecha to load Captcha Assist"
+}
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 
 # Keep loopback guest connections independent of host aliases, proxies, and shared control sockets.
@@ -69,13 +81,16 @@ close_tunnel() { ssh_base -S "$CTL" -O exit browser@127.0.0.1 >/dev/null 2>&1 ||
 cmd_up() {
   # The guest calls below are ssh, which would read this command's stdin (a key piped to the next command).
   exec </dev/null
+  case "$EXTENSION" in
+    captcha-assist | nopecha) ;;
+    */*)
+      for part in manifest.json src rules; do
+        [ -e "$EXTENSION/$part" ] || die "BROWSER_VM_EXTENSION=$EXTENSION is not a Captcha Assist checkout: it has no $part"
+      done ;;
+    *) die "BROWSER_VM_EXTENSION must be captcha-assist, nopecha or the path of a Captcha Assist checkout" ;;
+  esac
   need nix; need ssh; need ssh-keygen; need systemd-run; need curl; need node
   [ -w /dev/kvm ] || die "/dev/kvm is not writable: the VM needs KVM"
-  if [ -n "$EXTENSION" ]; then
-    for part in manifest.json src rules; do
-      [ -e "$EXTENSION/$part" ] || die "BROWSER_VM_EXTENSION=$EXTENSION is not a Captcha Assist checkout: it has no $part"
-    done
-  fi
   mkdir -p "$STATE" && chmod 700 "$STATE"
   [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C browser-vm -f "$KEY"
 
@@ -85,14 +100,21 @@ cmd_up() {
     rm -rf "$STATE/flake" && mkdir -p "$STATE/flake" "$STATE/tmp"
     cp "$SKILL_DIR"/vm/{flake.nix,flake.lock,configuration.nix,clear-extension-worker.mjs} "$STATE/flake/"
     cp "$KEY.pub" "$STATE/flake/authorized_key.pub"
+    if [ "$EXTENSION" = nopecha ]; then echo nopecha; else echo captcha-assist; fi >"$STATE/flake/extension"
     # Only what the extension is made of goes to the store, which every account on the host can read.
-    if [ -n "$EXTENSION" ]; then
-      mkdir "$STATE/flake/captcha-assist"
-      cp -r "$EXTENSION/manifest.json" "$EXTENSION/src" "$EXTENSION/rules" "$STATE/flake/captcha-assist/"
-    fi
+    case "$EXTENSION" in
+      */*)
+        mkdir "$STATE/flake/captcha-assist"
+        cp -r "$EXTENSION/manifest.json" "$EXTENSION/src" "$EXTENSION/rules" "$STATE/flake/captcha-assist/" ;;
+    esac
     echo "browser-vm: building the VM (first build downloads Chromium)..." >&2
     vm=$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
-      "path:$STATE/flake" 2>"$STATE/build.err") || { tail -20 "$STATE/build.err" >&2; die "build failed; full log in $STATE/build.err"; }
+      "path:$STATE/flake" 2>"$STATE/build.err") || {
+      tail -20 "$STATE/build.err" >&2
+      if [ "$EXTENSION" = captcha-assist ]; then
+        echo "browser-vm: the default extension, Captcha Assist, is fetched over SSH from a private repository; without access to it, set BROWSER_VM_EXTENSION=nopecha" >&2
+      fi
+      die "build failed; full log in $STATE/build.err"; }
     if port_busy "$SSH_PORT"; then die "port $SSH_PORT is already in use; set BROWSER_VM_SSH_PORT"; fi
     systemctl --user reset-failed "$UNIT" 2>/dev/null || true
     # The WireGuard config, when one is set, reaches the guest as a systemd credential through
@@ -112,7 +134,7 @@ cmd_up() {
       -p OOMPolicy=continue -p CPUQuota=800% -p CPUWeight=20 -p IOWeight=20 \
       -p "StandardOutput=file:$STATE/console.log" -p "StandardError=file:$STATE/console.err" \
       "$vm/bin/run-browser-vm-vm"
-    printf '%s\n' "${EXTENSION:-nopecha}" >"$STATE/extension"
+    printf '%s\n' "$EXTENSION" >"$STATE/extension"
     echo "browser-vm: booting (the first boot builds a store image and takes a few minutes)..." >&2
   fi
 
@@ -137,7 +159,7 @@ cmd_up() {
   fi
   local loaded
   loaded=$(cat "$STATE/extension" 2>/dev/null || echo nopecha)
-  if [ "$loaded" != "${EXTENSION:-nopecha}" ]; then
+  if [ "$loaded" != "$EXTENSION" ]; then
     echo "browser-vm: note: this VM was started with another extension ($loaded); run \`down\` then \`up\` to switch" >&2
   fi
   if ! tunnel_up && port_busy "$CDP_PORT"; then die "port $CDP_PORT is already in use; set BROWSER_VM_CDP_PORT"; fi
@@ -238,6 +260,7 @@ cmd_reset_profile() {
 
 cmd_nopecha_key() {
   local key out
+  require_loaded nopecha
   case "${1:-}" in --check|--credit) exec node "$SELF_DIR/nopecha-status.mjs" "$1" ;; esac
   IFS= read -r key || true
   [ -n "$key" ] || die "nopecha-key reads the key from stdin, e.g.  <password-manager get command> | browser-vm nopecha-key"
@@ -252,7 +275,7 @@ cmd_nopecha_key() {
   case "$out" in
     *"Imported settings"*) echo "browser-vm: NopeCHA key imported (stored in the guest profile only)" ;;
     # The page's text is not echoed: it can repeat the key.
-    *) die "the extension did not confirm the import (is this the regular NopeCHA build, and is the key valid?)" ;;
+    *) die "the extension did not confirm the import (did the VM start with BROWSER_VM_EXTENSION=nopecha, and is the key valid?)" ;;
   esac
 }
 
@@ -308,7 +331,7 @@ case "${1:-}" in
   tab) shift; need node; exec node "$SELF_DIR/tab.mjs" "$@" ;;
   reset-profile) cmd_reset_profile ;;
   nopecha-key) shift; cmd_nopecha_key "$@" ;;
-  captcha-assist-key) shift; need node; exec node "$SELF_DIR/captcha-assist-key.mjs" "$@" ;;
+  captcha-assist-key) shift; need node; require_loaded captcha-assist; exec node "$SELF_DIR/captcha-assist-key.mjs" "$@" ;;
   vpn) shift; cmd_vpn "$@" ;;
   isolation-check) cmd_isolation_check ;;
   destroy) cmd_destroy ;;

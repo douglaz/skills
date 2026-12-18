@@ -1,4 +1,4 @@
-{ pkgs, lib, ... }:
+{ pkgs, lib, captchaAssistPinned, ... }:
 
 let
   # CDP port inside the guest. Chromium binds it to the guest's loopback only;
@@ -22,20 +22,31 @@ let
     unzip -q ${nopechaZip} -d $out
   '';
 
-  # Captcha Assist, loaded in place of NopeCHA when `browser-vm up` was given a
-  # checkout (BROWSER_VM_EXTENSION): it copies the extension's files here, so
-  # they reach the guest in its store, like NopeCHA. Two additions to the
-  # manifest. The fixed public key gives the extension the same id, and so the
-  # same stored settings, whatever the files are. The last part of the version
+  # The extension `browser-vm up` chose, written next to this file: "nopecha",
+  # or Captcha Assist (the default), either the build pinned in flake.lock or a
+  # local checkout whose files `up` copied to ./captcha-assist.
+  choice = lib.removeSuffix "\n" (builtins.readFile ./extension);
+  useCaptchaAssist = choice != "nopecha";
+
+  # Captcha Assist reaches the guest in its store, like NopeCHA, and only what
+  # the extension is made of goes there (the pinned commit itself is fetched
+  # whole into the host's store). Two additions to the manifest. The
+  # fixed public key gives the extension the same id, and so the same stored
+  # settings, whatever the files are. The last part of the version
   # comes from the files, so a run can tell which build it measured. A new
   # version alone does not make the browser load the new background worker:
   # see the browser's start below.
-  captchaAssistDir = ./captcha-assist;
   captchaAssistKey = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1lHIHzMBLGmuA4CsRH7a8h4Pp8AklaeTN9QcSgkRbpJ5yD+ieVRxBeG8w7qcRezLflLJ4QeyacLUOWlPYejQXo5ERMjiwXSI+w3dP7bO6rMv77I0UxxpG5Gc5bYhVaRHi8xZb9M288BAs4ofwqnXHgFKjZrK8BokqftUAIMM3FpSbt39wT6rIcQl91dmNHvuerXsLktx1gIdqtm/Fyto+g4/VPjCVYNMLjhuEmVcQb+QfyT3t2Qw2RN2axQA3SvroncEYq3hgaq2IrGctxlBMCcMERy2XZoGribBQhaGhsDHe1/9dcaj1evVx0JXtM4DueTy1sZzzaeMqj0nZbO72wIDAQAB";
-  captchaAssistSrc = builtins.path {
-    path = captchaAssistDir;
-    name = "captcha-assist-src";
-  };
+  pinnedRoot = toString captchaAssistPinned;
+  extensionPart = path: _:
+    let rel = lib.removePrefix "${pinnedRoot}/" (toString path);
+    in rel == "manifest.json" || rel == "src" || rel == "rules"
+      || lib.hasPrefix "src/" rel || lib.hasPrefix "rules/" rel;
+  captchaAssistSrc =
+    if builtins.pathExists ./captcha-assist then
+      builtins.path { path = ./captcha-assist; name = "captcha-assist-src"; }
+    else
+      builtins.path { path = captchaAssistPinned; name = "captcha-assist-src"; filter = extensionPart; };
   captchaAssist = pkgs.runCommand "captcha-assist-extension" { nativeBuildInputs = [ pkgs.jq ]; } ''
     cp -r ${captchaAssistSrc} $out
     chmod -R u+w $out
@@ -50,7 +61,6 @@ let
   # extension's own directory, which fails in the read-only store. So the
   # browser gets a fresh copy of the store build in its home at every start:
   # anything changed in that copy lasts only until the next start.
-  useCaptchaAssist = builtins.pathExists captchaAssistDir;
   captchaAssistCopy = "/home/browser/captcha-assist";
   captchaAssistBuild = "${profileDir}/captcha-assist-build";
   profileDefault = "${profileDir}/Default";

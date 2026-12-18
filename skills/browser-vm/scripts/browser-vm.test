@@ -210,10 +210,36 @@ check test "$rc" -eq 1
 check grep -qF 'is not a Captcha Assist checkout: it has no src' "$out"
 check test ! -e "$state/flake"
 stubbed_up >"$out" 2>&1 || true
-desc="up without the switch stages no extension (the VM keeps NopeCHA)"
+desc="up without the switch loads the pinned Captcha Assist build and stages no checkout"
+check test "$(cat "$state/flake/extension")" = captcha-assist
 check test ! -e "$state/flake/captcha-assist"
+check test "$(cat "$state/extension")" = captcha-assist
+stubbed_up BROWSER_VM_EXTENSION=nopecha >"$out" 2>&1 || true
+desc="up with BROWSER_VM_EXTENSION=nopecha builds the NopeCHA VM"
+check test "$(cat "$state/flake/extension")" = nopecha
 check test "$(cat "$state/extension")" = nopecha
+stubbed_up BROWSER_VM_EXTENSION=nopecah >"$out" 2>&1 && rc=0 || rc=$?
+desc="up refuses an unknown BROWSER_VM_EXTENSION before building"
+check test "$rc" -eq 1
+check grep -qF 'must be captcha-assist, nopecha or the path' "$out"
+check test "$(cat "$state/flake/extension")" = nopecha
 rm -rf "$stub" "$ext"
+
+echo fake-key-789 | ./browser-vm nopecha-key >"$out" 2>&1 && rc=0 || rc=$?
+desc="nopecha-key on a VM started with NopeCHA goes on to the browser"
+check grep -qF 'could not open the NopeCHA setup page' "$out"
+echo captcha-assist >"$state/extension"
+echo fake-key-789 | ./browser-vm nopecha-key >"$out" 2>&1 && rc=0 || rc=$?
+desc="nopecha-key on a VM running Captcha Assist exits 1, names captcha-assist-key and never echoes the key"
+check test "$rc" -eq 1
+check grep -qF 'use `captcha-assist-key`' "$out"
+check test "$(grep -c 'fake-key-789' "$out")" -eq 0
+echo nopecha >"$state/extension"
+./browser-vm captcha-assist-key --check >"$out" 2>&1 && rc=0 || rc=$?
+desc="captcha-assist-key on a VM running NopeCHA exits 1 and names nopecha-key"
+check test "$rc" -eq 1
+check grep -qF 'use `nopecha-key`' "$out"
+rm -f "$state/extension"
 
 ./browser-vm vpn clear >"$out" 2>&1 && rc=0 || rc=$?
 desc="vpn clear removes the stored config"
