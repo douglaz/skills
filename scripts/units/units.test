@@ -642,19 +642,36 @@ rm -f "$WORK/cur"; ln -s "$FIX/lane/sub" "$WORK/cur"
 (cd "$WORK/cur" && timeout 60 "$HERE/review.sh" "$FIX/lane" ../i4/review-brief.md "$FIX/lane/review" sym neon) > "$FIX/review.out" 2>&1; rc=$?
 check "a brief reached through a symlink and .. still finds its lane, without hanging" \
   '[ "$rc" = 0 ] && [ "$(grep -c -- "--add-dir $FIX/lane/review --settings $FIX/lane/review/neon" "$FIX/runs")" = 2 ]' "rc $rc: $(cat "$FIX/review.out")"
-# The stubs without agy, then PATH without any folder that has one (agy may be installed here).
-mkdir -p "$WORK/noagy"
-for f in "$WORK/bin"/*; do [ "${f##*/}" = agy ] || ln -s "$f" "$WORK/noagy/"; done
-NOAGY=$(IFS=:; for d in $PATH; do [ -x "$d/agy" ] || printf '%s:' "$d"; done)
+# Hide only the optional executable. A profile bin directory can also provide the test runtime.
+IFS=: read -r -a path_dirs <<< "$PATH"
+noagy_dirs=()
+for d in "${path_dirs[@]}"; do
+  if [ -x "${d:-.}/agy" ]; then
+    d=$(cd -- "${d:-.}" && pwd) || exit 1
+    filtered=$(mktemp -d "$WORK/noagy.XXXXXX") || exit 1
+    executables=()
+    for f in "$d"/*; do
+      if [ "${f##*/}" != agy ] && [ -f "$f" ] && [ -x "$f" ]; then
+        executables+=("$f")
+      fi
+    done
+    if [ "${#executables[@]}" -gt 0 ]; then
+      ln -s -t "$filtered" -- "${executables[@]}" || exit 1
+    fi
+    d=$filtered
+  fi
+  noagy_dirs+=("$d")
+done
+NOAGY=$(IFS=:; printf '%s' "${noagy_dirs[*]}")
 new_fix
 echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
-env PATH="$WORK/noagy:${NOAGY%:}" FASTLANE_SEATS="opus sol neon" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
+env PATH="$NOAGY" FASTLANE_SEATS="opus sol neon" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
 check "without agy on PATH neon is a missing seat: reported, never launched or waited on" \
   '[ "$rc" = 0 ] && grep -qx "neon missing: executable unavailable" "$FIX/lane/review/neon-missing" && [ ! -e "$FIX/lane/review/neon" ] &&
    [ ! -e "$FIX/lane/review/neon-probe" ] && [ "$(wc -l < "$FIX/runs")" = 2 ] && [ "$(wc -l < "$FIX/lane/waits")" = 2 ]' "rc $rc: $(cat "$FIX/review.out")"
 new_fix
 echo good > "$FIX/probe-mode"; echo brief > "$FIX/lane/brief.md"
-env PATH="$WORK/noagy:${NOAGY%:}" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
+env PATH="$NOAGY" "$HERE/review.sh" "$FIX/lane" "$FIX/lane/brief.md" "$FIX/lane/review" panel > "$FIX/review.out" 2>&1; rc=$?
 check "a default review without agy seats opus, sol and grok without reporting neon missing" \
   '[ "$rc" = 0 ] && [ ! -e "$FIX/lane/review/neon-missing" ] && [ ! -e "$FIX/lane/review/neon" ] && [ ! -e "$FIX/lane/review/neon-probe" ] &&
    [ "$(wc -l < "$FIX/runs")" = 4 ] && [ "$(wc -l < "$FIX/lane/waits")" = 3 ] && [ -f "$FIX/lane/review/grok/unit" ] && ! grep -q "^neon missing:" "$FIX/review.out"' "rc $rc: $(cat "$FIX/review.out")"
@@ -969,7 +986,7 @@ check "FASTLANE_SEATS with neon seats it in a decision panel too" \
 new_fix
 echo good > "$FIX/probe-mode"
 mkdir "$FIX/question"; echo 'Ship A or B?' > "$FIX/question/question.md"; printf 'A\nB\n' > "$FIX/question/options"
-env PATH="$WORK/noagy:${NOAGY%:}" "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" "$FIX/lane/decision" gone > "$FIX/decision.out" 2>&1; rc=$?
+env PATH="$NOAGY" "$HERE/decision-panel.py" launch "$FIX/lane" "$FIX/question" "$FIX/lane/decision" gone > "$FIX/decision.out" 2>&1; rc=$?
 check "a default decision panel with agy missing records neon missing and still launches" \
   '[ "$rc" = 0 ] && [ -s "$FIX/lane/decision/neon-missing" ] && [ ! -e "$FIX/lane/decision/neon" ] && [ -f "$FIX/lane/decision/launch-complete" ]' "rc $rc: $(cat "$FIX/decision.out")"
 
