@@ -93,13 +93,28 @@ check node --check captcha-assist-key.mjs
 desc="captcha-assist-key refuses a legacy VM without an extension record"
 check test "$rc" -eq 1
 check grep -qF 'use `nopecha-key`' "$out"
-for bad in '' 'unknown' $'captcha-assist\nnopecha' 'captcha-assist'; do
+for bad in '' $'unknown\n' $'captcha-assist\n/a/checkout\n' 'captcha-assist'; do
   printf '%s' "$bad" >"$state/extension"
   remaining=$({ ./browser-vm captcha-assist-key >"$out" 2>&1 || cat; } <<< 'unread input')
   desc="a malformed extension record is rejected before reading stdin"
   check test "$remaining" = 'unread input'
   check grep -qF 'extension record is invalid' "$out"
 done
+printf 'old-checkout\n' >"$state/extension"
+./browser-vm captcha-assist-key --check >"$out" 2>&1 && rc=0 || rc=$?
+desc="a bare checkout record gives restart instructions"
+check test "$rc" -eq 1
+check grep -qF 'Run `down`, then `up`' "$out"
+if (( EUID != 0 )); then
+  for mode in 600 300; do
+    chmod "$mode" "$state"
+    remaining=$({ ./browser-vm nopecha-key >"$out" 2>&1 || cat; } <<< 'unread input')
+    chmod 700 "$state"
+    desc="state directory with mode $mode refuses access before reading stdin"
+    check test "$remaining" = 'unread input'
+    check grep -qF 'cannot access the VM state directory' "$out"
+  done
+fi
 : >"$state/extension-starting"
 remaining=$({ ./browser-vm nopecha-key >"$out" 2>&1 || cat; } <<< 'unread input')
 desc="an interrupted launch supersedes a previous extension record for key handling"
@@ -114,6 +129,30 @@ remaining=$(
 desc="a startup lock blocks a key command before it reads stdin"
 check test "$remaining" = 'unread input'
 check grep -qF "the VM's state is busy" "$out"
+(
+  exec 8<"$state"
+  flock -x 8
+  timeout 8 ./browser-vm down
+) >"$out" 2>&1 && rc=0 || rc=$?
+desc="down reports a busy instance within the lock wait limit"
+check test "$rc" -eq 1
+check grep -qF "the VM's state is busy" "$out"
+printf 'nopecha\n' >"$state/extension"
+(
+  read() {
+    # Simulate startup publishing a different selection as the import reads stdin.
+    if [[ ${*: -1} == key ]]; then
+      flock -xn "$BROWSER_VM_STATE" sh -c 'echo captcha-assist >"$BROWSER_VM_STATE/extension"' || return 1
+    fi
+    builtin read "$@"
+  }
+  export -f read
+  ./browser-vm nopecha-key
+) >"$out" 2>&1 <<< 'fake-input' && rc=0 || rc=$?
+desc="import leaves the lock free during stdin and refuses a changed selection"
+check test "$rc" -eq 1
+check test "$(cat "$state/extension")" = captcha-assist
+check grep -qF 'use `captcha-assist-key`' "$out"
 printf 'captcha-assist\n' >"$state/extension"
 echo | ./browser-vm captcha-assist-key >"$out" 2>&1 && rc=0 || rc=$?
 desc="captcha-assist-key with an empty stdin exits 1 before touching the browser"
@@ -186,15 +225,22 @@ check grep -qx 'configured: yes' "$out"
 # browser answers, but its tunnel unit is not running, as when the config never reached it.
 stub=$(mktemp -d); mkdir -p "$stub/vm/bin"; : >"$stub/vm/bin/run-browser-vm-vm"
 printf '#!/bin/sh
+printf "%%s|%%s|%%s\\n" "${GIT_SSH_COMMAND:-}" "${GIT_TERMINAL_PROMPT:-}" "${SSH_ASKPASS_REQUIRE:-}" >"%s/git-env"
 if [ "${BROWSER_VM_TEST_FAIL_BUILD:-}" = 1 ]; then
   echo "stub: build failed" >&2
   exit 1
 fi
 echo %s/vm
-' "$stub" >"$stub/nix"
+' "$stub" "$stub" >"$stub/nix"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/run"\ntouch "%s/running"\n' "$stub" "$stub" >"$stub/systemd-run"
 printf '#!/bin/sh\ncase "$*" in *is-active*) test -e %s/running ;; *stop*) rm -f %s/running ;; esac\n' "$stub" "$stub" >"$stub/systemctl"
-printf '#!/bin/sh\nread -r line || true\ncase "$*" in *"is-active --quiet vm-vpn"*|*is-failed*|*"-O check"*) exit 1 ;; esac\nexit 0\n' >"$stub/ssh"
+printf '#!/bin/sh
+read -r line || true
+case "$*" in
+  *"is-active --quiet vm-vpn"*|*is-failed*|*"-O check"*) exit 1 ;;
+  *"systemctl show"*"RuntimeDirectory"*) echo "${BROWSER_VM_TEST_RUNTIME_DIR:-}" ;;
+esac
+' >"$stub/ssh"
 chmod +x "$stub"/nix "$stub"/systemd-run "$stub"/systemctl "$stub"/ssh
 
 stubbed_up() (
@@ -243,16 +289,24 @@ desc="up refuses a BROWSER_VM_EXTENSION that is not a checkout of the extension,
 check test "$rc" -eq 1
 check grep -qF 'the Captcha Assist checkout needs a src directory' "$out"
 check test ! -e "$state/flake"
-stubbed_up >"$out" 2>&1 || true
+stubbed_up -u GIT_SSH_COMMAND >"$out" 2>&1 || true
 desc="up without the switch loads the pinned Captcha Assist build and stages no checkout"
 check test "$(cat "$state/flake/extension")" = captcha-assist
 check test ! -e "$state/flake/captcha-assist"
 check test "$(cat "$state/extension")" = captcha-assist
-stubbed_up BROWSER_VM_TEST_FAIL_BUILD=1 >/dev/null 2>"$out" && rc=0 || rc=$?
-desc="a failed default build exits 1 and prints the NopeCHA fallback hint on stderr"
+desc="the pinned build disables SSH and Git prompts"
+check test "$(cat "$stub/git-env")" = 'ssh -o BatchMode=yes|0|never'
+stubbed_up BROWSER_VM_TEST_FAIL_BUILD=1 'GIT_SSH_COMMAND=ssh -F custom.conf' >/dev/null 2>"$out" && rc=0 || rc=$?
+desc="a failed default build preserves the caller's SSH command and prints the fallback"
 check test "$rc" -eq 1
 check grep -qF 'stub: build failed' "$out"
 check grep -qF 'set BROWSER_VM_EXTENSION=nopecha' "$out"
+check test "$(cat "$stub/git-env")" = 'ssh -F custom.conf|0|never'
+stubbed_up BROWSER_VM_EXTENSION=nopecha BROWSER_VM_TEST_FAIL_BUILD=1 >/dev/null 2>"$out" && rc=0 || rc=$?
+desc="a failed NopeCHA build exits 1 without the default build's fallback hint"
+check test "$rc" -eq 1
+check grep -qF 'stub: build failed' "$out"
+check test "$(grep -cF 'set BROWSER_VM_EXTENSION=nopecha' "$out")" -eq 0
 stubbed_up BROWSER_VM_EXTENSION=nopecha >"$out" 2>&1 || true
 desc="up with BROWSER_VM_EXTENSION=nopecha builds the NopeCHA VM"
 check test "$(cat "$state/flake/extension")" = nopecha
@@ -269,12 +323,17 @@ mkdir "$state/degraded"
 printf 'nopecha\n' >"$state/degraded/extension"
 printf '#!/bin/sh\nexit 0\n' >"$stub/curl"
 chmod +x "$stub/curl"
-stubbed_up BROWSER_VM_STATE="$state/degraded" >"$out" 2>&1 && rc=0 || rc=$?
+stubbed_up BROWSER_VM_STATE="$state/degraded" BROWSER_VM_TEST_RUNTIME_DIR=chromium-cdp >"$out" 2>&1 && rc=0 || rc=$?
 desc="a restart reports the extension change and exits unsuccessfully if extensions are disabled"
 check test "$rc" -eq 1
-check grep -qF 'Each extension keeps its own key.' "$out"
+check grep -qF 'captcha-assist-key --check' "$out"
 check grep -qF 'Chromium started with extensions disabled' "$out"
 check test "$(cat "$state/degraded/extension")" = captcha-assist
+printf '/old/checkout\n' >"$state/degraded/extension"
+stubbed_up BROWSER_VM_STATE="$state/degraded" BROWSER_VM_TEST_RUNTIME_DIR= >"$out" 2>&1 && rc=0 || rc=$?
+desc="up accepts a running Captcha Assist guest predating the readiness marker"
+check test "$rc" -eq 0
+check grep -qF 'browser-vm: up.' "$out"
 
 # The browser driver can report a dialog containing the setup URL on stderr.
 cat >"$stub/node" <<'SH'

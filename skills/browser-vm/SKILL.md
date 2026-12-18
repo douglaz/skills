@@ -52,10 +52,11 @@ The default build needs noninteractive SSH read access to the private Captcha
 Assist repository. If you lack access, set `BROWSER_VM_EXTENSION=nopecha` on
 every `up`. After the VM starts, pipe the NopeCHA API key to `$B nopecha-key`
 on stdin. A restart that changes extensions reports the switch. Each extension
-keeps its own key.
+stores its key separately. After a switch, run `captcha-assist-key --check` or
+`nopecha-key --check` for the selected extension.
 
 ```bash
-$B status || $B up
+$B up
 ```
 
 `up` is idempotent. It builds the VM if needed, starts it as a capped
@@ -65,7 +66,7 @@ sets `MemoryMax=6G` by default (`BROWSER_VM_MEM` overrides it), `MemorySwapMax=0
 first ever run downloads Chromium and builds a store image, which can take
 several minutes. Once those are cached, a start takes about half a minute.
 It needs `nix`, KVM (`/dev/kvm`), `systemd-run --user`, `ssh`, `curl`, `flock`
-and Node 22 or newer.
+and Node 22 or newer. The pinned Captcha Assist build also needs `setsid`.
 
 Leave the VM running when you finish: the next task starts instantly and the
 logins stay warm. Run `$B down` only if the user asks or the machine is short
@@ -210,9 +211,9 @@ that instruction wins.
 ### NopeCHA instead, or a Captcha Assist checkout
 
 `BROWSER_VM_EXTENSION` chooses the extension when `up` starts the VM. If
-Captcha Assist preparation fails, Chromium starts with extensions disabled.
-`up` reports the degraded startup and the guest's `chromium-cdp` journal
-records the preparation failure.
+Captcha Assist preparation fails, `up` exits 1 and leaves Chromium available
+with extensions disabled. The guest’s `chromium-cdp` journal records the
+preparation failure.
 
 - unset, empty or `captcha-assist`: the Captcha Assist build pinned in
   `vm/flake.lock` (the default). It is fetched over SSH from the private

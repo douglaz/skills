@@ -1,6 +1,6 @@
 {
   "skill_name": "browser-vm",
-  "_note": "These need a machine with nix, KVM, flock and systemd-run --user, and network access. The default build requires noninteractive SSH read access to its private repository. Eval 2 needs a human for the emailed code; run it attended.",
+  "_note": "These need a machine with nix, KVM, flock and systemd-run --user, and network access. The default build needs setsid and noninteractive SSH read access to its private repository. If you lack access, set `BROWSER_VM_EXTENSION=nopecha` on every `up`. Eval 2 needs a human for the emailed code; run it attended.",
   "evals": [
     {
       "id": 1,

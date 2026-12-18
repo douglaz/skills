@@ -162,7 +162,8 @@ its private source repository. If you lack access, set
 `BROWSER_VM_EXTENSION=nopecha` on every `up`. Once the VM starts, pipe the
 NopeCHA API key to `browser-vm nopecha-key` on stdin. Captcha Assist takes the
 key through `captcha-assist-key` on stdin. A restart that switches extensions
-reports the change. Each extension keeps its own key.
+reports the change. Each extension stores its key separately. After a switch,
+run `captcha-assist-key --check` or `nopecha-key --check` for the selected extension.
 `isolation-check` prints what the guest can and cannot reach.
 Optionally, `vpn set` takes a WireGuard config on stdin and the guest then
 sends all its traffic through that tunnel, staying offline if the tunnel
@@ -473,8 +474,8 @@ directories created by `--migrate-existing`.
   bundled copy) for `copa-booking`; `node` is also needed by `./check.sh`,
   which runs `copa-booking`'s offline test
 - `nix` with flakes, KVM (`/dev/kvm`), `systemd-run --user`, `ssh`, `curl`,
-  `flock` and `node` 22 or newer for `browser-vm`; its offline test in
-  `./check.sh` also needs `flock`
+  `flock` and `node` 22 or newer for `browser-vm`, plus `setsid` for the pinned
+  Captcha Assist build. Its offline test in `./check.sh` needs `flock` and `setsid`
 - `python3`, poppler's `pdftohtml`, `pdftoppm` and `pdftotext`, and calibre's
   `ebook-convert` for `pdf-to-kindle-epub`; ImageMagick's `magick` is optional
   and shrinks images. Its offline test in `./check.sh` needs only `python3`

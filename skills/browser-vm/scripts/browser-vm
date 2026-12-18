@@ -47,29 +47,30 @@ die() { echo "browser-vm: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "needs \`$1\` on PATH"; }
 lock_instance() {
   need flock
-  mkdir -p -m 700 "$STATE"
-  exec 9<"$STATE"
+  mkdir -p -m 700 "$STATE" &&
+    [[ -r "$STATE" && -x "$STATE" ]] &&
+    exec 9<"$STATE" || die "cannot access the VM state directory: $STATE"
   flock "$@" 9 || die "the VM's state is busy"
 }
 
 # Older VMs ran NopeCHA before startup recorded the selection.
 loaded_extension() {
   local record=$STATE/extension saved=
+  local invalid="the VM's extension record is invalid. Run \`down\`, then \`up\` with the intended BROWSER_VM_EXTENSION"
   if [[ ! -e "$record" && ! -L "$record" ]]; then
     echo nopecha
     return
   fi
   # Read through EOF. Finding a NUL, or failing to read, invalidates the record.
   [[ -f "$record" && ! -L "$record" && -r "$record" ]] &&
-    ! IFS= read -r -d '' saved <"$record" ||
-    die "the VM's extension record is invalid"
-  [[ "$saved" == *$'\n' ]] || die "the VM's extension record is invalid"
+    ! IFS= read -r -d '' saved <"$record" || die "$invalid"
+  [[ "$saved" == *$'\n' ]] || die "$invalid"
   saved=${saved%$'\n'}
-  [[ "$saved" != *$'\n'* ]] || die "the VM's extension record is invalid"
+  [[ "$saved" != *$'\n'* ]] || die "$invalid"
   case "$saved" in
     # The first version recorded checkout paths as supplied, including relative paths.
     nopecha | captcha-assist | */*) printf '%s\n' "$saved" ;;
-    *) die "the VM's extension record is invalid" ;;
+    *) die "$invalid" ;;
   esac
 }
 
@@ -120,7 +121,7 @@ cmd_up() {
   esac
   need nix; need ssh; need ssh-keygen; need systemd-run; need curl; need node
   [ -w /dev/kvm ] || die "/dev/kvm is not writable: the VM needs KVM"
-  lock_instance -x
+  lock_instance -x -w 5
   chmod 700 "$STATE"
   [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C browser-vm -f "$KEY"
 
@@ -145,7 +146,10 @@ cmd_up() {
     echo "browser-vm: building the VM (first build downloads Chromium)..." >&2
     local -a build=(nix)
     if [ "$EXTENSION" = captcha-assist ]; then
-      build=(env 'GIT_SSH_COMMAND=ssh -o BatchMode=yes' GIT_TERMINAL_PROMPT=0 nix)
+      need setsid
+      # Detach from the terminal and suppress askpass even for a caller-supplied SSH command.
+      build=(setsid --wait env "GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}"
+        GIT_TERMINAL_PROMPT=0 SSH_ASKPASS_REQUIRE=never nix)
     fi
     vm=$("${build[@]}" --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
       "path:$STATE/flake" 2>"$STATE/build.err") || {
@@ -181,9 +185,9 @@ cmd_up() {
     if [ -n "$previous" ]; then
       case "$previous:$kind" in
         nopecha:captcha-assist)
-          echo "browser-vm: the extension changed from NopeCHA to Captcha Assist. Each extension keeps its own key." >&2 ;;
+          echo 'browser-vm: the extension changed from NopeCHA to Captcha Assist. Each extension stores its key separately. Run `captcha-assist-key --check` to check the selected key.' >&2 ;;
         captcha-assist:nopecha | */*:nopecha)
-          echo "browser-vm: the extension changed from Captcha Assist to NopeCHA. Each extension keeps its own key." >&2 ;;
+          echo 'browser-vm: the extension changed from Captcha Assist to NopeCHA. Each extension stores its key separately. Run `nopecha-key --check` to check the selected key.' >&2 ;;
       esac
     fi
     mv -fT -- "$pending" "$STATE/extension"
@@ -218,10 +222,18 @@ cmd_up() {
   open_tunnel
   cdp_up || die "tunnel opened but CDP does not answer on 127.0.0.1:$CDP_PORT"
   if [ "$loaded" != nopecha ]; then
-    preparation=$(guest 'if test -d /run/chromium-cdp/captcha-assist-ready; then echo ready; fi') ||
+    # Older guests did not configure a runtime directory for the readiness marker.
+    preparation=$(guest 'if test -d /run/chromium-cdp/captcha-assist-ready; then
+      echo ready
+    else
+      systemctl show --property=RuntimeDirectory --value chromium-cdp
+    fi') ||
       die "CDP is available, but the extension preparation status could not be checked"
-    [ "$preparation" = ready ] ||
-      die "CDP is available, but Chromium started with extensions disabled; see the guest's chromium-cdp journal"
+    case "$preparation" in
+      ready | '') ;;
+      chromium-cdp) die "CDP is available, but Chromium started with extensions disabled. See the guest's chromium-cdp journal." ;;
+      *) die "CDP is available, but the extension preparation status could not be checked" ;;
+    esac
   fi
   echo "browser-vm: up. CDP at http://127.0.0.1:$CDP_PORT (state: $STATE)"
 }
@@ -317,10 +329,9 @@ cmd_reset_profile() {
 }
 
 cmd_nopecha_key() {
-  local key out
+  local key=$1 out
+  shift
   case "${1:-}" in --check|--credit) exec node "$SELF_DIR/nopecha-status.mjs" "$1" ;; esac
-  IFS= read -r key || true
-  [ -n "$key" ] || die "nopecha-key reads the key from stdin, e.g.  <password-manager get command> | browser-vm nopecha-key"
   # The key travels in the URL fragment, handed to the driver through the environment so it
   # never appears in a process list. The tab is closed on every exit path: left open, its URL
   # would still hold the key.
@@ -336,10 +347,8 @@ cmd_nopecha_key() {
   esac
 }
 
-cmd_extension_key() {
+require_key_extension() {
   local command=$1 loaded
-  shift
-  lock_instance -sn
   require_completed_start
   loaded=$(loaded_extension)
   case "$command:$loaded" in
@@ -349,15 +358,30 @@ cmd_extension_key() {
     nopecha-key:*)
       die 'this VM runs Captcha Assist: use `captcha-assist-key`, or run `down` then `up` with BROWSER_VM_EXTENSION=nopecha' ;;
   esac
+}
+
+cmd_extension_key() {
+  local command=$1 key=
+  shift
+  lock_instance -sn
+  require_key_extension "$command"
   case "$#:$*" in
     0: | 1:--check | 1:--credit) ;;
     *) die "usage: browser-vm $command [--check|--credit]; import reads the key from stdin" ;;
   esac
   need node
+  if [ "$#" -eq 0 ]; then
+    # The input producer can wait for a lifecycle command before it writes the key.
+    exec 9<&-
+    IFS= read -r key || true
+    [ -n "$key" ] || die "$command reads the key from stdin, e.g.  <password-manager get command> | browser-vm $command"
+    lock_instance -sn
+    require_key_extension "$command"
+  fi
   if [ "$command" = nopecha-key ]; then
-    cmd_nopecha_key "$@"
+    cmd_nopecha_key "$key" "$@"
   else
-    exec node "$SELF_DIR/captcha-assist-key.mjs" "$@"
+    exec node "$SELF_DIR/captcha-assist-key.mjs" "$@" <<<"$key"
   fi
 }
 
@@ -407,7 +431,7 @@ cmd_destroy() {
 
 case "${1:-}" in
   up) cmd_up ;;
-  down) lock_instance -x; cmd_down ;;
+  down) lock_instance -x -w 5; cmd_down ;;
   status) cmd_status ;;
   ssh) shift; guest "$@" ;;
   tab) shift; need node; exec node "$SELF_DIR/tab.mjs" "$@" ;;
@@ -415,7 +439,7 @@ case "${1:-}" in
   nopecha-key | captcha-assist-key) set +x; cmd_extension_key "$@" ;;
   vpn) shift; cmd_vpn "$@" ;;
   isolation-check) cmd_isolation_check ;;
-  destroy) lock_instance -x; cmd_destroy ;;
+  destroy) lock_instance -x -w 5; cmd_destroy ;;
   __ssh-options) printf '%s\n' "${SSH_OPTS[@]}" ;;   # for browser-vm.test
   -h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
