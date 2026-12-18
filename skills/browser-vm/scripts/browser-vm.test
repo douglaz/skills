@@ -12,6 +12,7 @@ out=$(mktemp); state=$(mktemp -d); trap 'rm -rf "$out" "$state"' EXIT
 # call below can reach a real VM.
 export BROWSER_VM_CDP_PORT=1 BROWSER_VM_SSH_PORT=1 BROWSER_VM_MEM=6G
 export BROWSER_VM_STATE="$state" BROWSER_VM_UNIT=browser-vm-test-none
+unset BROWSER_VM_EXTENSION
 
 desc="browser-vm parses as bash"
 check bash -n browser-vm
@@ -159,7 +160,7 @@ stub=$(mktemp -d); mkdir -p "$stub/vm/bin"; : >"$stub/vm/bin/run-browser-vm-vm"
 printf '#!/bin/sh\necho %s/vm\n' "$stub" >"$stub/nix"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/run"\ntouch "%s/running"\n' "$stub" "$stub" >"$stub/systemd-run"
 printf '#!/bin/sh\ncase "$*" in *is-active*) test -e %s/running ;; *stop*) rm -f %s/running ;; esac\n' "$stub" "$stub" >"$stub/systemctl"
-printf '#!/bin/sh\ncase "$*" in *"is-active --quiet vm-vpn"*|*is-failed*|*"-O check"*) exit 1 ;; esac\nexit 0\n' >"$stub/ssh"
+printf '#!/bin/sh\nread -r line || true\ncase "$*" in *"is-active --quiet vm-vpn"*|*is-failed*|*"-O check"*) exit 1 ;; esac\nexit 0\n' >"$stub/ssh"
 chmod +x "$stub"/nix "$stub"/systemd-run "$stub"/systemctl "$stub"/ssh
 
 stubbed_up() (
@@ -188,6 +189,12 @@ for memory in 4G 8G; do
   desc="up uses BROWSER_VM_MEM=$memory"
   check grep -Fq -- " -p MemoryMax=$memory " "$stub/run"
 done
+remaining=$({
+  stubbed_up >"$out" 2>&1 || true
+  cat
+} <<< 'next command input')
+desc="up leaves stdin for the next command"
+check test "$remaining" = 'next command input'
 
 # `up` with the extension switch: only the extension's own files reach the flake (and so the store).
 ext=$(mktemp -d); mkdir -p "$ext/src" "$ext/rules" "$ext/.git"; echo '{}' >"$ext/manifest.json"; echo private >"$ext/notes.txt"
