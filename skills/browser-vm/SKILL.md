@@ -49,8 +49,10 @@ command or write the path out.
 ## Start it
 
 The default build needs noninteractive SSH read access to the private Captcha
-Assist repository. Every `up` reads `BROWSER_VM_EXTENSION`. A restart that
-changes extensions reports the switch. Each extension keeps its own key.
+Assist repository. If you lack access, set `BROWSER_VM_EXTENSION=nopecha` on
+every `up`. After the VM starts, pipe the NopeCHA API key to `$B nopecha-key`
+on stdin. A restart that changes extensions reports the switch. Each extension
+keeps its own key.
 
 ```bash
 $B status || $B up
@@ -68,8 +70,6 @@ and Node 22 or newer.
 Leave the VM running when you finish: the next task starts instantly and the
 logins stay warm. Run `$B down` only if the user asks or the machine is short
 of memory. The disk and the browser profile survive `down`.
-
-Set `BROWSER_VM_EXTENSION=nopecha` before `up` to use the public fallback.
 
 If `up` fails, its message points to the relevant port or log.
 State lives in `~/.local/state/browser-vm` unless `BROWSER_VM_STATE` says

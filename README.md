@@ -158,11 +158,12 @@ as a memory-capped `systemd-run --user` unit and drives tabs (`open`, `text`,
 `elements`, `fill`, `click`, `wait`, `shot`); secrets go to the page over stdin,
 piped from the user's password manager. Logins persist in the VM's profile.
 The default Captcha Assist build requires noninteractive SSH read access to
-its private source repository and takes the NopeCHA API key through
-`captcha-assist-key` on stdin. A restart that switches extensions reports
-the change. Each extension keeps its own key.
-For the public fallback, set `BROWSER_VM_EXTENSION=nopecha` before `up` and use
-`nopecha-key`. `isolation-check` prints what the guest can and cannot reach.
+its private source repository. If you lack access, set
+`BROWSER_VM_EXTENSION=nopecha` on every `up`. Once the VM starts, pipe the
+NopeCHA API key to `browser-vm nopecha-key` on stdin. Captcha Assist takes the
+key through `captcha-assist-key` on stdin. A restart that switches extensions
+reports the change. Each extension keeps its own key.
+`isolation-check` prints what the guest can and cannot reach.
 Optionally, `vpn set` takes a WireGuard config on stdin and the guest then
 sends all its traffic through that tunnel, staying offline if the tunnel
 cannot be set up.

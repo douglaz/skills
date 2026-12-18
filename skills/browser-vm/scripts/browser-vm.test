@@ -185,7 +185,13 @@ check grep -qx 'configured: yes' "$out"
 # `up` with a config set, against stand-ins for nix, systemd and ssh: the "guest" boots and its
 # browser answers, but its tunnel unit is not running, as when the config never reached it.
 stub=$(mktemp -d); mkdir -p "$stub/vm/bin"; : >"$stub/vm/bin/run-browser-vm-vm"
-printf '#!/bin/sh\necho %s/vm\n' "$stub" >"$stub/nix"
+printf '#!/bin/sh
+if [ "${BROWSER_VM_TEST_FAIL_BUILD:-}" = 1 ]; then
+  echo "stub: build failed" >&2
+  exit 1
+fi
+echo %s/vm
+' "$stub" >"$stub/nix"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/run"\ntouch "%s/running"\n' "$stub" "$stub" >"$stub/systemd-run"
 printf '#!/bin/sh\ncase "$*" in *is-active*) test -e %s/running ;; *stop*) rm -f %s/running ;; esac\n' "$stub" "$stub" >"$stub/systemctl"
 printf '#!/bin/sh\nread -r line || true\ncase "$*" in *"is-active --quiet vm-vpn"*|*is-failed*|*"-O check"*) exit 1 ;; esac\nexit 0\n' >"$stub/ssh"
@@ -242,6 +248,11 @@ desc="up without the switch loads the pinned Captcha Assist build and stages no 
 check test "$(cat "$state/flake/extension")" = captcha-assist
 check test ! -e "$state/flake/captcha-assist"
 check test "$(cat "$state/extension")" = captcha-assist
+stubbed_up BROWSER_VM_TEST_FAIL_BUILD=1 >/dev/null 2>"$out" && rc=0 || rc=$?
+desc="a failed default build exits 1 and prints the NopeCHA fallback hint on stderr"
+check test "$rc" -eq 1
+check grep -qF 'stub: build failed' "$out"
+check grep -qF 'set BROWSER_VM_EXTENSION=nopecha' "$out"
 stubbed_up BROWSER_VM_EXTENSION=nopecha >"$out" 2>&1 || true
 desc="up with BROWSER_VM_EXTENSION=nopecha builds the NopeCHA VM"
 check test "$(cat "$state/flake/extension")" = nopecha
