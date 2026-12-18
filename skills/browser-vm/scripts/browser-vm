@@ -178,7 +178,7 @@ cmd_up() {
       "path:$attempt/flake" >"$attempt/build.out" 2>"$attempt/build.err" || {
       local status=$?
       # A signaled build may have left work running in this directory.
-      if (( status < 128 )); then rm -rf -- "$attempt/flake"; fi
+      if (( status < 128 )); then rm -rf -- "$attempt/flake" || true; fi
       tail -20 "$attempt/build.err" >&2
       if [ "$EXTENSION" = captcha-assist ]; then
         echo "browser-vm: the default extension, Captcha Assist, is fetched over SSH from a private repository; without access to it, set BROWSER_VM_EXTENSION=nopecha" >&2
