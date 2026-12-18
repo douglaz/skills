@@ -27,8 +27,9 @@ let
   # they reach the guest in its store, like NopeCHA. Two additions to the
   # manifest. The fixed public key gives the extension the same id, and so the
   # same stored settings, whatever the files are. The last part of the version
-  # comes from the files, so the browser sees every change as an update and
-  # never keeps running an old background worker.
+  # comes from the files, so a run can tell which build it measured. A new
+  # version alone does not make the browser load the new background worker:
+  # see the browser's start below.
   captchaAssistDir = ./captcha-assist;
   captchaAssistKey = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1lHIHzMBLGmuA4CsRH7a8h4Pp8AklaeTN9QcSgkRbpJ5yD+ieVRxBeG8w7qcRezLflLJ4QeyacLUOWlPYejQXo5ERMjiwXSI+w3dP7bO6rMv77I0UxxpG5Gc5bYhVaRHi8xZb9M288BAs4ofwqnXHgFKjZrK8BokqftUAIMM3FpSbt39wT6rIcQl91dmNHvuerXsLktx1gIdqtm/Fyto+g4/VPjCVYNMLjhuEmVcQb+QfyT3t2Qw2RN2axQA3SvroncEYq3hgaq2IrGctxlBMCcMERy2XZoGribBQhaGhsDHe1/9dcaj1evVx0JXtM4DueTy1sZzzaeMqj0nZbO72wIDAQAB";
   captchaAssistSrc = builtins.path {
@@ -51,7 +52,19 @@ let
   # anything changed in that copy lasts only until the next start.
   useCaptchaAssist = builtins.pathExists captchaAssistDir;
   captchaAssistCopy = "/home/browser/captcha-assist";
-  extension = if useCaptchaAssist then captchaAssistCopy else nopecha;
+  captchaAssistBuild = "${profileDir}/captcha-assist-build";
+  profileDefault = "${profileDir}/Default";
+  workerStore = "${profileDefault}/Service Worker";
+  workerBuild = "${workerStore}/captcha-assist-build";
+  checkCaptchaAssistBuild = ''
+    captcha_assist_current() {
+      marker="${captchaAssistBuild}"
+      if [ -e "${workerBuild}" ]; then marker="${workerBuild}"; fi
+      [ "$(${pkgs.coreutils}/bin/cat "$marker" 2>/dev/null)" = "${captchaAssist}" ]
+    }
+  '';
+  # The extension ID derived from the fixed manifest public key.
+  captchaAssistId = "lhglmaeagpllegljklgnnjjfjfphiail";
 
   # Destinations the guest must never open a connection to: the host itself
   # (10.0.2.2 is the host's loopback under QEMU user networking), private
@@ -262,33 +275,68 @@ in
       Restart = "always";
       RestartSec = 3;
       MemoryMax = "3G";
-      # `browser-vm reset-profile` drops the marker and kills the browser;
-      # the profile is wiped here, while nothing has it open.
+      # `browser-vm reset-profile` writes a reset request and stops Chromium.
+      # The pre-start script wipes the profile before Chromium opens it again.
       ExecStartPre = pkgs.writeShellScript "chromium-cdp-pre" (''
+        set -e
         if [ -e ${resetMarker} ]; then
           ${pkgs.coreutils}/bin/rm -rf ${profileDir}
           ${pkgs.coreutils}/bin/rm -f ${resetMarker}
         fi
       ''
-      + lib.optionalString useCaptchaAssist ''
-        ${pkgs.coreutils}/bin/rm -rf ${captchaAssistCopy}
-        ${pkgs.coreutils}/bin/cp -r ${captchaAssist} ${captchaAssistCopy}
-        ${pkgs.coreutils}/bin/chmod -R u+w ${captchaAssistCopy}
-      '');
-      ExecStart = lib.concatStringsSep " " [
-        "${pkgs.xvfb-run}/bin/xvfb-run -a -s '-screen 0 1366x900x24'"
-        "${pkgs.chromium}/bin/chromium"
-        "--user-data-dir=${profileDir}"
-        "--remote-debugging-address=127.0.0.1"
-        "--remote-debugging-port=${toString cdpPort}"
-        "--remote-allow-origins=*"
-        "--load-extension=${extension}"
-        "--disable-features=DisableLoadExtensionCommandLineSwitch"
-        "--no-first-run"
-        "--no-default-browser-check"
-        "--window-size=1366,900"
-        "about:blank"
-      ];
+      + lib.optionalString useCaptchaAssist (checkCaptchaAssistBuild + ''
+        sweep_captcha_assist_refresh() {
+          if [ -d "${profileDefault}" ]; then
+            # Make any earlier exchange durable before removing its old store.
+            ${pkgs.coreutils}/bin/sync "${profileDefault}" &&
+              ${pkgs.coreutils}/bin/rm -rf "${profileDefault}"/.captcha-assist-refresh-*
+          fi
+        }
+        stage_captcha_assist() {
+          ${pkgs.coreutils}/bin/rm -rf ${captchaAssistCopy} &&
+            ${pkgs.coreutils}/bin/cp -r ${captchaAssist} ${captchaAssistCopy} &&
+            ${pkgs.coreutils}/bin/chmod -R u+w ${captchaAssistCopy}
+        }
+        # Chromium can keep a stale background worker across unpacked builds.
+        prepare_captcha_assist_build() (
+          if [ -d "${workerStore}" ]; then
+            ${pkgs.nodejs}/bin/node ${./clear-extension-worker.mjs} ${pkgs.chromium}/bin/chromium \
+              ${pkgs.coreutils}/bin/mv ${profileDir} ${captchaAssistId} "${captchaAssist}"
+          else
+            ${pkgs.coreutils}/bin/mkdir -p ${profileDir} &&
+              pending="$(${pkgs.coreutils}/bin/mktemp "${captchaAssistBuild}.XXXXXX")" || exit 1
+            trap '${pkgs.coreutils}/bin/rm -f "$pending"' EXIT
+            echo "${captchaAssist}" > "$pending" &&
+              ${pkgs.coreutils}/bin/mv -T "$pending" "${captchaAssistBuild}"
+          fi
+        )
+        if sweep_captcha_assist_refresh && stage_captcha_assist &&
+           (captcha_assist_current || prepare_captcha_assist_build) &&
+           ${pkgs.coreutils}/bin/mkdir "$RUNTIME_DIRECTORY/captcha-assist-ready"; then
+          exit 0
+        fi
+        echo "Captcha Assist preparation failed. Starting Chromium with extensions disabled. Run browser-vm down, then up, to retry, or run browser-vm reset-profile." >&2
+      ''));
+      RuntimeDirectory = lib.mkIf useCaptchaAssist "chromium-cdp";
+      ExecStart = pkgs.writeShellScript "chromium-cdp-start" (
+        (if useCaptchaAssist then ''
+          if [ -d "$RUNTIME_DIRECTORY/captcha-assist-ready" ]; then
+            extensionFlag="--load-extension=${captchaAssistCopy}"
+          else
+            extensionFlag="--disable-extensions"
+          fi
+        '' else ''
+          extensionFlag="--load-extension=${nopecha}"
+        '') + ''
+          exec ${pkgs.xvfb-run}/bin/xvfb-run -a -s '-screen 0 1366x900x24' \
+            ${pkgs.chromium}/bin/chromium \
+            --user-data-dir=${profileDir} \
+            --remote-debugging-address=127.0.0.1 \
+            --remote-debugging-port=${toString cdpPort} \
+            '--remote-allow-origins=*' "$extensionFlag" \
+            --disable-features=DisableLoadExtensionCommandLineSwitch \
+            --no-first-run --no-default-browser-check --window-size=1366,900 about:blank
+        '');
     };
   };
 

@@ -220,6 +220,85 @@ desc="vpn clear removes the stored config"
 check test "$rc" -eq 0
 check test ! -e "$state/vpn/wg.conf"
 
+desc="VM startup stages the extension worker maintenance script"
+check cmp ../vm/clear-extension-worker.mjs "$state/flake/clear-extension-worker.mjs"
+desc="the extension worker maintenance script parses as JavaScript"
+check node --check ../vm/clear-extension-worker.mjs
+desc="worker maintenance uses the extension id derived from the manifest"
+check grep -qF "captchaAssistId = \"$id\";" ../vm/configuration.nix
+desc="pre-start records Captcha Assist readiness with a single directory creation"
+check grep -qF 'bin/mkdir "$RUNTIME_DIRECTORY/captcha-assist-ready"; then' ../vm/configuration.nix
+desc="Chromium requires a readiness directory to load Captcha Assist"
+check grep -qF '[ -d "$RUNTIME_DIRECTORY/captcha-assist-ready" ]; then' ../vm/configuration.nix
+
+stubbed_reset() (
+  mkdir -p "$state/guest" "$state/tabs"
+  ssh() { HOME="$BROWSER_VM_STATE/guest" bash -c "${@: -1}"; }
+  systemctl() {
+    if [ -f "$HOME/pre-start-done" ]; then echo 1234; else echo 0; fi
+  }
+  sleep() {
+    if [ -e "$HOME/reset-profile" ]; then
+      touch "$HOME/pre-start-done"
+    else
+      touch "$HOME/cdp-ready"
+    fi
+  }
+  kill() {
+    printf '%s\n' "$1" >>"$HOME/signals"
+    [ "$1" = 1234 ] && rm "$HOME/reset-profile"
+  }
+  curl() {
+    [ ! -e "$HOME/reset-profile" ] && [ -f "$HOME/cdp-ready" ] &&
+      [ -d "$BROWSER_VM_STATE/tabs" ]
+  }
+  export -f ssh systemctl sleep kill curl
+  ./browser-vm reset-profile
+)
+stubbed_reset >"$out" 2>&1 && rc=0 || rc=$?
+desc="reset skips PID 0 and clears host tab records after the guest reports readiness"
+check test "$rc" -eq 0
+check test "$(cat "$state/guest/signals")" = 1234
+check test -f "$state/guest/cdp-ready"
+check test ! -e "$state/tabs"
+
+profile="$state/worker-profile"
+store="$profile/Default/Service Worker"
+mkdir -p "$store"
+echo old-build >"$store/captcha-assist-build"
+cat >"$state/worker-browser" <<'EOF'
+#!/usr/bin/env node
+const { createReadStream, writeSync } = require('node:fs');
+const send = (message) => writeSync(4, JSON.stringify(message) + '\0');
+let pending = '';
+createReadStream(null, { fd: 3, encoding: 'utf8' }).on('data', (chunk) => {
+  const messages = (pending + chunk).split('\0');
+  pending = messages.pop();
+  for (const message of messages) {
+    const { id, method } = JSON.parse(message);
+    send({ id, result: method === 'Browser.getHistograms' ? { histograms: [] } : {} });
+    if (method === 'ServiceWorker.enable') {
+      send({ method: 'ServiceWorker.workerRegistrationUpdated', params: { registrations: [] } });
+    }
+    if (method === 'Browser.close') process.exit(0);
+  }
+});
+EOF
+cat >"$state/worker-exchange" <<'EOF'
+#!/usr/bin/env node
+const { renameSync } = require('node:fs');
+const [staged, live] = process.argv.slice(5);
+renameSync(live, live + '.old');
+renameSync(staged, live);
+renameSync(live + '.old', staged);
+process.exit(42);
+EOF
+chmod +x "$state/worker-browser" "$state/worker-exchange"
+desc="worker refresh accepts a completed exchange that reports failure and removes the old store"
+check node ../vm/clear-extension-worker.mjs "$state/worker-browser" "$state/worker-exchange" "$profile" "$id" new-build
+check test "$(cat "$store/captcha-assist-build")" = new-build
+check test -z "$(find "$profile/Default" -maxdepth 1 -name '.captcha-assist-refresh-*' -print)"
+
 desc="the VM config pins the extension by hash and keeps the private key out of the flake"
 check grep -qE 'sha256 = "[0-9a-f]{64}"' ../vm/configuration.nix
 check test ! -e ../vm/authorized_key.pub

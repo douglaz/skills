@@ -83,7 +83,7 @@ cmd_up() {
   if ! unit_active; then
     # The flake is copied next to the public key so the store only ever sees the public half.
     rm -rf "$STATE/flake" && mkdir -p "$STATE/flake" "$STATE/tmp"
-    cp "$SKILL_DIR"/vm/flake.nix "$SKILL_DIR"/vm/flake.lock "$SKILL_DIR"/vm/configuration.nix "$STATE/flake/"
+    cp "$SKILL_DIR"/vm/{flake.nix,flake.lock,configuration.nix,clear-extension-worker.mjs} "$STATE/flake/"
     cp "$KEY.pub" "$STATE/flake/authorized_key.pub"
     # Only what the extension is made of goes to the store, which every account on the host can read.
     if [ -n "$EXTENSION" ]; then
@@ -215,16 +215,25 @@ cmd_status() {
 }
 
 cmd_reset_profile() {
-  guest 'touch ~/reset-profile && kill "$(systemctl show -p MainPID --value chromium-cdp)"'
-  local i
-  for i in $(seq 1 30); do
-    sleep 2
-    if guest '[ ! -e ~/reset-profile ] && curl -sf -m 3 127.0.0.1:9222/json/version >/dev/null' 2>/dev/null; then
-      rm -rf "$STATE/tabs"
-      echo "browser-vm: profile wiped; logins and extension settings are gone"; return 0
-    fi
-  done
-  die "the browser did not come back after the reset"
+  guest '
+    touch ~/reset-profile || exit 1
+    stopped=
+    for i in $(seq 1 30); do
+      if [ -e ~/reset-profile ]; then
+        pid=$(systemctl show -p MainPID --value chromium-cdp)
+        if [ "$pid" -gt 0 ] 2>/dev/null && [ "$pid" != "$stopped" ] &&
+           [ -e ~/reset-profile ] && kill "$pid" 2>/dev/null; then
+          stopped=$pid
+        fi
+      elif curl -sf -m 3 127.0.0.1:9222/json/version >/dev/null; then
+        exit 0
+      fi
+      sleep 2
+    done
+    exit 1
+  ' || die "the browser did not come back after the reset"
+  rm -rf "$STATE/tabs"
+  echo "browser-vm: profile wiped; logins and extension settings are gone"
 }
 
 cmd_nopecha_key() {

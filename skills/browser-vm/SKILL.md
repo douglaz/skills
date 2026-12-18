@@ -216,9 +216,35 @@ then `up` with or without it (`up` on a running VM only notes that it runs the
 other one). Only `manifest.json`, `src` and `rules` are copied, into the guest's
 store like NopeCHA, with nothing shared from the host. The browser gets a fresh
 copy of that build in its home at every start, because Chromium writes into an
-unpacked extension's directory. The copy keeps one extension id whatever the
-files are, so its stored key and settings survive a rebuild. A switch can lose
-them: Captcha Assist's key was gone after the VM had run once with NopeCHA
+unpacked extension's directory. Chromium uses the same extension id to look
+up stored settings across builds. When the recorded build differs and a service
+worker store exists, Chromium clears Captcha Assist's registration in a copy.
+After Chromium exits, a second Chromium startup checks the copied database
+from disk. Captcha Assist's registration must be absent, every other
+registration seen before deletion must still be listed, and neither startup's
+checks may report a service worker database error or recovery. The helper
+flushes the verified store and its build marker to disk, exchanges them with
+the previous store, and flushes the parent directory before removing the old
+store. Both Chromium runs share a 30-second budget. The helper checks it again
+before the exchange. Synchronous filesystem operations can run past it.
+
+If the startup sweep, extension staging, build preparation or readiness
+recording fails, pre-start logs the failure (`$B ssh journalctl -u chromium-cdp`)
+and Chromium starts on its regular profile with extensions disabled. If removal
+of the old copy fails after publication, the helper logs the cleanup error and
+the next start retries removal. Run `down`, then `up`, to retry. Pre-start stages
+Captcha Assist again and checks the recorded build before deciding whether to
+refresh the worker store.
+
+Run `browser-vm reset-profile` to wipe the profile. It reads the service's main
+PID and sends TERM if the PID is positive and the reset request is still
+pending. The PID can be reused between the read and the signal. The command
+waits for pre-start to consume the request and for Chromium to answer before
+clearing the host's tab records. After a failed refresh or reset, run
+`captcha-assist-key --check` once Captcha Assist loads again.
+
+A switch can lose settings:
+Captcha Assist's key was gone after the VM had run once with NopeCHA
 (NopeCHA's own key survived the other way). After each switch, check with
 `captcha-assist-key --check` or `nopecha-key --check` and import again if
 needed. `nopecha-key --credit` reads the credit with NopeCHA loaded.
