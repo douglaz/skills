@@ -33,7 +33,7 @@ elif args[:2] == ["pr", "view"]:
         base = "other" if case.get("retarget") and path.with_suffix(".checks").exists() else "main"
         print(json.dumps(dict(headRefOid=case.get("head", tip), headRefName="topic", baseRefName=base,
                               state="OPEN", isDraft=False, mergeStateStatus=case.get("state", "CLEAN"),
-                              url="https://github.com/owner/repo/pull/42")))
+                              url=f"https://{case.get('api_host', 'github.com')}/owner/repo/pull/42")))
 elif args[:2] == ["pr", "checks"]:
     assert args[2:] == ["42", "-R", "owner/repo", "--required", "--json", "name,bucket"]
     checked = path.with_suffix(".checks")
@@ -46,7 +46,11 @@ elif args[:2] == ["pr", "checks"]:
     print(json.dumps([dict(name="tests", bucket=bucket)]))
 elif args[:3] == ["api", "graphql", "--paginate"]:
     key = "reviewThreads" if "reviewThreads(first:" in args[5] else "reviews"
+    if "api_host" in case:
+        assert args[-2:] == ["--hostname", case["api_host"]]
     if key == "reviews":
+        with path.with_suffix(".reviews").open("a") as log:
+            log.write("lookup\n")
         if case.get("anomaly") == "review-error":
             sys.exit("HTTP 503")
         nodes = [dict(author=bot, createdAt=case["date"])] if case.get("anomaly") == "review" else []
@@ -63,6 +67,8 @@ elif args[:3] == ["api", "graphql", "--paginate"]:
         pages[1]["errors"] = [{"message": "partial response"}]
     print(json.dumps(pages))
 elif args[:3] == ["api", "--paginate", "--slurp"]:
+    if "api_host" in case:
+        assert args[-2:] == ["--hostname", case["api_host"]]
     channels = {"repos/owner/repo/issues/42/comments": "comment",
                 "repos/owner/repo/pulls/42/comments": "inline"}
     channel = channels[args[3]]
@@ -85,7 +91,7 @@ esac
 
 
 class Admission(unittest.TestCase):
-    def invoke(self, script="bot-gate", *options, expected=0, dirty="", **case):
+    def invoke(self, script="bot-gate", *options, expected=0, dirty="", lookups=None, **case):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             for name, body in (("gh", "#!/usr/bin/env python3\n" + FORGE), ("git", GIT)):
@@ -98,6 +104,8 @@ class Admission(unittest.TestCase):
                                     env=dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
                                              FIXTURE=str(fixture), DIRTY=dirty),
                                     text=True, capture_output=True, timeout=15)
+            if lookups is not None:
+                self.assertEqual(["lookup"] * lookups, fixture.with_suffix(".reviews").read_text().splitlines())
         self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
         return result
 
@@ -148,6 +156,8 @@ class Admission(unittest.TestCase):
         self.assertIn("required CI is pending", result.stdout)
         self.assertIn("verdict: ADMITTED", result.stdout)
         self.assertEqual(1, result.stderr.count(WARNING))
+        self.invoke("pr-watch", "--interval", "0", "--deadline", "10",
+                    ci="pending", converge=True, lookups=1)
         self.invoke("pr-watch", "--deadline", "0", ci="pending", expected=8)
         self.invoke("pr-watch", threads=[("User", False)], ci="pending", expected=1)
 
@@ -155,6 +165,11 @@ class Admission(unittest.TestCase):
         parent = dict(owner=dict(login="upstream"), name="repo")
         self.assertIn("matches both", self.invoke(parent=parent, expected=3).stderr)
         self.invoke("bot-gate", "--repo", "owner/repo", parent=parent)
+
+    def test_api_uses_the_host_of_the_selected_pr(self):
+        result = self.invoke("bot-gate", "--repo", "owner/repo", api_host="forge.example",
+                             anomaly="inline", date="2026-12-19T00:00:00Z")
+        self.assertIn("https://forge.example/owner/repo/pull/42", result.stderr)
 
 
 if __name__ == "__main__":

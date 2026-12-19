@@ -7,19 +7,21 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from functools import partial
+from urllib.parse import urlsplit
 
 BOT = "chatgpt-codex-connector"
 DISABLED = datetime(2026, 12, 19, tzinfo=timezone.utc)
 REPO = r"[\w-]+/[\w.-]+"
 TIP = r"[a-f0-9]{40}"
 PR_FIELDS = "headRefOid,headRefName,baseRefName,state,isDraft,mergeStateStatus,url"
-ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
 
 
-def run(*args, deadline):
-    remaining = max(0.001, deadline - time.monotonic()) if deadline is not None else 30
+def run(*args, deadline, timeout=30):
+    remaining = max(0.001, deadline - time.monotonic()) if deadline is not None else timeout
     return subprocess.run(args, text=True, stdin=subprocess.DEVNULL, capture_output=True,
-                          timeout=min(remaining, 30))
+                          timeout=min(remaining, timeout))
 
 
 def read(command, *args):
@@ -55,7 +57,7 @@ def resolve_repo(command, pr, tip):
     return matches[0]
 
 
-def nodes(command, repo, pr, connection, fields):
+def nodes(command, host, repo, pr, connection, fields):
     owner, name = repo.split("/")
     query = """
     query($owner:String!, $name:String!, $pr:Int!, $endCursor:String) {
@@ -70,7 +72,8 @@ def nodes(command, repo, pr, connection, fields):
     }
     """.replace("CONNECTION", connection).replace("FIELDS", fields)
     pages = json.loads(read(command, "gh", "api", "graphql", "--paginate", "--slurp",
-                            "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"pr={pr}"))
+                            "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}",
+                            "-F", f"pr={pr}", "--hostname", host))
     if not isinstance(pages, list) or not pages:
         raise ValueError(f"no {connection} pages returned")
     for index, page in enumerate(pages):
@@ -83,8 +86,8 @@ def nodes(command, repo, pr, connection, fields):
         yield from result["nodes"]
 
 
-def human_threads(command, repo, pr):
-    threads = nodes(command, repo, pr, "reviewThreads",
+def human_threads(command, host, repo, pr):
+    threads = nodes(command, host, repo, pr, "reviewThreads",
                     "isResolved comments(first:1) { nodes { author { __typename } } }")
     total = 0
     for thread in threads:
@@ -98,11 +101,13 @@ def human_threads(command, repo, pr):
     return total
 
 
-def bot_activity(command, repo, pr, url, notify):
+def bot_activity(host, repo, pr, url):
+    # Give the advisory its own small budget, outside the admission decision.
+    command = partial(run, deadline=None, timeout=2)
     sources = {
-        "reviews": lambda: nodes(command, repo, pr, "reviews", "author { __typename login } createdAt"),
-        "PR comments": lambda: comments(command, f"repos/{repo}/issues/{pr}/comments"),
-        "inline comments": lambda: comments(command, f"repos/{repo}/pulls/{pr}/comments"),
+        "reviews": lambda: nodes(command, host, repo, pr, "reviews", "author { __typename login } createdAt"),
+        "PR comments": lambda: comments(command, host, f"repos/{repo}/issues/{pr}/comments"),
+        "inline comments": lambda: comments(command, host, f"repos/{repo}/pulls/{pr}/comments"),
     }
     for source, entries in sources.items():
         try:
@@ -110,16 +115,16 @@ def bot_activity(command, repo, pr, url, notify):
                 author = entry["author"]
                 if (author and author["__typename"] == "Bot" and author["login"] in (BOT, BOT + "[bot]")
                         and datetime.fromisoformat(entry["createdAt"].replace("Z", "+00:00")) >= DISABLED):
-                    notify(f"The review bot ran although it is disabled. Report this bug to the supervisor "
-                           f"with the PR link {url}. Read its findings. This activity alone does not block merging.")
-                    return True
+                    print(f"The review bot ran although it is disabled. Report this bug to the supervisor "
+                          f"with the PR link {url}. Read its findings. This activity alone does not block merging.",
+                          file=sys.stderr)
+                    return
         except ERRORS:
-            notify(f"Could not inspect {source} for disabled review bot activity on {url}.")
-    return False
+            print(f"Could not inspect {source} for disabled review bot activity on {url}.", file=sys.stderr)
 
 
-def comments(command, endpoint):
-    pages = json.loads(read(command, "gh", "api", "--paginate", "--slurp", endpoint))
+def comments(command, host, endpoint):
+    pages = json.loads(read(command, "gh", "api", "--paginate", "--slurp", endpoint, "--hostname", host))
     if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
         raise ValueError("invalid comment response")
     for page in pages:
@@ -155,16 +160,13 @@ def check_checkout(command, tip):
         raise ValueError("worktree is dirty")
 
 
-def admit(command, repo, pr, tip, notify, anomaly_reported):
-    before = view(command, repo, pr, PR_FIELDS)
+def admit(command, host, repo, pr, tip, before):
     if before["headRefOid"] != tip:
         raise ValueError("PR head differs from the reviewed tip")
-    if not anomaly_reported:
-        anomaly_reported = bot_activity(command, repo, pr, before["url"], notify)
-    threads = human_threads(command, repo, pr)
+    threads = human_threads(command, host, repo, pr)
     checks = required_ci(command, repo, pr, before["headRefName"])
     after = view(command, repo, pr, PR_FIELDS)
-    if any(before[field] != after[field] for field in ("headRefOid", "headRefName", "baseRefName")):
+    if any(before[field] != after[field] for field in ("headRefOid", "headRefName", "baseRefName", "url")):
         raise ValueError("PR head or base changed during admission")
     check_checkout(command, tip)
     status, reason = 0, "required CI is green and all human review threads are resolved"
@@ -184,7 +186,7 @@ def admit(command, repo, pr, tip, notify, anomaly_reported):
         "verdict": "ADMITTED" if status == 0 else "BLOCKED",
         "repo": repo, "pr": int(pr), "tip": tip, "base": after["baseRefName"], "url": after["url"],
         "unresolved_human_threads": threads, "required_checks": checks, "reason": reason,
-    }, anomaly_reported
+    }
 
 
 def main():
@@ -203,25 +205,22 @@ def main():
 
     deadline = time.monotonic() + args.deadline if args.watch and args.deadline else None
 
-    def command(*argv):
-        return run(*argv, deadline=deadline)
+    command = partial(run, deadline=deadline)
 
-    reported = set()
-
-    def notify(message):
-        if message not in reported:
-            print(message, file=sys.stderr, flush=True)
-            reported.add(message)
-
+    host = None
     try:
         tip = args.tip or read(command, "git", "rev-parse", "--verify", "HEAD")
         check_checkout(command, tip)
         repo = args.repo or resolve_repo(command, args.pr, tip)
         if not re.fullmatch(REPO, repo, re.ASCII):
             raise ValueError("invalid PR repository")
-        anomaly = False
         while True:
-            status, evidence, anomaly = admit(command, repo, args.pr, tip, notify, anomaly)
+            before = view(command, repo, args.pr, PR_FIELDS)
+            url = before["url"]
+            host = urlsplit(url).hostname
+            if not host:
+                raise ValueError("PR URL has no forge host")
+            status, evidence = admit(command, host, repo, args.pr, tip, before)
             if args.json:
                 print(json.dumps(evidence), flush=True)
             else:
@@ -239,6 +238,9 @@ def main():
     except ERRORS as error:
         print(f"PR admission could not be established: {error}", file=sys.stderr)
         return 3
+    finally:
+        if host:
+            bot_activity(host, repo, args.pr, url)
 
 
 if __name__ == "__main__":

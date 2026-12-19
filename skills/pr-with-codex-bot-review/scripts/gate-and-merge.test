@@ -48,6 +48,9 @@ cat > "$WORK/bin/gh" <<'STUB'
 set -eu
 case "$*" in
   "pr view 42 -R $REPO --json baseRefName -q .baseRefName")
+    if [[ "$MODE" == dirty-during-base-read && -f "$FIX/base-read" ]]; then
+      touch late-edit
+    fi
     if [[ "$MODE" == retarget && -f "$FIX/base-read" ]]; then
       echo other
     else
@@ -96,6 +99,8 @@ run multiple 1 gate
 run other-repo 1 gate
 run other-tip 1 gate
 run dirty-during-gate 1 gate
+rm late-edit
+run dirty-during-base-read 1 gate
 rm late-edit
 run retarget 1 gate
 run merge-error 1 $'gate\nmerge'
