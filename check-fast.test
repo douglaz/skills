@@ -118,7 +118,7 @@ class FastGateTest(unittest.TestCase):
         self.write(path, "new documentation\n")
         pr_tests = {test for test in ALL_TESTS if test.startswith("skills/pr-with-codex-bot-review/")}
         result = self.assert_gate(pr_tests | {INSTALL, UNITS})
-        self.assertIn(f"Shared tests check the PR watch and pre-review commands: {path!r}", result.stdout)
+        self.assertIn(f"Selected: {UNITS}\t", result.stdout)
 
     def test_unit_script_selects_new_unit_tests(self):
         test = "scripts/units/tool.test"

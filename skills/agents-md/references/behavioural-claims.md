@@ -8,7 +8,7 @@ and hard to apply. It stays in this repository; it is not part of the copied blo
 ## The incident
 
 One documentation branch (`douglaz/skills` #40) carried four one-line rules between sibling
-sites. Landing those four took **8 codex bot rounds, 5 local panel passes, 13 corrections**
+sites. Under the review process in use at the time, those four rules took **8 automated review rounds, 5 local panel passes, 13 corrections**
 — the corrections outnumbering the rules, and overwhelmingly to *sentences* rather than
 code. Five of them were false statements about tool behaviour, recorded here as they were
 corrected in that branch's review; the command, version and captured output for each are in

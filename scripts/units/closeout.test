@@ -617,19 +617,18 @@ exec "$FIXTURE_GIT" "$@"
         self.assertEqual(self.tip, self.git(self.w, "rev-parse", "HEAD"))
         self.assert_not_pushed()
 
-    def test_land_requires_both_units(self):
+    def test_land_requires_project_gate_and_rechecks_after_failed_watch(self):
         self.close("open")
-        for kind in ("gate", "watch"):
-            path = self.packet / self.state()[kind + "_dir"] / "exit"
-            path.write_text("exit-code exited 3\n")
-            self.assertIn(f"{kind} has no successful exit", self.close("land", rc=1).stderr)
-            self.assertNotIn("pr merge", (self.root / "gh-calls").read_text())
-            self.assertTrue(self.w.is_dir())
-            path.write_text("success exited 0\n")
-        watch_out = self.packet / self.state()["watch_dir"] / "out"
-        watch_out.write_text("verdict: ADMITTED\n")
-        self.assertIn("did not admit", self.close("land", rc=1).stderr)
-        self.assertNotIn("pr merge", (self.root / "gh-calls").read_text())
+        gate = self.packet / self.state()["gate_dir"] / "exit"
+        gate.write_text("exit-code exited 3\n")
+        self.assertIn("gate has no successful exit", self.close("land", rc=1).stderr)
+        self.assert_merge_not_requested()
+        gate.write_text("success exited 0\n")
+        watch = self.packet / self.state()["watch_dir"]
+        (watch / "exit").write_text("exit-code exited 1\n")
+        (watch / "out").write_text("verdict: BLOCKED\n")
+        self.close("land")
+        self.assert_landed()
 
     def assert_landed(self, retained_tip=None):
         state = self.state()
@@ -800,6 +799,10 @@ exec "$FIXTURE_GIT" "$@"
         result = self.close("land", "--repairs", f"{first},{second}", rc=1)
         self.assertIn("--repairs does not match", result.stderr)
         self.assertEqual(1, (self.root / "gh-calls").read_text().count("pr merge"))
+
+        self.settled_pr()
+        self.close("land")
+        self.assert_landed()
 
     def test_repair_hold_rejects_ids_not_open_in_this_repository(self):
         open_hold = self.add_hold("local-failure")

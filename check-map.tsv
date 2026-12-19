@@ -15,5 +15,5 @@ archive/skills/cfastlane/scripts/closeout.*	scripts/units/	Shared closeout comma
 archive/skills/fastlane/scripts/detached.*	scripts/units/	Detached-run command and tests
 archive/skills/fastlane/scripts/file-followups.*	scripts/units/	Follow-up filing command and tests
 skills/pr-with-codex-bot-review-merge/	skills/pr-with-codex-bot-review/	Companion merge procedure uses the PR scripts
-skills/pr-with-codex-bot-review/SKILL.md	scripts/units/units.test	Shared tests check the PR watch and pre-review commands
+skills/pr-with-codex-bot-review/SKILL.md	scripts/units/units.test	Shared tests check the PR pre-review commands
 scripts/units/	install.test skills/session-supervisor/	Shared tools support compatibility links and milestone runs

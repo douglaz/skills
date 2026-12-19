@@ -183,55 +183,22 @@ Use the browser-vm skill to open https://example.com/pricing and tell me what th
 
 ### pr-with-codex-bot-review
 
-Opens and lands GitHub pull requests through the `chatgpt-codex-connector`
-review bot, with guidance for CodeRabbit when it is configured. Covers PR body
-drafting, local gates, a local Claude pre-review before push so the bots
-review the good version of the diff, bot re-triggers, review comment handling,
-force-push amends, and squash-merge cleanup. `scripts/pr-watch` waits on a PR's bot
-rounds and CI in the background. It posts `@codex review` itself when no round names the tip or
-when `bot-gate` needs its second, anchoring request, and exits as soon as someone has to
-act. `scripts/confirm-landing` waits for the squash merge, verifies the landed tree,
-and refreshes the local base.
-
-Claude Code:
+Open and land a GitHub pull request using the project gate and review on the exact
+commit. The skill covers PR drafting, required CI, human review threads and pinned
+landing. The installed skill and script names remain compatible with existing references.
 
 ```text
 /pr-with-codex-bot-review ship this branch
 ```
 
-Codex:
+`scripts/bot-gate` checks that the PR head matches the clean checkout and full
+reviewed tip, required CI is green, and human review threads are resolved.
+`scripts/pr-watch` polls pending required CI. `scripts/gate-and-merge` checks admission
+again and pins the merge request. `scripts/confirm-landing` verifies the landed tree.
 
-```text
-Use the pr-with-codex-bot-review skill to open this PR and handle the bot review.
-```
-
-Best fit: you want a GitHub PR carried from local changes through review-bot
-feedback and merge.
-
-Ships with `scripts/bot-gate`, which reports whether anything says the review bots are
-still working on the *current* tip, or have left findings nobody dispositioned: a submitted
-review naming this tip, no PENDING review, no `@codex review` request left unanswered (one
-newer than the wrapper has not reported; one older only counts as answered when a completed
-round separates it from any earlier round-start, since the wrapper after a request can
-otherwise be an already-running round's submission), no `eyes` reaction newer than the
-wrapper, no base mutation lacking such a provably-fresh later review request (a retarget
-grows the diff without moving the head), and zero unresolved threads from either gated bot. It fails closed on any API error or missing tool **in the signals that feed those six** —
-a CodeRabbit query failure is reported and does not block, deliberately. Exit 0, 1 blocked,
-2 usage, 3 cannot determine, and 4 `BLOCKED_UNATTRIBUTED`. Exits 1 and 4 both refuse the
-merge; exit 4 means a round finished without evidence naming its tree, so waiting may not
-help. "Cannot determine" is never clearance.
-
-CodeRabbit's status is printed and ignored. It is a PR-level signal, not evidence about a
-tree: measured on this repo, CodeRabbit stamped `success`/"Review completed" on a commit
-75 seconds after it was pushed while its own reviews were paused. Its review threads still
-gate; its green does not.
-
-Exit 0 says `NO_PENDING_EVIDENCE`, not "cleared", and the distinction is the point:
-neither bot emits a round-terminal signal, so every conclusion is drawn from absence over a
-bounded observation window, which the JSON reports both ends of. It is a stop sign, not a
-green light — where the forge can enforce a rule server-side, put it there instead.
-`scripts/bot-gate.test` exercises it against a stubbed `gh` — each case
-a defect found in review, each shown to go red against the real bug.
+If the disabled GitHub review bot appears, the tooling prints a warning with the
+PR link to report to the supervisor. Read any findings. The warning itself has no
+effect on admission.
 
 ### session-supervisor
 

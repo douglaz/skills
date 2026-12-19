@@ -627,7 +627,9 @@ assert not out.exists() and "mode-invalid" not in Path(env["FASTLANE_ARGV_LOG"])
 print("  invalid mode: launcher starts no unit")
 
 skills = scripts.parent.parent / "skills"
-pr = (skills / "pr-with-codex-bot-review/SKILL.md").read_text()
+pr_skill = skills / "pr-with-codex-bot-review"
+pr = (pr_skill / "SKILL.md").read_text()
+assert (pr_skill / "scripts/review-mode.py").read_text() == (scripts / "review-mode.py").read_text()
 claude_flags = '"${CLAUDE_REVIEW_FLAGS[@]+"${CLAUDE_REVIEW_FLAGS[@]}"}"'
 command = pr.split('claude -p "$(cat "$RD/prompt.txt")"', 1)[1].split("</dev/null", 1)[0]
 assert '--effort high' in command and '--output-format json' in command

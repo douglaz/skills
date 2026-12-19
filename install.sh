@@ -111,10 +111,8 @@ discover_skills() {
   printf '%s\n' "${found[@]}"
 }
 
-# Exact-name companion skills hold mandatory continuations that no longer fit inside
-# their owners' model-visible Tau prefix. A selective install must keep those handoffs
-# loadable just as an all-skill install does. List only companions introduced by this
-# repository split; this is not a general dependency solver for workflow routing.
+# Selective installs of either PR skill include the landing procedure and its
+# companion workflow so their cross-references resolve.
 companion_dependencies() {
   case "$1" in
     pr-with-codex-bot-review)

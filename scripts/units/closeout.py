@@ -446,13 +446,8 @@ class Packet:
                 require(git(self.unit_dir("gate") / "checkout", "rev-parse", "HEAD") == tip,
                         "gate checkout is no longer at the recorded tip")
             watch = self.unit_dir("watch")
-            if state.get("ci_watch"):
-                self.require_success("watch")
-                output = (watch / "out").read_text()
-                require(f"tip {tip}\nverdict: ADMITTED\n" in output,
-                        f"watch did not admit the recorded tip: {watch / 'out'}")
-            else:
-                # Earlier packets are admitted by the fresh check in request_merge.
+            if not state.get("ci_watch"):
+                # The current watcher is read-only. Retire a legacy watcher before using its checkout.
                 require((watch / "exit").is_file(), f"stop the previous watch before landing: {watch}")
             self.check_landing_checkouts(main, w, base, branch, tip)
             if not state.get("accepted"):
@@ -558,14 +553,20 @@ class Packet:
         # Run from an ordinary clone so gh can delete its local branch without touching
         # the linked packet worktree or switching the main checkout.
         self.record(merge_attempted=True, repairs=repairs, repair_state=repair_state)
-        with evidence.open("w") as out:
+        attempt_evidence = evidence
+        if attempted and self.gate_verdict(evidence, previously_merged=True) == "ADMITTED":
+            attempt_evidence = evidence.with_suffix(".retry.json")
+        with attempt_evidence.open("w") as out:
             result = subprocess.run([PR / "gate-and-merge", state["repo"], pr, state["tip"]],
                                     cwd=checkout, stdout=out, stdin=subprocess.DEVNULL,
                                     env=dict(os.environ, GH_REPO=self.watch_repo()))
-        print(f"gate-and-merge exited {result.returncode}; gate evidence: {evidence}", flush=True)
+        verdict = self.gate_verdict(attempt_evidence)
+        if attempt_evidence != evidence and verdict == "ADMITTED":
+            attempt_evidence.replace(evidence)
+            attempt_evidence = evidence
+        print(f"gate-and-merge exited {result.returncode}; gate evidence: {attempt_evidence}", flush=True)
         # These exits come from admission, before the merge request.
-        refused = (result.returncode in (3, 5, 8)
-                   or (result.returncode == 1 and self.gate_verdict(evidence) == "BLOCKED"))
+        refused = result.returncode in (3, 5, 8) or (result.returncode == 1 and verdict == "BLOCKED")
         if not attempted and refused:
             # The gate refused before contacting the forge to merge. A later refusal
             # cannot rule out a request from an earlier, unacknowledged attempt.
