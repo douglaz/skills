@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gate-and-merge OWNER/REPO PR FULL_TIP
-# Run after local review and CI. Stdout is the bot-gate JSON.
+# Run after local review and the project gate. Stdout is admission JSON.
 set -euo pipefail
 
 refuse() { printf '%s\n' "$*" >&2; exit 1; }
@@ -15,7 +15,7 @@ here=$(dirname "$0")
 
 check_checkout() {
   local status head
-  status=$(git status --porcelain) || refuse "cannot read the worktree"
+  status=$(git status --porcelain --untracked-files=all --ignore-submodules=none) || refuse "cannot read the worktree"
   [[ -z $status ]] || refuse "worktree is dirty"
   head=$(git rev-parse --verify HEAD) || refuse "cannot read local HEAD"
   [[ $head == "$tip" ]] || refuse "local HEAD differs from the reviewed tip"
@@ -27,21 +27,16 @@ base=$(gh pr view "$pr" -R "$repo" --json baseRefName -q .baseRefName) \
 git check-ref-format "refs/heads/$base" || refuse "invalid merge target: $base"
 
 gate_rc=0
-gate_json=$("$here/bot-gate" "$pr" --json) || gate_rc=$?
+gate_json=$("$here/bot-gate" "$pr" --repo "$repo" --tip "$tip" --json) || gate_rc=$?
 if [[ -n $gate_json ]]; then
   printf '%s\n' "$gate_json"
 fi
-case $gate_rc in
-  0) verdict=NO_PENDING_EVIDENCE ;;
-  4) verdict=BLOCKED_UNATTRIBUTED ;;
-  *) exit "$gate_rc" ;;
-esac
-if ! jq -se --arg repo "$repo" --arg tip "$tip" --arg verdict "$verdict" \
-    'length == 1 and (.[0] | .verdict == $verdict and .repo == $repo and .tip == $tip)' \
-    >/dev/null <<<"$gate_json"; then
-  refuse "bot-gate evidence does not match $repo PR $pr at $tip"
-fi
 (( gate_rc == 0 )) || exit "$gate_rc"
+if ! jq -se --arg repo "$repo" --arg tip "$tip" --arg base "$base" --argjson pr "$pr" \
+    'length == 1 and (.[0] | .verdict == "ADMITTED" and .repo == $repo and
+     .pr == $pr and .tip == $tip and .base == $base)' >/dev/null <<<"$gate_json"; then
+  refuse "admission evidence does not match $repo PR $pr at $tip targeting $base"
+fi
 
 # Check ancestry after the gate and re-read the base immediately before merging.
 url=$(gh repo view "$repo" --json url -q .url) || refuse "cannot resolve the clone URL"

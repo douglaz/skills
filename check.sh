@@ -20,7 +20,6 @@ TEST_PRIORITY = (
     "skills/session-supervisor/scripts/session-supervisor-relay-chunks.test",
     "scripts/units/units.test",
     "skills/pr-with-codex-bot-review/scripts/bot-gate.test",
-    "skills/pr-with-codex-bot-review/scripts/pr-watch.test",
     "skills/pdf-to-kindle-epub/scripts/pdf2epub.test",
 )
 SKILL_TEST = "skills/*/scripts/*.test"

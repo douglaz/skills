@@ -28,7 +28,6 @@ ALL_TESTS = {
     INSTALL, TRACKER, FAST_GATE, UNITS, COPA, BROWSER, PDF, SUPERVISOR, WATCHDOG,
     "skills/pr-with-codex-bot-review/scripts/bot-gate.test",
     "skills/pr-with-codex-bot-review/scripts/gate-and-merge.test",
-    "skills/pr-with-codex-bot-review/scripts/pr-watch.test",
     "skills/lnd-payments/scripts/lnpay.test",
     "skills/token-ledger/scripts/token_ledger.test",
 }

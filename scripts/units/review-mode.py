@@ -75,7 +75,7 @@ def gh(worktree, *args):
 def pr_reason(worktree):
     pr = gh(worktree, "pr", "view", "--json", "isCrossRepository,author")
     if pr.returncode:
-        # Match the no-PR diagnostics recognized by pr-with-codex-bot-review's bot-gate.
+        # Distinguish an absent pull request from an API or authentication failure.
         if re.search(rb"could not resolve to a pullrequest|no pull requests found", pr.stderr, re.I):
             return None
         return "pr-lookup-failed"

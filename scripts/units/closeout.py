@@ -201,7 +201,7 @@ class Packet:
         forge = repo_info(w, repo)
         repo = forge["nameWithOwner"]
         require(forge["isFork"] is False,
-                "receiving repository is a fork; use the manual close-out to pin its bot watch")
+                "receiving repository is a fork; use the manual close-out for that target")
         origin = origin_info(w)
         base = self.config.get("base_branch") or default_branch(forge)
         check_push_branch(branch, base, forge, origin)
@@ -330,8 +330,10 @@ class Packet:
     def start_units(self):
         if self.gate:
             self.start("gate", self.gate)
-        self.start("watch", [shutil.which("env"), "GH_REPO=" + self.watch_repo(),
-                             PR / "pr-watch", str(self.state["pr"])])
+        if "watch_dir" not in self.state:
+            self.record(ci_watch=True)
+        self.start("watch", [shutil.which("env"), "GH_REPO=" + self.watch_repo(), PR / "pr-watch",
+                             str(self.state["pr"]), "--repo", self.state["repo"], "--tip", self.state["tip"]])
 
     def start(self, kind, command):
         if f"{kind}_dir" not in self.state:
@@ -443,12 +445,15 @@ class Packet:
                 self.require_success("gate")
                 require(git(self.unit_dir("gate") / "checkout", "rev-parse", "HEAD") == tip,
                         "gate checkout is no longer at the recorded tip")
-            self.require_success("watch")
             watch = self.unit_dir("watch")
-            output = (watch / "out").read_text()
-            require(re.search(rf"^tip +{tip[:10]}$", output, re.M)
-                    and "verdict: NO_PENDING_EVIDENCE" in output.splitlines(),
-                    f"watch did not admit the recorded tip: {watch / 'out'}")
+            if state.get("ci_watch"):
+                self.require_success("watch")
+                output = (watch / "out").read_text()
+                require(f"tip {tip}\nverdict: ADMITTED\n" in output,
+                        f"watch did not admit the recorded tip: {watch / 'out'}")
+            else:
+                # Earlier packets are admitted by the fresh check in request_merge.
+                require((watch / "exit").is_file(), f"stop the previous watch before landing: {watch}")
             self.check_landing_checkouts(main, w, base, branch, tip)
             if not state.get("accepted"):
                 self.request_merge(main, watch / "checkout", evidence, repairs)
@@ -517,12 +522,15 @@ class Packet:
         if git(main, "branch", "--list", base):
             git(main, "merge-base", "--is-ancestor", ref(base), upstream)
 
-    def gate_verdict(self, evidence):
+    def gate_verdict(self, evidence, *, previously_merged=False):
         with suppress(OSError, ValueError):
             gate = json.loads(evidence.read_text())
             if (isinstance(gate, dict) and gate.get("repo") == self.state["repo"]
                     and gate.get("tip") == self.state["tip"]):
-                return gate.get("verdict")
+                if previously_merged and gate.get("verdict") == "NO_PENDING_EVIDENCE":
+                    return "ADMITTED"
+                if gate.get("pr") == self.state["pr"] and gate.get("base") == self.state["base"]:
+                    return gate.get("verdict")
 
     def request_merge(self, main, checkout, evidence, repairs=None):
         state = self.state
@@ -535,7 +543,7 @@ class Packet:
         pull = gh_json(main, "pr", "view", pr, "-R", state["repo"], "--json", PR_FIELDS)
         check_pr(pull, state["base"], state["branch"], state["tip"])
         if pull["state"] == "MERGED" and attempted and evidence.is_file():
-            require(self.gate_verdict(evidence) == "NO_PENDING_EVIDENCE",
+            require(self.gate_verdict(evidence, previously_merged=True) == "ADMITTED",
                     "previous merge attempt lacks matching gate admission")
             print(f"PR already merged after the previous request. Gate evidence: {evidence}", flush=True)
             self.record(accepted=True)
@@ -555,10 +563,10 @@ class Packet:
                                     cwd=checkout, stdout=out, stdin=subprocess.DEVNULL,
                                     env=dict(os.environ, GH_REPO=self.watch_repo()))
         print(f"gate-and-merge exited {result.returncode}; gate evidence: {evidence}", flush=True)
-        # gate-and-merge forwards bot-gate's exit 3 before it can call gh pr merge.
-        gate_query_failed = result.returncode == 3
-        refused = {1: "BLOCKED", 4: "BLOCKED_UNATTRIBUTED"}.get(result.returncode)
-        if not attempted and (gate_query_failed or (refused and self.gate_verdict(evidence) == refused)):
+        # These exits come from admission, before the merge request.
+        refused = (result.returncode in (3, 5, 8)
+                   or (result.returncode == 1 and self.gate_verdict(evidence) == "BLOCKED"))
+        if not attempted and refused:
             # The gate refused before contacting the forge to merge. A later refusal
             # cannot rule out a request from an earlier, unacknowledged attempt.
             self.record(merge_attempted=False, repairs=[], repair_state=None)
@@ -703,7 +711,7 @@ def remove_packet_branch(w, branch, tip):
 
 def clone_at(source, checkout, tip):
     git(source, "clone", "--no-local", "--no-checkout", "--", source, checkout)
-    # Use the checkout's fetch remotes so gh and bot-gate resolve the same fork and parent.
+    # Keep the source checkout's fetch remotes for commands run in the clone.
     git(checkout, "remote", "remove", "origin")
     for remote in git(source, "remote").splitlines():
         url = git(source, "remote", "get-url", remote)

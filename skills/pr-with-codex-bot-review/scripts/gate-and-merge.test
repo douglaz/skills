@@ -19,21 +19,24 @@ TIP=$(git rev-parse HEAD)
 
 cat > "$WORK/bot-gate" <<'STUB'
 #!/usr/bin/env bash
-[[ "$*" == '42 --json' ]] || exit 99
+[[ "$*" == "42 --repo $REPO --tip $TIP --json" ]] || exit 99
 echo gate >> "$FIX/calls"
 case "$MODE" in
   blocked) verdict=BLOCKED; rc=1 ;;
-  unattributed*) verdict=BLOCKED_UNATTRIBUTED; rc=4 ;;
+  failed-ci) verdict=BLOCKED; rc=5 ;;
+  pending-ci) verdict=BLOCKED; rc=8 ;;
   gate-error) exit 3 ;;
   empty) exit 0 ;;
-  *) verdict=NO_PENDING_EVIDENCE; rc=0 ;;
+  *) verdict=ADMITTED; rc=0 ;;
 esac
-repo=$REPO tip=$TIP
+repo=$REPO tip=$TIP pr=42 base=master
 [[ "$MODE" != *other-repo ]] || repo=owner/fork
 [[ "$MODE" != *other-tip ]] || tip=0000000000000000000000000000000000000000
+[[ "$MODE" != other-pr ]] || pr=43
+[[ "$MODE" != other-base ]] || base=another
 [[ "$MODE" != dirty-during-gate ]] || touch late-edit
-jq -n --arg repo "$repo" --arg tip "$tip" --arg verdict "$verdict" \
-  '{repo:$repo,tip:$tip,verdict:$verdict,observed_from:"2000-01-01T00:00:00Z",observed_to:"2000-01-01T00:00:01Z"}' |
+jq -n --arg repo "$repo" --arg tip "$tip" --arg verdict "$verdict" --arg base "$base" --argjson pr "$pr" \
+  '{repo:$repo,tip:$tip,verdict:$verdict,base:$base,pr:$pr}' |
   tee "$FIX/gate.json"
 if [[ "$MODE" == multiple ]]; then
   cat "$FIX/gate.json"
@@ -83,9 +86,10 @@ REPO=owner/repo
 run short-tip 2 "" "${TIP:0:8}"
 run stale-checkout 1 "" 0000000000000000000000000000000000000000
 run blocked 1 gate
-run unattributed 4 gate
-run unattributed-other-repo 1 gate
-run unattributed-other-tip 1 gate
+run failed-ci 5 gate
+run pending-ci 8 gate
+run other-pr 1 gate
+run other-base 1 gate
 run gate-error 3 gate
 run empty 1 gate
 run multiple 1 gate

@@ -102,29 +102,26 @@ else:
     sys.exit(f"unexpected gh command {args!r}")
 '''
 
-BOT_GATE = r'''#!/usr/bin/env bash
+ADMISSION = r'''#!/usr/bin/env bash
 set -eu
 [[ "$GH_REPO" == example/project ]]
 tip=$(git rev-parse HEAD)
-if [[ "${2:-}" == --json ]]; then
-  if grep -qx gate-query-failed "$CLOSEOUT_FIXTURE/mode"; then
-    printf 'BLOCKED: reviews query failed\n' >&2
-    exit 3
-  fi
-  verdict=NO_PENDING_EVIDENCE
-  status=0
-  if grep -qx gate-blocked "$CLOSEOUT_FIXTURE/mode"; then
-    verdict=BLOCKED
-    status=1
-  elif grep -qx gate-unattributed "$CLOSEOUT_FIXTURE/mode"; then
-    verdict=BLOCKED_UNATTRIBUTED
-    status=4
-  fi
-  printf '{"tip":"%s","repo":"example/project","verdict":"%s","observed_from":"now","observed_to":"now"}\n' "$tip" "$verdict"
-  exit "$status"
-else
-  printf 'tip              %s\n\nverdict: NO_PENDING_EVIDENCE\n' "${tip:0:10}"
+if [[ "${1:-}" == --watch ]]; then
+  shift
+  [[ "$*" == "42 --repo example/project --tip $tip" ]]
+  printf 'tip %s\nverdict: ADMITTED\n' "$tip"
+  exit 0
 fi
+[[ "$*" == "42 --repo example/project --tip $tip --json" ]]
+verdict=BLOCKED
+case $(cat "$CLOSEOUT_FIXTURE/mode") in
+  gate-query-failed) echo "cannot query review threads" >&2; exit 3 ;;
+  gate-blocked) status=1 ;;
+  ci-pending) status=8 ;;
+  *) status=0; verdict=ADMITTED ;;
+esac
+printf '{"tip":"%s","repo":"example/project","pr":42,"base":"main","verdict":"%s"}\n' "$tip" "$verdict"
+exit "$status"
 '''
 
 LAUNCH = r'''#!/usr/bin/env bash
@@ -223,7 +220,7 @@ class CloseoutTest(unittest.TestCase):
         for name in ("confirm-landing", "gate-and-merge", "pr-watch"):
             shutil.copy2(ROOT / pr / name, pr_scripts)
         self.confirm = pr_scripts / "confirm-landing"
-        self.executable(pr_scripts / "bot-gate", BOT_GATE)
+        self.executable(pr_scripts / "bot-gate", ADMISSION)
         self.git(root, "init", "--bare", "-q", "-b", "main", self.up)
         self.git(root, "clone", "-q", self.up, self.main)
         (self.main / "shared").write_text("base\n")
@@ -630,7 +627,7 @@ exec "$FIXTURE_GIT" "$@"
             self.assertTrue(self.w.is_dir())
             path.write_text("success exited 0\n")
         watch_out = self.packet / self.state()["watch_dir"] / "out"
-        watch_out.write_text("verdict: NO_PENDING_EVIDENCE\n")
+        watch_out.write_text("verdict: ADMITTED\n")
         self.assertIn("did not admit", self.close("land", rc=1).stderr)
         self.assertNotIn("pr merge", (self.root / "gh-calls").read_text())
 
@@ -769,7 +766,7 @@ exec "$FIXTURE_GIT" "$@"
         self.open_with_detached_state()
         for mode, rc, verdict in (
             ("gate-blocked", 1, "BLOCKED"),
-            ("gate-unattributed", 4, "BLOCKED_UNATTRIBUTED"),
+            ("ci-pending", 8, "BLOCKED"),
             ("gate-query-failed", 3, None),
         ):
             self.mode.write_text(mode)
@@ -794,7 +791,7 @@ exec "$FIXTURE_GIT" "$@"
         self.mode.write_text("queued-response-lost")
         self.assertIn("merge queued but acknowledgement lost",
                       self.close("land", "--repairs", first, rc=1).stderr)
-        for mode, rc in (("gate-unattributed", 4), ("gate-query-failed", 3)):
+        for mode, rc in (("ci-pending", 8), ("gate-query-failed", 3)):
             self.mode.write_text(mode)
             self.close("land", rc=rc)
             self.assertTrue(self.state().get("merge_attempted"))

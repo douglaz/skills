@@ -104,7 +104,7 @@ else:
 BOT_GATE = """
 import json
 
-print(json.dumps(dict(verdict='NO_PENDING_EVIDENCE', repo='example/repo', tip='a' * 40)))
+print(json.dumps(dict(verdict='ADMITTED', repo='example/repo', pr=42, base='base', tip='a' * 40)))
 """
 
 
@@ -365,7 +365,7 @@ class DetachedTest(unittest.TestCase):
         watch = self.root / "packet/watch"
         (watch / "checkout").mkdir(parents=True)
         (watch / "exit").write_text("success exited 0\n")
-        (watch / "out").write_text(f"tip {HEAD[:10]}\nverdict: NO_PENDING_EVIDENCE\n")
+        (watch / "out").write_text(f"tip {HEAD}\nverdict: ADMITTED\n")
         return dict(watch_dir="watch", watch_started=True)
 
     def test_land_can_dispatch_without_detached_state(self):
