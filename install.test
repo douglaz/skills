@@ -284,6 +284,9 @@ while IFS='|' read -r consumer companion; do
     dependency_failures+="$consumer omitted Claude $companion; "
   elif [[ ! -L "$b/codexhome/skills/$companion" ]]; then
     dependency_failures+="$consumer omitted Codex $companion; "
+  elif [[ ! -f "$b/home/.claude/skills/beads-jsonl-path/SKILL.md" ||
+          ! -f "$b/codexhome/skills/beads-jsonl-path/SKILL.md" ]]; then
+    dependency_failures+="$consumer omitted the filing procedure's tracker skill; "
   elif [[ -L "$b/home/.claude/skills/voice-dna" || -L "$b/codexhome/skills/voice-dna" ]]; then
     dependency_failures+="$consumer installed unrelated voice-dna; "
   fi

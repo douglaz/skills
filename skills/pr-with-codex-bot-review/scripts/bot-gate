@@ -104,14 +104,15 @@ def human_threads(command, host, repo, pr):
 def bot_activity(host, repo, pr, url):
     # Give the advisory its own small budget, outside the admission decision.
     command = partial(run, deadline=None, timeout=2)
-    sources = {
-        "reviews": lambda: nodes(command, host, repo, pr, "reviews", "author { __typename login } createdAt"),
-        "PR comments": lambda: comments(command, host, f"repos/{repo}/issues/{pr}/comments"),
-        "inline comments": lambda: comments(command, host, f"repos/{repo}/pulls/{pr}/comments"),
-    }
-    for source, entries in sources.items():
+    sources = (
+        ("reviews", nodes(command, host, repo, pr, "reviews", "author { __typename login } createdAt")),
+        ("PR comments", comments(command, host, f"repos/{repo}/issues/{pr}/comments")),
+        ("inline comments", comments(command, host, f"repos/{repo}/pulls/{pr}/comments")),
+    )
+    failed = []
+    for source, entries in sources:
         try:
-            for entry in entries():
+            for entry in entries:
                 author = entry["author"]
                 if (author and author["__typename"] == "Bot" and author["login"] in (BOT, BOT + "[bot]")
                         and datetime.fromisoformat(entry["createdAt"].replace("Z", "+00:00")) >= DISABLED):
@@ -120,7 +121,9 @@ def bot_activity(host, repo, pr, url):
                           file=sys.stderr)
                     return
         except ERRORS:
-            print(f"Could not inspect {source} for disabled review bot activity on {url}.", file=sys.stderr)
+            failed.append(source)
+    if failed:
+        print(f"Could not inspect {', '.join(failed)} for disabled review bot activity on {url}.", file=sys.stderr)
 
 
 def comments(command, host, endpoint):

@@ -73,7 +73,7 @@ elif args[:3] == ["api", "--paginate", "--slurp"]:
                 "repos/owner/repo/pulls/42/comments": "inline"}
     channel = channels[args[3]]
     nodes = []
-    if case.get("anomaly") == channel:
+    if case.get("anomaly") == channel and (not case.get("converge") or path.with_suffix(".checks").exists()):
         nodes = [dict(user=dict(login=case.get("login", "chatgpt-codex-connector[bot]"), type="Bot"),
                       created_at=case["date"])]
     print(json.dumps([[], nodes]))
@@ -152,12 +152,10 @@ class Admission(unittest.TestCase):
 
     def test_watch_polls_required_ci_and_prints_anomaly_once(self):
         result = self.invoke("pr-watch", "--interval", "0", "--deadline", "10",
-                             ci="pending", converge=True, anomaly="comment", date="2026-12-19T03:00:00Z")
+                             ci="pending", converge=True, lookups=1, anomaly="comment", date="2026-12-19T03:00:00Z")
         self.assertIn("required CI is pending", result.stdout)
         self.assertIn("verdict: ADMITTED", result.stdout)
         self.assertEqual(1, result.stderr.count(WARNING))
-        self.invoke("pr-watch", "--interval", "0", "--deadline", "10",
-                    ci="pending", converge=True, lookups=1)
         self.invoke("pr-watch", "--deadline", "0", ci="pending", expected=8)
         self.invoke("pr-watch", threads=[("User", False)], ci="pending", expected=1)
 
@@ -169,6 +167,7 @@ class Admission(unittest.TestCase):
     def test_api_uses_the_host_of_the_selected_pr(self):
         result = self.invoke("bot-gate", "--repo", "owner/repo", api_host="forge.example",
                              anomaly="inline", date="2026-12-19T00:00:00Z")
+        self.assertIn(WARNING, result.stderr)
         self.assertIn("https://forge.example/owner/repo/pull/42", result.stderr)
 
 

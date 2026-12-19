@@ -194,7 +194,8 @@ landing. The installed skill and script names remain compatible with existing re
 `scripts/bot-gate` checks that the PR head matches the clean checkout and full
 reviewed tip, required CI is green, and human review threads are resolved.
 `scripts/pr-watch` polls pending required CI. `scripts/gate-and-merge` checks admission
-again and pins the merge request. `scripts/confirm-landing` verifies the landed tree.
+again and pins the merge request. Its offline fixture is `scripts/gate-and-merge.test`.
+`scripts/confirm-landing` verifies the landed tree.
 
 If the disabled GitHub review bot appears, the tooling prints a warning with the
 PR link to report to the supervisor. Read any findings. The warning itself has no

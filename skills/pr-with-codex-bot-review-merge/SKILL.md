@@ -23,8 +23,9 @@ Use the project's approved merge method. The script below handles squash landing
 workflows that use it. It requires the clean checkout, project gate and review on the
 same commit, green required CI, and resolved human review threads.
 
-Pass the intended repository, PR number and full reviewed tip. Save stdout outside
-the checkout as evidence and record the exit status.
+Use `scripts/gate-and-merge` beside `scripts/bot-gate` in the installed
+`pr-with-codex-bot-review` skill. Pass the intended repository, PR number and full
+reviewed tip. Save stdout outside the checkout as evidence and record the exit status.
 
 ```bash
 /path/to/pr-with-codex-bot-review/scripts/gate-and-merge owner/repo 42 0123456789abcdef0123456789abcdef01234567 > /path/outside/checkout/gate.json
@@ -82,7 +83,8 @@ git checkout --no-overwrite-ignore --no-recurse-submodules -B "$BASE" "$TARGET" 
 Pass the repository's gate from its `AGENTS.md` as `--health COMMAND [ARGS...]`, or run it on
 the refreshed base separately. Record the command and exit. Continue after exit 0. If the
 health command fails, the checkout is already on the fetched base and the script returns the
-command's exit status.
+command's exit status. Report the pending Follow-ups from the PR body and complete
+filing after the base is repaired and the post-merge gate passes.
 
 ## File Follow-ups after the post-merge gate
 

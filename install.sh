@@ -111,15 +111,14 @@ discover_skills() {
   printf '%s\n' "${found[@]}"
 }
 
-# Selective installs of either PR skill include the landing procedure and its
-# companion workflow so their cross-references resolve.
+# Keep both PR skills and the follow-up filing dependency together.
 companion_dependencies() {
   case "$1" in
     pr-with-codex-bot-review)
-      printf '%s\n' pr-with-codex-bot-review-merge
+      printf '%s\n' pr-with-codex-bot-review-merge beads-jsonl-path
       ;;
     pr-with-codex-bot-review-merge)
-      printf '%s\n' pr-with-codex-bot-review
+      printf '%s\n' pr-with-codex-bot-review beads-jsonl-path
       ;;
   esac
 }
