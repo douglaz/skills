@@ -50,6 +50,8 @@ require(Path(git("rev-parse", "--show-toplevel")) == repo, "expected a checkout 
 for path in artifacts:
     require(not path.is_symlink() and not path.parent.is_symlink(), f"unexpected build output link: {path}")
     require(not path.exists() or path.is_dir(), f"expected a build output directory: {path}")
+require(not git("ls-files", "--", ".lake/build", "node_modules/.cache"),
+        "tracked build output in a cleanup path")
 require(not git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"),
         "dirty checkout")
 head = git("rev-parse", "--verify", "HEAD")
@@ -126,7 +128,9 @@ def save_plan(path, content):
 plan = None
 if args.update_plan:
     count = f"{len(commits)} commit{'s' if len(commits) != 1 else ''}"
-    plan = (f"Git: {args.branch} ({count} landed)", "Tests: Full gate passed (exit 0)")
+    branch_label = re.sub(r"[a-f0-9]{40,64}|(?<![a-z0-9])[a-f0-9]{7,39}(?![a-z0-9])",
+                          "[commit]", args.branch, flags=re.I)
+    plan = (f"Git: {branch_label} ({count} landed)", "Tests: Full gate passed (exit 0)")
     plan_snapshot(args.update_plan, *plan)
 
 print(f"{ref} {base} -> {head}, {len(commits)} commits checked")

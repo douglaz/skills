@@ -8,7 +8,7 @@ Use <toolchain command> with <quick gate and base> and <full gate>.
 Plan your own steps and build the milestone. File every bug you find in your work.
 Rate P0 for data or money loss, security, secrets or broken core function, P1 for wrong
 supported behaviour, unmet requirements or ineffective checks, P2 for a nonblocking
-defect and P3 for no behaviour change. A fresh maintenance run reviews the branch next.
+defect and P3 for no behaviour change. Follow the project's approved maintenance timing.
 
 ## How to work
 
@@ -38,7 +38,7 @@ defect and P3 for no behaviour change. A fresh maintenance run reviews the branc
   statuses and code and test lines added and removed. Write `RUNDIR/runs/GATE` as one line
   `COMMIT EXIT` for the final full gate. Remove build output you made including `RUNDIR/target`,
   then write the full final commit ID to `RUNDIR/runs/DONE`.
-- Leave landing to the supervisor after maintenance and a passing full gate. No push,
+- Leave landing to the supervisor after the required reviews and a passing full gate. No push,
   merge, pull request or forge writes.
 
 ## Launch and landing controls
@@ -54,7 +54,9 @@ defect and P3 for no behaviour change. A fresh maintenance run reviews the branc
   `run-start.sh --record-filter-stop REPO BRANCH_PREFIX ELAPSED_SECONDS`.
   The recorder accepts stops under 720 seconds. A matching stop from the last
   seven days routes the next launch to the fallback runner. A fresh fix or
-  reopen on the fallback runner carries `runs/PRIOR_ATTEMPTS.md` into its brief.
+  reopen on the fallback runner gets a brief pointing to `runs/PRIOR_ATTEMPTS.md`.
+  The handoff includes aggregate diff statistics and fixed diagnostic labels
+  from the last 40 lines of the previous output.
 - Use `safe-nix-gc.sh` for garbage collection while runs share the machine.
   It checks active services and holds the launch lock during collection.
 - The supervisor can combine an authorized `run-land.sh --push` with
@@ -66,5 +68,6 @@ defect and P3 for no behaviour change. A fresh maintenance run reviews the branc
 - No sudo or system changes. Stay inside RUNDIR except to read the files named here.
 - Never seek or print secrets or credentials.
 - Keep AI, assistant and model mentions out of commit messages, code comments and tracker
-  entries. No Co-Authored-By, session or Generated with trailers.
+  entries. Keep hostnames, raw IPs, emails and credentials out of commit messages.
+  No Co-Authored-By, session or Generated with trailers.
 - <project hard lines>

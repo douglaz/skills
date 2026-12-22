@@ -102,7 +102,7 @@ AUTH_STATUS=1 expect 4 'auth preflight:' clone auth build opus
 AUTH_STATUS=1 RUN_SKIP_AUTH_CHECK=1 clone auth build claude
 
 mkdir -p "$HOME/.config/session-supervisor"
-printf 'LAPTOP_SSH=fixture-laptop\nDESKTOP_SSH=fixture-desktop\n' > "$HOME/.config/session-supervisor/hosts.conf"
+printf 'LAPTOP_SSH=fixture-laptop\nDESKTOP_SSH=fixture-desktop' > "$HOME/.config/session-supervisor/hosts.conf"
 RUN_HOST=auto RUN_PROJECT=remote-project clone dispatch
 [[ $(head -1 dispatch) == fixture-desktop ]]
 grep -q 'RUN_PROJECT=remote-project.*dispatch build sol' dispatch
@@ -127,6 +127,7 @@ git -C "$RUN_ROOT/chain/repo" switch -qc other
 expect 3 'branch gate:' fresh chain fix1
 git -C "$RUN_ROOT/chain/repo" switch -q chain
 RUN_MAX_NAME_STEPS=1 expect 3 'name step cap:' fresh chain fix1
+expect 3 'branch churn:' fresh chain fix003-retry
 fresh chain fix1
 fresh chain reopen2
 expect 3 'branch churn:' fresh chain fix3
@@ -137,6 +138,8 @@ RUN_OVERRIDE_CHURN=1 expect 3 'non-empty' fresh chain fix3
 echo 'Root cause reviewed' > "$RUN_ROOT/chain/runs/ROOT_CAUSE_PAUSE.md"
 RUN_OVERRIDE_CHURN=1 fresh chain fix3
 expect 3 'branch churn:' clone alias build sol chain
+git clone -q upstream mirror
+expect 3 'branch churn:' "$start" mirror-run build sol brief mirror HEAD chain
 
 clone upkeep
 fresh upkeep maint
@@ -161,17 +164,19 @@ echo change > "$repo/changes.txt"
 git -C "$repo" add changes.txt
 git -C "$repo" commit -qm change
 printf 'line %s\n' {1..41} > "$RUN_ROOT/watched/unit-build/err"
-printf 'failed at %s/private/key.txt\nAuthorization: test-secret\n' "$HOME" >> "$RUN_ROOT/watched/unit-build/err"
+printf 'Permission denied at %s/private/key.txt\nfixture-opaque-value\n' "$HOME" >> "$RUN_ROOT/watched/unit-build/err"
 "$start" --record-filter-stop "$work/upstream" feature/ 719
 expect 2 'under 720 seconds' "$start" --record-filter-stop "$work/upstream" feature/ 720
 expect 0 'routing astra to opus' "$start" watched fix1 astra brief resume
 handoff=$RUN_ROOT/watched/runs/PRIOR_ATTEMPTS.md
 grep -q 'Previous step: build (sol)' "$handoff"
-grep -q 'changes.txt' "$handoff"
-grep -qF 'failed at [path]' "$handoff"
-grep -qF '[redacted sensitive line]' "$handoff"
-if grep -qE 'line 3$|private/key|test-secret' "$handoff"; then exit 1; fi
-grep -q 'line 4$' "$handoff"
+grep -q '1 file changed, 1 insertion' "$handoff"
+grep -qF '[permission denied]' "$handoff"
+[[ $(grep -c '^    \[' "$handoff") == 40 ]]
+if grep -qE 'private/key|fixture-opaque-value' "$handoff"; then
+  echo 'Handoff copied private log content' >&2
+  exit 1
+fi
 grep -q 'PRIOR_ATTEMPTS.md' "$HOME/.local/state/watched/brief-fix1.md"
 grep -q ', opus,' "$HOME/.local/state/watched/state.txt"
 clone unrelated build sol other/branch

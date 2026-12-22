@@ -72,19 +72,18 @@ exec 9>>"$ledger/launch.lock"
 flock -n 9 || reject "launch lock: another launch on this host is in progress"
 now=$(date -u +%s)
 
+steps=0
 if [[ -f $state/state.txt ]]; then
   steps=$(awk -v name="$name" '$2 == name && $3 ~ /:$/ { n++ } END { print n+0 }' "$state/state.txt")
-  (( steps < max_steps )) || reject "name step cap: $name has $steps recorded steps (limit $max_steps)"
-  if (( dedup )); then
-    if awk -v name="$name" -v step="$step:" '$2 == name && $3 == step {hit=1} END {exit !hit}' "$state/state.txt"; then
-      reject "launch dedup: $name $step was already launched"
-    fi
-    last=$(awk -v name="$name" '$2 == name && $3 ~ /:$/ {last=$1} END {print last}' "$state/state.txt")
-    if [[ -n $last ]]; then
-      last_epoch=$(date -u -d "$last" +%s) || die "invalid launch timestamp"
-      (( now - last_epoch >= dedup )) || reject "launch dedup: wait $dedup seconds between launches of $name"
-    fi
+fi
+(( steps < max_steps )) || reject "name step cap: $name has $steps recorded steps (limit $max_steps)"
+if (( steps && dedup )); then
+  if awk -v name="$name" -v step="$step:" '$2 == name && $3 == step {hit=1} END {exit !hit}' "$state/state.txt"; then
+    reject "launch dedup: $name $step was already launched"
   fi
+  last=$(awk -v name="$name" '$2 == name && $3 ~ /:$/ {last=$1} END {print last}' "$state/state.txt")
+  last_epoch=$(date -u -d "$last" +%s) || die "invalid launch timestamp"
+  (( now - last_epoch >= dedup )) || reject "launch dedup: wait $dedup seconds between launches of $name"
 fi
 [[ ! -e $dir/unit-$step ]] || die "step exists"
 for prior_dir in "$dir"/unit-*; do
@@ -99,21 +98,27 @@ else
   [[ -d $dir/repo && -d $dir/runs ]] || die "missing checkout or run records"
   branch=$(git -C "$dir/repo" branch --show-current)
   [[ -n $branch ]] || die "checkout is detached"
-  pinned_branch=$branch
-  if [[ -e $dir/runs/branch ]]; then
-    pinned_branch=$(<"$dir/runs/branch")
-  elif [[ -f $state/state.txt ]]; then
-    pinned_branch=$(awk -v name="$name" -v current="$branch" '
-      $2 == name && $7 == "base" && $9 == "on" { pinned=$10; sub(/,$/, "", pinned); exit }
-      END { print pinned != "" ? pinned : current }
-    ' "$state/state.txt")
-  fi
-  [[ $pinned_branch == "$branch" ]] || reject "branch gate: $name is pinned to $pinned_branch"
   src=$(git -C "$dir/repo" remote get-url origin 2>/dev/null || printf '%s\n' "$dir/repo")
   if [[ $src != /* && $src != *:* ]]; then src=$dir/repo/$src; fi
 fi
+pinned_branch=$branch
+if [[ -e $dir/runs/branch ]]; then
+  pinned_branch=$(<"$dir/runs/branch")
+elif (( steps )); then
+  pinned_branch=$(awk -v name="$name" -v current="$branch" '
+    $2 == name && $7 == "base" && $9 == "on" { pinned=$10; sub(/,$/, "", pinned); exit }
+    END { print pinned != "" ? pinned : current }
+  ' "$state/state.txt")
+fi
+[[ $pinned_branch == "$branch" ]] || reject "branch gate: $name is pinned to $pinned_branch"
 identity=$(repo_identity "$src")
 repo_key=$(key_for "$identity")
+if [[ -f $state/repo-key ]]; then
+  repo_key_saved=$(<"$state/repo-key")
+  [[ $repo_key_saved =~ ^[0-9a-f]{64}$ ]] || die "invalid repository key"
+  if [[ $mode == clone && $repo_key != "$repo_key_saved" ]]; then die "name has a different source repository"; fi
+  repo_key=$repo_key_saved
+fi
 branch_key=$(key_for "$branch")
 journal=$ledger/$repo_key/$branch_key.log
 total=0 fixes=0 maintenance=0 churn=0
@@ -125,13 +130,15 @@ if [[ -f $journal ]]; then
   ' "$journal")
 fi
 case $step in
-  fix*|reopen*) ((++fixes)); step_round=${step#fix}; step_round=${step_round#reopen}
-    if whole_number "$step_round" && (( step_round > fixes )); then fixes=$step_round; fi
-    if (( fixes > max_fix )); then churn=1; fi ;;
-  maint*) ((++maintenance)); step_round=${step#maint}
-    if whole_number "$step_round" && (( step_round > maintenance )); then maintenance=$step_round; fi
-    if (( maintenance > max_maint )); then churn=1; fi ;;
+  fix*|reopen*) rounds=$((fixes + 1)) max_rounds=$max_fix ;;
+  maint*) rounds=$((maintenance + 1)) max_rounds=$max_maint ;;
+  *) rounds=0 max_rounds=0 ;;
 esac
+if [[ $step =~ ^(fix|reopen|maint)0*([1-9][0-9]*) ]]; then
+  step_round=${BASH_REMATCH[2]}
+  if ! whole_number "$step_round" || (( step_round > max_rounds )); then churn=1; fi
+fi
+if (( rounds > max_rounds )); then churn=1; fi
 if (( total >= max_runs || churn )); then
   [[ ${RUN_OVERRIDE_CHURN:-0} == 1 && -s $dir/runs/ROOT_CAUSE_PAUSE.md ]] ||
     reject "branch churn: $step exceeds a limit for $branch (runs $max_runs, fix/reopen $max_fix, maintenance $max_maint). Set RUN_OVERRIDE_CHURN=1 and write a non-empty runs/ROOT_CAUSE_PAUSE.md."
@@ -169,7 +176,8 @@ fi
 if [[ $runner == claude && ${RUN_SKIP_AUTH_CHECK:-0} != 1 ]]; then
   timeout 10 "$exe" auth status >/dev/null 2>&1 || { echo "auth preflight: sign-in required" >&2; exit 4; }
 fi
-inferred_project=${identity##*/}
+inferred_project=${src%/}
+inferred_project=${inferred_project##*/}
 inferred_project=${inferred_project##*:}
 project=${RUN_PROJECT:-${inferred_project%.git}}
 [[ $project =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || {
@@ -187,6 +195,7 @@ status=$(git -C "$dir/repo" status --porcelain)
 [[ -z $status ]] || die "checkout not clean"
 base=$(git -C "$dir/repo" rev-parse HEAD)
 printf '%s\n' "$branch" > "$dir/runs/branch"
+printf '%s\n' "$repo_key" > "$state/repo-key"
 mkdir -p "$dir/target" "$(dirname -- "$journal")"
 step_brief=$state/brief-$step.md
 [[ $brief -ef $step_brief ]] || cp -- "$brief" "$step_brief"
@@ -201,15 +210,17 @@ if [[ $mode == fresh && $runner == claude && ( $step == fix* || $step == reopen*
   [[ $prior =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || prior=unknown
   case $prior_model in sol|astra|opus|claude) ;; *) prior_model=unknown ;; esac
   prior_log=$dir/unit-$prior/err
-  [[ -s $prior_log ]] || prior_log=$dir/runs/log.md
+  [[ -s $prior_log && ! -L $prior_log ]] || prior_log=$dir/runs/log.md
+  handoff=$(mktemp "$dir/runs/.prior-attempts.XXXXXXXX")
   {
     printf '# Prior attempts\n\nPrevious step: %s (%s)\n\n## Changes since the run base\n\n' "$prior" "$prior_model"
     if [[ -s $dir/runs/base ]]; then
-      git -C "$dir/repo" diff --stat "$(<"$dir/runs/base")"..HEAD -- | sed 's/^/    /'
+      git -C "$dir/repo" diff --shortstat "$(<"$dir/runs/base")"..HEAD --
     fi
     printf '\n## Previous output (last 40 lines)\n\n'
-    if [[ -s $prior_log ]]; then handoff_log "$prior_log"; fi
-  } > "$dir/runs/PRIOR_ATTEMPTS.md"
+    if [[ -s $prior_log && ! -L $prior_log ]]; then handoff_log "$prior_log"; fi
+  } > "$handoff"
+  mv -T -- "$handoff" "$dir/runs/PRIOR_ATTEMPTS.md"
   pointer='Review ../runs/PRIOR_ATTEMPTS.md before starting this step.'
   if ! grep -Fxq -- "$pointer" "$step_brief"; then printf '\n%s\n' "$pointer" >> "$step_brief"; fi
 fi

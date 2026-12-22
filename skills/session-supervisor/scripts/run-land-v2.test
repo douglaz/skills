@@ -10,12 +10,16 @@ cd "$work"
 mkdir -p bin "$HOME" run/runs run/target
 cat > bin/systemctl <<'STUB'
 #!/bin/sh
-test "$*" = '--user list-units --type=service --state=running --no-legend *-build* *-maint* *-fix* *-reopen*' || exit 9
+test "$*" = '--user list-units --type=service --state=active,activating,deactivating --no-legend *-build* *-maint* *-fix* *-reopen*' || exit 9
 test "${LIST_UNITS_FAIL:-0}" = 0 || exit 9
 printf '%s\n' "${RUNNING_UNITS:-}"
 STUB
 cat > bin/nix-collect-garbage <<'STUB'
 #!/bin/sh
+if flock -n "$HOME/.local/state/run-ledger/launch.lock" true; then
+  echo 'collector ran without the launch lock' >&2
+  exit 1
+fi
 printf '%s\n' "$@" > gc-called
 STUB
 chmod +x bin/*
@@ -57,10 +61,18 @@ land=("$here/run-land.sh" "$rundir" origin main)
 expect 2 'require --push' "${land[@]}" --prune-repo
 "${land[@]}"
 [[ -f $repo/.lake/build/result && -f $repo/node_modules/.cache/result ]]
-echo '## Snapshot' > invalid-plan.md
-echo '## Snapshot' >> invalid-plan.md
+printf '## Snapshot\n## Snapshot\n' > invalid-plan.md
 expect 1 'one ## Snapshot' "${land[@]}" --push --update-plan invalid-plan.md
 [[ $(git -C upstream rev-parse main) != "$head" ]]
+git -C "$repo" add -f .lake/build/result
+git -C "$repo" commit -qm 'Track fixture output'
+tracked_head=$(git -C "$repo" rev-parse HEAD)
+printf '%s\n' "$tracked_head" > "$rundir/runs/DONE"
+printf '%s 0\n' "$tracked_head" > "$rundir/runs/GATE"
+expect 1 'tracked build output' "${land[@]}" --push
+git -C "$repo" reset -q "$head"
+printf '%s\n' "$head" > "$rundir/runs/DONE"
+printf '%s 0\n' "$head" > "$rundir/runs/GATE"
 "${land[@]}" --push --update-plan PLAN.md
 [[ ! -e $repo/.lake/build && ! -e $repo/node_modules/.cache && ! -e $rundir/target ]]
 [[ $(git -C upstream rev-parse main) == "$head" ]]
@@ -68,13 +80,19 @@ grep -qx 'Git: main (1 commit landed)' PLAN.md
 grep -qx 'Tests: Full gate passed (exit 0)' PLAN.md
 grep -qx 'Git: outside' PLAN.md
 grep -qx 'Tests: outside' PLAN.md
+git -C upstream branch "report/$head" "$head"
+"$here/run-land.sh" "$rundir" origin "report/$head" --push --prune-repo --update-plan PLAN.md
+grep -Fxq 'Git: report/[commit] (0 commits landed)' PLAN.md
 if grep -q "$head" PLAN.md; then exit 1; fi
-"${land[@]}" --push --prune-repo
 [[ ! -e $repo && -s $rundir/runs/GATE ]]
 
 gc=$here/safe-nix-gc.sh
-RUNNING_UNITS='sample-maint.service loaded active running' expect 3 'interlock' "$gc" -d
+RUNNING_UNITS='sample-maint.service loaded activating start' expect 3 'services are active' "$gc" -d
 LIST_UNITS_FAIL=1 expect 3 'cannot list' "$gc"
+exec 7>>"$HOME/.local/state/run-ledger/launch.lock"
+flock 7
+expect 3 'collection is in progress' "$gc"
+exec 7>&-
 [[ ! -e gc-called ]]
 "$gc" --delete-older-than 14d
 [[ $(cat gc-called) == $'--delete-older-than\n14d' ]]

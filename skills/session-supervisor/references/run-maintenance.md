@@ -10,15 +10,19 @@ Use <toolchain command> with <quick gate and base> and <full gate>.
 - Pass 1 reads the build notes, branch diff and filed bugs. Confirm each bug by
   inspection or a failing test and close disproved findings with a reason.
   Fix real P0s and P1s and file P2s and P3s as non-blocking tracker items.
-  Flag any credible P0 for the owner immediately in the log and hold landing.
+  Hold landing for an open P0. Escalate it to the owner when it affects live
+  production or real funds, needs an owner-only step, or cannot be fixed.
   Keep any simplification tied to maintenance scope. New features are out of scope.
 - Any Pass 2 after `fix1` verifies only Pass 1's P0/P1 list and its regression
   checks. File any newly noticed style or wording nits as tracker items and
   proceed with landing once the blockers and gates clear.
 - If `sol` fails `fix1` on the same failure, route `fix2` to `astra` or `opus`.
-- Skip maintenance on slices below 150 LOC. For mature internal development
-  repos, batch maintenance every three to five milestones. Keep pre-PR
-  maintenance on third-party and money-path repos.
+- Run maintenance after every milestone until the project has had three runs.
+  Where the owner has approved a risk-tiered cadence, skip maintenance on slices
+  below 150 LOC and batch it every three to five milestones on mature internal
+  projects. Run maintenance before opening PRs for published or production code,
+  including money-path code. For upstream contributions, have the designated
+  reviewer read the exact diff and text before posting.
 
 ## How to work
 
@@ -50,5 +54,6 @@ Use <toolchain command> with <quick gate and base> and <full gate>.
 - No sudo or system changes. Stay inside RUNDIR except to read the files named here.
 - Never seek or print secrets or credentials.
 - Keep AI, assistant and model mentions out of commit messages, code comments and tracker
-  entries. No Co-Authored-By, session or Generated with trailers.
+  entries. Keep hostnames, raw IPs, emails and credentials out of commit messages.
+  No Co-Authored-By, session or Generated with trailers.
 - <project hard lines>

@@ -17,7 +17,8 @@ choose_host() {
   local probe command result load cores free present ratio
   local chosen= best= existing=
   if [[ -r $config && ( -z $laptop || -z $desktop ) ]]; then
-    while IFS='=' read -r key value; do
+    while IFS='=' read -r key value || [[ -n $key ]]; do
+      value=${value%$'\r'}
       case $key in
         LAPTOP_SSH) laptop=${laptop:-$value} ;;
         DESKTOP_SSH) desktop=${desktop:-$value} ;;
@@ -59,11 +60,27 @@ if [[ -d $1/$2/repo ]]; then echo yes; else echo no; fi'
 }
 
 repo_identity() {
-  case $1 in
-    file:///*) realpath -m -- "${1#file://}" ;;
-    *://*|*:*) printf '%s\n' "${1%/}" ;;
-    *) realpath -m -- "$1" ;;
-  esac
+  local source=$1 origin prefix
+  local -A seen=()
+  # Follow local clones back to the same upstream used by the branch ledger.
+  while :; do
+    case $source in
+      file:///*) source=${source#file://} ;;
+      *://*|*:*) printf '%s\n' "${source%/}"; return ;;
+    esac
+    source=$(realpath -m -- "$source") || return
+    [[ ! -v seen[$source] ]] || die "cyclic local Git origins"
+    seen[$source]=1
+    if ! prefix=$(git -C "$source" rev-parse --show-prefix 2>/dev/null) || [[ -n $prefix ]] ||
+       ! origin=$(git -C "$source" remote get-url origin 2>/dev/null); then
+      printf '%s\n' "$source"
+      return
+    fi
+    case $origin in
+      /*|*://*|*:*) source=$origin ;;
+      *) source=$source/$origin ;;
+    esac
+  done
 }
 
 key_for() {
@@ -101,17 +118,19 @@ import re
 import sys
 
 with Path(sys.argv[1]).open(encoding="utf-8", errors="replace") as log:
+    # Unlabelled values and multiline dumps can contain secrets. Emit only fixed labels.
+    diagnostics = {
+        "permission denied": "permission denied",
+        "no space left on device": "out of disk space",
+        "out of memory": "out of memory",
+        "timed out": "timeout",
+        "content filter": "content filter",
+        "test failed": "test failure",
+    }
     for line in deque(log, maxlen=40):
         line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line)
-        line = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", line.rstrip("\n"))
-        if re.search(r"(?i)\b(?:authorization|bearer|password|passwd|secrets?|credentials?|"
-                     r"[\w-]*(?:token|api[_ -]?key|private[_ -]?key))\b", line):
-            print("[redacted sensitive line]")
-            continue
-        line = re.sub(r"\b\w+://[^\s<>\"']+", "[url]", line)
-        line = re.sub(r"(?<![\w/])[\w.+-]+@[\w.-]+", "[address]", line)
-        line = re.sub(r"(?<![\w/])(?:~|\.{1,2})?/[^\s<>\"'`]+", "[path]", line)
-        line = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[address]", line)
-        print("    " + line if line else "")
+        label = next((label for phrase, label in diagnostics.items() if phrase in line.lower()),
+                     "redacted output")
+        print(f"    [{label}]")
 PY
 }
