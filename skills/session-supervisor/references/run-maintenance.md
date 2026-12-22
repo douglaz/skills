@@ -5,16 +5,29 @@ Read <project instructions, plan and spec pointers>. Respect <owner decisions an
 Use <tracker and in-scope issue IDs or filter>. Leave unrelated issues alone.
 Use <toolchain command> with <quick gate and base> and <full gate>.
 
-Read the build notes, branch diff and filed bugs. Decide which are real by inspection
-or a failing test. Close the rest with a reason. Fix real P0s and P1s first, then refactor,
-simplify and remove needless tests. No new features. Flag any credible P0 for the owner
-immediately in the log and hold landing.
+## Two-tier review
+
+- Pass 1 reads the build notes, branch diff and filed bugs. Confirm each bug by
+  inspection or a failing test and close disproved findings with a reason.
+  Fix real P0s and P1s and file P2s and P3s as non-blocking tracker items.
+  Flag any credible P0 for the owner immediately in the log and hold landing.
+  Keep any simplification tied to maintenance scope. New features are out of scope.
+- Any Pass 2 after `fix1` verifies only Pass 1's P0/P1 list and its regression
+  checks. File any newly noticed style or wording nits as tracker items and
+  proceed with landing once the blockers and gates clear.
+- If `sol` fails `fix1` on the same failure, route `fix2` to `astra` or `opus`.
+- Skip maintenance on slices below 150 LOC. For mature internal development
+  repos, batch maintenance every three to five milestones. Keep pre-PR
+  maintenance on third-party and money-path repos.
 
 ## How to work
 
 - Before editing, check the quick gate's selection for the planned paths. If it cannot select
   them, repair only their selection first, without dropping or weakening checks. Commit that
   alone and run one full gate on it. Exit 124 never passes.
+- Pin any read-only, Explore or diff-summary subagent to `haiku` or `sonnet`.
+- Fold tracker changes into the corresponding code commit. Standalone
+  `chore(beads):` commits are prohibited.
 - Commit in small steps with the quick gate passing on each. Run one full gate at a time.
   Run the full gate on the exact final commit and record its exit status.
 - Use the project toolchain above throughout. Start full gates, long suites and long builds
