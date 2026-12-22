@@ -485,14 +485,13 @@ SEATS = ('fable', 'opus', 'sonnet', 'haiku', 'mythos', 'astra', 'sol', 'gemini',
 SEAT_RES = tuple((s, re.compile(r'(?:^|[-_/.])' + re.escape(s) + r'(?:$|[-_/.0-9\[])')) for s in SEATS)
 
 
+def tier_of(model, default='other'):
+    m = (model or '').replace(' [advisor]', '').lower()
+    return next((s for s, rx in SEAT_RES if rx.search(m)), default)
+
+
 def seat_of(model):
-    m = (model or '').replace(' [advisor]', '').lower()
-    return next((s for s, rx in SEAT_RES if rx.search(m)), model)
-
-
-def tier_of(model):
-    m = (model or '').replace(' [advisor]', '').lower()
-    return next((s for s, rx in SEAT_RES if rx.search(m)), 'other')
+    return tier_of(model, model)
 
 
 # ---------- path masking and projects.tsv ----------
@@ -541,38 +540,29 @@ def _mask_enc_ipv6(m):
         return raw
 
 
+def _rewrite_encoded_rest(rest, prefix):
+    rm = ENC_KNOWN_ROOT_RE.search(rest)
+    if rm:
+        return prefix + rest[rm.start():]
+    return prefix if '-' not in rest else prefix + '-<encoded>'
+
+
 def _mask_encoded_home_seg(d):
     """Mask all Claude-encoded home directory markers inside one segment (including hyphenated usernames)."""
     enc_home = re.sub(r'[^a-zA-Z0-9]', '-', str(Path.home()))
     if enc_home and (d == enc_home or d.startswith(enc_home + '-')):
         d = '~' + d[len(enc_home):]
-    else:
-        m = ENC_HOME_PREFIX_RE.match(d)
-        if m:
-            rest = m.group(1)
-            rm = ENC_KNOWN_ROOT_RE.search(rest)
-            if rm:
-                d = '~' + rest[rm.start():]
-            elif '-' not in rest:
-                d = '~'
-            else:
-                d = '~-<encoded>'
-        elif d == '-root' or d.startswith('-root-'):
-            d = '~' + d[5:]
+    elif m := ENC_HOME_PREFIX_RE.match(d):
+        d = _rewrite_encoded_rest(m.group(1), '~')
+    elif d == '-root' or d.startswith('-root-'):
+        d = '~' + d[5:]
 
-    def _mask_embedded(m):
-        rest = m.group(1)
-        rm = ENC_KNOWN_ROOT_RE.search(rest)
-        if rm:
-            return '-~' + rest[rm.start():]
-        return '-~' if '-' not in rest else '-~-<encoded>'
-
+    needle = '-' + enc_home.lstrip('-') if enc_home else ''
     while True:
         prev = d
-        if enc_home and ('-' + enc_home.lstrip('-')) in d:
-            needle = '-' + enc_home.lstrip('-')
+        if needle and needle in d:
             d = d.replace(needle + '-', '-~-').replace(needle, '-~')
-        d = re.sub(r'(?i)-(?:home|Users)-([^/\s]+)', _mask_embedded, d)
+        d = re.sub(r'(?i)-(?:home|Users)-([^/\s]+)', lambda m: _rewrite_encoded_rest(m.group(1), '-~'), d)
         d = re.sub(r'(?i)-root(?=-|$)', '-~', d)
         if d == prev:
             break
@@ -1046,6 +1036,59 @@ def milestone(cwd, project):
     return None
 
 
+CLAUDE_TOKEN_KEYS = ('input_uncached', 'cache_write_5m', 'cache_write_1h', 'cache_write_untiered', 'cache_read', 'output')
+
+
+def _iter_claude_messages(o, files, msgs, notes, counted=None):
+    for by_rel in msgs.values():
+        rels = [r for r in by_rel if r in files]
+        if not rels:
+            continue
+        # an id in several files (a forked session): take the first eligible file with a valid timestamp
+        eligible = [r for r in rels if not files[r]['excluded']
+                    and (counted is None or not files[r]['mixed'] or files[r]['session'] in counted)]
+        chosen = next((r for r in eligible if parse_ts(by_rel[r][0]) is not None), eligible[0] if eligible else rels[-1])
+        ts, model, cwd, usage, effort = by_rel[chosen]
+        f = files[chosen]
+        if f['excluded']:
+            continue
+        if parse_ts(ts) is None:
+            notes['calls with a missing or malformed timestamp (left out)'] += 1
+            continue
+        if not in_window(o, ts) or model == '<synthetic>':
+            continue
+        yield f, ts, model, cwd, usage, effort
+
+
+def _iter_priced_claude_rows(usage, model, effort, prices):
+    for m2, kind, c, fast, row_effort in claude_usage_rows(usage, model, effort):
+        if not any(c[k] for k in CLAUDE_TOKEN_KEYS):
+            continue
+        safe_m2 = sanitize_label(m2)
+        name = safe_m2 + (' [advisor]' if kind == 'advisor' else '')
+        usd = price_claude(lookup(prices['claude'], m2), c, fast)
+        yield m2, safe_m2, name, c, fast, row_effort, usd
+
+
+def _iter_priced_codex(o, sessions, calls, notes, prices):
+    for sid, ts, model, effort, call_cwd, u in calls:
+        if parse_ts(ts) is None:
+            notes['calls with a missing or malformed timestamp (left out)'] += 1
+            continue
+        if not in_window(o, ts) or sid in o.exclude_session:
+            continue
+        s = sessions[sid]
+        eff_cwd = call_cwd or s['cwd']
+        # input_tokens includes the cached and cache-write parts (cache writes were 0 in every rollout seen so far)
+        i, ca, cw = (u.get(k, 0) or 0 for k in ('input_tokens', 'cached_input_tokens', 'cache_write_input_tokens'))
+        c = dict(input_uncached=i - ca - cw, cache_write_5m=0, cache_write_1h=0, cache_write_untiered=cw, cache_read=ca,
+                 output=u.get('output_tokens', 0) or 0, reasoning_in_output=u.get('reasoning_output_tokens', 0) or 0,
+                 web_searches=0)
+        safe_model = sanitize_label(model)
+        usd, long = price_codex(lookup(prices['codex'], model), c, i)
+        yield sid, s, ts, model, safe_model, effort, eff_cwd, c, usd, long
+
+
 def build(o, lanes):
     milestones = {}
     prices = json.load(open(o.prices, encoding='utf-8'))
@@ -1121,23 +1164,7 @@ def build(o, lanes):
         elif f['included'] or (f['refs_any'] and f['refs_key'] / f['refs_any'] >= o.assistant_share):
             counted.add(s)
     counted -= set(o.exclude_session)
-    for by_rel in msgs.values():
-        rels = [r for r in by_rel if r in files]
-        if not rels:
-            continue
-        # an id in several files (a forked session): take the first eligible file with a valid timestamp
-        eligible = [r for r in rels if not files[r]['excluded']
-                    and (not files[r]['mixed'] or files[r]['session'] in counted)]
-        chosen = next((r for r in eligible if parse_ts(by_rel[r][0]) is not None), eligible[0] if eligible else rels[-1])
-        ts, model, cwd, usage, effort = by_rel[chosen]
-        f = files[chosen]
-        if f['excluded']:
-            continue
-        if parse_ts(ts) is None:
-            notes['calls with a missing or malformed timestamp (left out)'] += 1
-            continue
-        if not in_window(o, ts) or model == '<synthetic>':
-            continue
+    for f, ts, model, cwd, usage, effort in _iter_claude_messages(o, files, msgs, notes, counted):
         mapped = True  # an unmapped entrypoint keeps explicit Run evidence but never the time window
         parent = f.get('parent', f)
         role, seat = lanes.role([parent['session']], parent['first'] if parent['entry'] not in INTERACTIVE_ENTRY else '',
@@ -1166,12 +1193,7 @@ def build(o, lanes):
         # an assistant session spans many beads, so its first prompt names none of them reliably
         bead = runs[run]['bead'] if run else '' if role.startswith('assistant (') or role == 'assistant' else bead_from(f['first'], f['dir'])
         how = how if run else ('id in prompt or dir name' if bead else how)
-        for m2, kind, c, fast, row_effort in claude_usage_rows(usage, model, effort):
-            if not any(c[k] for k in ('input_uncached', 'cache_write_5m', 'cache_write_1h', 'cache_write_untiered', 'cache_read', 'output')):
-                continue
-            safe_m2 = sanitize_label(m2)
-            name = safe_m2 + (' [advisor]' if kind == 'advisor' else '')
-            usd = price_claude(lookup(prices['claude'], m2), c, fast)
+        for _, safe_m2, name, c, fast, row_effort, usd in _iter_priced_claude_rows(usage, model, effort, prices):
             notes['claude cache writes without a tier (priced at 1h)'] += c['cache_write_untiered']
             notes['claude fast-mode calls'] += fast
             notes['claude web searches (unpriced unless prices.json sets web_search_per_request)'] += c['web_searches']
@@ -1182,16 +1204,7 @@ def build(o, lanes):
                                **c, fast=int(fast), long_context=0, weight=weight(c), usd=usd, effort=row_effort))
 
     # Codex
-    for sid, ts, model, effort, call_cwd, u in calls:
-        if parse_ts(ts) is None:
-            notes['calls with a missing or malformed timestamp (left out)'] += 1
-            continue
-        if not in_window(o, ts):
-            continue
-        s = sessions[sid]
-        if sid in o.exclude_session:
-            continue
-        eff_cwd = call_cwd or s['cwd']
+    for sid, s, ts, model, safe_model, effort, eff_cwd, c, usd, long in _iter_priced_codex(o, sessions, calls, notes, prices):
         chain, root = [sid], s  # a subagent's role and Run come from the session that spawned it
         while root.get('parent') in sessions and root['parent'] not in chain:
             chain.append(root['parent'])
@@ -1200,7 +1213,7 @@ def build(o, lanes):
         if not role:
             if root['interactive']:  # a child whose parent rollout is missing still knows it was spawned
                 role = 'assistant (codex)' if root is s and not s['parent'] else 'assistant subagent (codex)'
-            elif any(c in by_mgr for c in chain):
+            elif any(ch in by_mgr for ch in chain):
                 role = 'rloop Manager'
             else:
                 role = prompt_role(root['first'], in_repo(root['cwd'])) or ('other (repo cwd)' if in_repo(root['cwd']) else 'panel reader')
@@ -1216,13 +1229,6 @@ def build(o, lanes):
             role, seat, how = 'run', '', 'run directory'
             when = parse_ts(ts)
             step = next((name for start, name in reversed(launches) if start <= when), 'unknown')
-        # input_tokens includes the cached and cache-write parts (cache writes were 0 in every rollout seen so far)
-        i, ca, cw = (u.get(k, 0) or 0 for k in ('input_tokens', 'cached_input_tokens', 'cache_write_input_tokens'))
-        c = dict(input_uncached=i - ca - cw, cache_write_5m=0, cache_write_1h=0, cache_write_untiered=cw, cache_read=ca,
-                 output=u.get('output_tokens', 0) or 0, reasoning_in_output=u.get('reasoning_output_tokens', 0) or 0,
-                 web_searches=0)
-        safe_model = sanitize_label(model)
-        usd, long = price_codex(lookup(prices['codex'], model), c, i)
         notes['home ' + home_of(eff_cwd)] += bool(home_of(eff_cwd))
         ledger.append(dict(provider='codex', model=safe_model, role=role,
                            seat=seat or (seat_of(safe_model) if 'rloop' in role or role == 'panel reader' else ''),
@@ -1410,69 +1416,34 @@ def build_unmapped(o):
     files, msgs = scan_claude(o, all_dirs=True, notes=notes)
     sessions, calls, _ = scan_codex(o, all_sessions=True, notes=notes)
 
-    for by_rel in msgs.values():
-        rels = [r for r in by_rel if r in files]
-        if not rels:
-            continue
-        eligible = [r for r in rels if not files[r]['excluded']]
-        chosen = next((r for r in eligible if parse_ts(by_rel[r][0]) is not None), eligible[0] if eligible else rels[-1])
-        ts, model, cwd, usage, effort = by_rel[chosen]
-        f = files[chosen]
-        if f['excluded']:
-            continue
-        if parse_ts(ts) is None:
-            notes['calls with a missing or malformed timestamp (left out)'] += 1
-            continue
-        if not in_window(o, ts) or model == '<synthetic>':
-            continue
-        raw_cwd = cwd
-        masked = mask_path(raw_cwd, '' if raw_cwd else f['dir'])
-        slug = slug_of(raw_cwd, masked, o.ref_re, o.custom_ref_re)
-        proj = match_project(rules, raw_cwd, masked, '' if raw_cwd else f['dir'])
-        for m2, kind, c, fast, _ in claude_usage_rows(usage, model, effort):
-            if not any(c[k] for k in ('input_uncached', 'cache_write_5m', 'cache_write_1h', 'cache_write_untiered', 'cache_read', 'output')):
-                continue
-            safe_m2 = sanitize_label(m2)
-            usd = price_claude(lookup(prices['claude'], m2), c, fast)
-            notes['unpriced claude ' + safe_m2] += usd is None
-            rows.append(dict(
-                provider='claude', model=safe_m2 + (' [advisor]' if kind == 'advisor' else ''), tier=tier_of(m2),
-                project=proj, slug=slug, directory=masked, ts=ts,
-                input_uncached=c['input_uncached'],
-                cache_write=c['cache_write_5m'] + c['cache_write_1h'] + c['cache_write_untiered'],
-                cache_read=c['cache_read'], output=c['output'], weight=weight(c), usd=usd))
-
-    for sid, ts, model, _, call_cwd, u in calls:
-        if parse_ts(ts) is None:
-            notes['calls with a missing or malformed timestamp (left out)'] += 1
-            continue
-        if not in_window(o, ts) or sid in o.exclude_session:
-            continue
-        raw_cwd = call_cwd or sessions[sid]['cwd']
-        masked = mask_path(raw_cwd)
-        slug = slug_of(raw_cwd, masked, o.ref_re, o.custom_ref_re)
-        proj = match_project(rules, raw_cwd, masked, '')
-        i, ca, cw = (u.get(k, 0) or 0 for k in ('input_tokens', 'cached_input_tokens', 'cache_write_input_tokens'))
-        c = dict(input_uncached=i - ca - cw, cache_write_5m=0, cache_write_1h=0, cache_write_untiered=cw, cache_read=ca,
-                 output=u.get('output_tokens', 0) or 0, reasoning_in_output=u.get('reasoning_output_tokens', 0) or 0,
-                 web_searches=0)
-        safe_model = sanitize_label(model)
-        usd, _ = price_codex(lookup(prices['codex'], model), c, i)
-        notes['unpriced codex ' + safe_model] += usd is None
+    def add_row(provider, raw_model, display_model, raw_cwd, fallback_dir, ts, c, usd):
+        masked = mask_path(raw_cwd, fallback_dir)
         rows.append(dict(
-            provider='codex', model=safe_model, tier=tier_of(model),
-            project=proj, slug=slug, directory=masked, ts=ts,
-            input_uncached=c['input_uncached'], cache_write=cw, cache_read=ca,
-            output=c['output'], weight=weight(c), usd=usd))
+            provider=provider, model=display_model, tier=tier_of(raw_model),
+            project=match_project(rules, raw_cwd, masked, fallback_dir),
+            slug=slug_of(raw_cwd, masked, o.ref_re, o.custom_ref_re),
+            directory=masked, ts=ts, input_uncached=c['input_uncached'],
+            cache_write=c['cache_write_5m'] + c['cache_write_1h'] + c['cache_write_untiered'],
+            cache_read=c['cache_read'], output=c['output'], weight=weight(c), usd=usd))
+
+    for f, ts, model, cwd, usage, effort in _iter_claude_messages(o, files, msgs, notes):
+        fallback = '' if cwd else f['dir']
+        for m2, safe_m2, name, c, _, _, usd in _iter_priced_claude_rows(usage, model, effort, prices):
+            notes['unpriced claude ' + safe_m2] += usd is None
+            add_row('claude', m2, name, cwd, fallback, ts, c, usd)
+
+    for _, _, ts, model, safe_model, _, raw_cwd, c, usd, _ in _iter_priced_codex(o, sessions, calls, notes, prices):
+        notes['unpriced codex ' + safe_model] += usd is None
+        add_row('codex', model, safe_model, raw_cwd, '', ts, c, usd)
     return rows, notes, prices
 
 
 def _agg_unmapped(rows, key_fn, extra_fn=None):
     buckets = {}
     for r in rows:
-        k = key_fn(r)
-        b = buckets.setdefault(k, dict(providers=set(), extra=set(), calls=0, unpriced_calls=0,
-                                       input_uncached=0, cache_write=0, cache_read=0, output=0, weight=0.0, usd=0.0))
+        b = buckets.setdefault(key_fn(r), dict(providers=set(), extra=set(), calls=0, unpriced_calls=0,
+                                               input_uncached=0, cache_write=0, cache_read=0, output=0,
+                                               weight=0.0, usd=0.0, unmapped_usd=0.0))
         b['providers'].add(r['provider'])
         if extra_fn:
             b['extra'].add(extra_fn(r))
@@ -1480,7 +1451,10 @@ def _agg_unmapped(rows, key_fn, extra_fn=None):
         b['unpriced_calls'] += r['usd'] is None
         for col in ('input_uncached', 'cache_write', 'cache_read', 'output', 'weight'):
             b[col] += r[col] or 0
-        b['usd'] += r['usd'] or 0
+        u = r['usd'] or 0
+        b['usd'] += u
+        if not r['project']:
+            b['unmapped_usd'] += u
     return sorted(buckets.items(), key=lambda kv: (-kv[1]['usd'], -kv[1]['calls'], kv[0]))
 
 
@@ -1488,17 +1462,7 @@ def report_unmapped(o, rows, notes, prices):
     unmapped = [r for r in rows if not r['project']]
     by_dir = _agg_unmapped(unmapped, lambda r: (r['slug'], r['directory']))
     by_slug = _agg_unmapped(unmapped, lambda r: r['slug'], extra_fn=lambda r: r['directory'])
-    tiers = {}
-    for r in rows:
-        b = tiers.setdefault(r['tier'], dict(providers=set(), calls=0, unpriced_calls=0, usd=0.0, unmapped_usd=0.0))
-        b['providers'].add(r['provider'])
-        b['calls'] += 1
-        b['unpriced_calls'] += r['usd'] is None
-        u = r['usd'] or 0
-        b['usd'] += u
-        if not r['project']:
-            b['unmapped_usd'] += u
-    by_tier = sorted(tiers.items(), key=lambda kv: (-kv[1]['usd'], -kv[1]['calls'], kv[0]))
+    by_tier = _agg_unmapped(rows, lambda r: r['tier'])
 
     total_usd = sum(r['usd'] or 0 for r in rows)
     unmapped_usd = sum(r['usd'] or 0 for r in unmapped)
@@ -1506,10 +1470,6 @@ def report_unmapped(o, rows, notes, prices):
 
     if not rows:
         out = ['# Token ledger: unmapped audit', '', 'No calls found.']
-        gaps = [f'- {sanitize_label(k)}: {v:,}' for k, v in sorted(notes.items()) if v]
-        if gaps:
-            out += ['', '## Gaps and caveats', ''] + gaps
-        text = '\n'.join(out) + '\n'
     else:
         times = sorted(parse_ts(r['ts']).astimezone(dt.timezone.utc) for r in rows)
         t0, t1 = times[0].strftime('%Y-%m-%dT%H:%MZ'), times[-1].strftime('%Y-%m-%dT%H:%MZ')
@@ -1519,51 +1479,43 @@ def report_unmapped(o, rows, notes, prices):
             f'{len(unmapped):,} unmapped). Prices: {prices.get("as_of", "?")} list rates '
             f'({prices.get("unit", "USD per million tokens")}).', '',
             f'**Total estimated API cost: {money(total_usd)} '
-            f'(mapped {money(mapped_usd)}, unmapped {money(unmapped_usd)} / {pct(unmapped_usd, total_usd)})**',
-            '', f'## Top unmapped working directories (top {min(o.unmapped_top, len(by_dir))} of {len(by_dir)})', '']
-        if not by_dir:
-            out.append('No unmapped working directories found.')
-        else:
-            out += ['| Slug | Directory | Providers | Calls | Unpriced | API cost |', '|---|---|---|---|---|---|']
-            for (slug, directory), v in by_dir[:o.unmapped_top]:
-                provs = ', '.join(sorted(v['providers']))
-                out.append(f"| {md_cell(slug)} | {md_cell(directory)} | {provs} | {v['calls']:,} | "
-                           f"{v['unpriced_calls']:,} | {money(v['usd'])} |")
-        out += ['', f'## Top unmapped project slugs (top {min(o.unmapped_top, len(by_slug))} of {len(by_slug)})', '']
-        if not by_slug:
-            out.append('No unmapped project slugs found.')
-        else:
-            out += ['| Slug | Dirs | Providers | Calls | Unpriced | API cost |', '|---|---|---|---|---|---|']
-            for slug, v in by_slug[:o.unmapped_top]:
-                provs = ', '.join(sorted(v['providers']))
-                out.append(f"| {md_cell(slug)} | {len(v['extra']):,} | {provs} | {v['calls']:,} | "
-                           f"{v['unpriced_calls']:,} | {money(v['usd'])} |")
+            f'(mapped {money(mapped_usd)}, unmapped {money(unmapped_usd)} / {pct(unmapped_usd, total_usd)})**']
+        for label, col2, items, cols in (
+            ('working directories', 'Directory', by_dir, lambda k, v: (md_cell(k[0]), md_cell(k[1]))),
+            ('project slugs', 'Dirs', by_slug, lambda k, v: (md_cell(k), f"{len(v['extra']):,}")),
+        ):
+            out += ['', f'## Top unmapped {label} (top {min(o.unmapped_top, len(items))} of {len(items)})', '']
+            if not items:
+                out.append(f'No unmapped {label} found.')
+            else:
+                out += [f'| Slug | {col2} | Providers | Calls | Unpriced | API cost |', '|---|---|---|---|---|---|']
+                for k, v in items[:o.unmapped_top]:
+                    c1, c2 = cols(k, v)
+                    out.append(f"| {c1} | {c2} | {', '.join(sorted(v['providers']))} | {v['calls']:,} | "
+                               f"{v['unpriced_calls']:,} | {money(v['usd'])} |")
         out += ['', '## By model tier', '', '| Tier | Providers | Calls | Unpriced | API cost | Share | Unmapped |',
                 '|---|---|---|---|---|---|---|']
         for tier, v in by_tier:
-            provs = ', '.join(sorted(v['providers']))
-            out.append(f"| {md_cell(tier)} | {provs} | {v['calls']:,} | {v['unpriced_calls']:,} | "
-                       f"{money(v['usd'])} | {pct(v['usd'], total_usd)} | {money(v['unmapped_usd'])} |")
-        gaps = [f'- {sanitize_label(k)}: {v:,}' for k, v in sorted(notes.items()) if v]
-        if gaps:
-            out += ['', '## Gaps and caveats', ''] + gaps
-        text = '\n'.join(out) + '\n'
+            out.append(f"| {md_cell(tier)} | {', '.join(sorted(v['providers']))} | {v['calls']:,} | "
+                       f"{v['unpriced_calls']:,} | {money(v['usd'])} | {pct(v['usd'], total_usd)} | "
+                       f"{money(v['unmapped_usd'])} |")
+    gaps = [f'- {sanitize_label(k)}: {v:,}' for k, v in sorted(notes.items()) if v]
+    if gaps:
+        out += ['', '## Gaps and caveats', ''] + gaps
+    text = '\n'.join(out) + '\n'
 
     if o.out:
         o.out.mkdir(parents=True, exist_ok=True)
         (o.out / 'unmapped_report.md').write_text(text, encoding='utf-8')
-        write_csv(o.out / 'unmapped_dirs.csv',
-                  ['slug', 'directory', 'providers', 'calls', 'unpriced_calls',
-                   'input_uncached', 'cache_write', 'cache_read', 'output', 'weight', 'usd'],
-                  [[slug, directory, ','.join(sorted(v['providers'])), v['calls'], v['unpriced_calls'],
-                    v['input_uncached'], v['cache_write'], v['cache_read'], v['output'],
-                    round(v['weight'], 2), round(v['usd'], 2)] for (slug, directory), v in by_dir[:o.unmapped_top]])
-        write_csv(o.out / 'unmapped_slugs.csv',
-                  ['slug', 'dirs', 'providers', 'calls', 'unpriced_calls',
-                   'input_uncached', 'cache_write', 'cache_read', 'output', 'weight', 'usd'],
-                  [[slug, len(v['extra']), ','.join(sorted(v['providers'])), v['calls'], v['unpriced_calls'],
-                    v['input_uncached'], v['cache_write'], v['cache_read'], v['output'],
-                    round(v['weight'], 2), round(v['usd'], 2)] for slug, v in by_slug[:o.unmapped_top]])
+        tail_cols = ['providers', 'calls', 'unpriced_calls',
+                     'input_uncached', 'cache_write', 'cache_read', 'output', 'weight', 'usd']
+        tail_vals = lambda v: [','.join(sorted(v['providers'])), v['calls'], v['unpriced_calls'],
+                               v['input_uncached'], v['cache_write'], v['cache_read'], v['output'],
+                               round(v['weight'], 2), round(v['usd'], 2)]
+        write_csv(o.out / 'unmapped_dirs.csv', ['slug', 'directory', *tail_cols],
+                  [[slug, directory, *tail_vals(v)] for (slug, directory), v in by_dir[:o.unmapped_top]])
+        write_csv(o.out / 'unmapped_slugs.csv', ['slug', 'dirs', *tail_cols],
+                  [[slug, len(v['extra']), *tail_vals(v)] for slug, v in by_slug[:o.unmapped_top]])
         write_csv(o.out / 'by_tier.csv',
                   ['tier', 'providers', 'calls', 'unpriced_calls', 'usd', 'share_pct', 'unmapped_usd'],
                   [[tier, ','.join(sorted(v['providers'])), v['calls'], v['unpriced_calls'],
