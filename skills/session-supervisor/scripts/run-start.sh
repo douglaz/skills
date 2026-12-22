@@ -1,60 +1,223 @@
 #!/usr/bin/env bash
-# RUN_HOST defaults to local. Paths and commands belong to the execution machine.
+# Paths and commands belong to the execution machine.
 set -euo pipefail
+umask 077
 die() { echo "$*" >&2; exit 2; }
-[[ $# == 5 || $# == 7 ]] || die "usage: $0 NAME STEP MODEL BRIEF {SRC_REPO BASE BRANCH | fresh | resume}"
-if [[ ${RUN_HOST:-local} != local ]]; then
-  printf -v args ' %q' "$@"
-  exec ssh -o BatchMode=yes -o ConnectTimeout=20 -- "$RUN_HOST" \
-    "RUN_HOST=local ~/.local/share/douglaz-skills/skills/session-supervisor/scripts/run-start.sh$args"
+reject() { echo "$*" >&2; exit 3; }
+here=$(cd -P "$(dirname "$0")" && pwd -P)
+. "$here/run-guards.sh"
+ledger=$HOME/.local/state/run-ledger
+if [[ ${1:-} == --record-filter-stop ]]; then
+  shift
+  record_filter_stop "$@"
+  exit
 fi
 
+[[ $# == 5 || $# == 7 ]] || die "usage: $0 NAME STEP MODEL BRIEF {SRC_REPO BASE BRANCH | fresh | resume}"
 name=$1 step=$2 model=$3 brief=$4
-shift 4
 for part in "$name" "$step"; do
   [[ $part =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "invalid run name or step"
 done
+case $model in sol|astra|opus|claude) ;; *) die "expected sol, astra or opus" ;; esac
+[[ $name != run-ledger ]] || die "reserved run name"
+root=${RUN_ROOT:-/var/tmp/compressed}
+dir=$root/$name
+state=$HOME/.local/state/$name
+min_free=${RUN_MIN_FREE_GB:-100}
+whole_number "$min_free" || die "RUN_MIN_FREE_GB must be a nonnegative integer"
+mode=clone
+if [[ $# == 5 ]]; then
+  mode=$5
+  [[ $mode == fresh || $mode == resume ]] || die "expected fresh or resume"
+fi
+host=${RUN_HOST:-local}
+if [[ $host == auto ]]; then
+  host=$(choose_host)
+  echo "auto host: selected $host" >&2
+fi
+if [[ $host != local ]]; then
+  remote_env=()
+  for setting in RUN_ROOT RUN_MAX_LOAD RUN_MAX_UNITS RUN_MIN_FREE_GB RUN_SKIP_ADMISSION \
+    RUN_SKIP_AUTH_CHECK RUN_MAX_BRANCH_RUNS RUN_MAX_FIX_ROUNDS RUN_MAX_MAINT_ROUNDS \
+    RUN_OVERRIDE_CHURN RUN_MAX_NAME_STEPS RUN_DEDUP_SEC RUN_IGNORE_FILTER_CACHE RUN_PROJECT; do
+    [[ ! -v $setting ]] || remote_env+=("$setting=${!setting}")
+  done
+  printf -v remote_args ' %q' "$@"
+  remote_settings=
+  if (( ${#remote_env[@]} )); then printf -v remote_settings ' %q' "${remote_env[@]}"; fi
+  ssh_run "$host" "env RUN_HOST=local$remote_settings ~/.local/share/douglaz-skills/skills/session-supervisor/scripts/run-start.sh$remote_args"
+  exit
+fi
+
+shift 4
+[[ -s $brief ]] || die "missing brief"
+units=$(cd -P "$here/../../../scripts/units" && pwd -P)
+machine=$(hostname -s)
+if [[ $machine == *desktop* ]]; then
+  max_load=${RUN_MAX_LOAD:-30} max_units=${RUN_MAX_UNITS:-6}
+else
+  max_load=${RUN_MAX_LOAD:-18} max_units=${RUN_MAX_UNITS:-4}
+fi
+max_runs=${RUN_MAX_BRANCH_RUNS:-4} max_fix=${RUN_MAX_FIX_ROUNDS:-2}
+max_maint=${RUN_MAX_MAINT_ROUNDS:-1} max_steps=${RUN_MAX_NAME_STEPS:-6}
+dedup=${RUN_DEDUP_SEC:-120}
+for limit in "$max_load" "$max_units" "$max_runs" "$max_fix" "$max_maint" "$max_steps" "$dedup"; do
+  whole_number "$limit" || die "run limits must be nonnegative integers"
+done
+
+mkdir -p "$state" "$ledger"
+exec 8>>"$state/launch.lock"
+flock -n 8 || reject "launch lock: another launch for $name is in progress"
+exec 9>>"$ledger/launch.lock"
+flock -n 9 || reject "launch lock: another launch on this host is in progress"
+now=$(date -u +%s)
+
+if [[ -f $state/state.txt ]]; then
+  steps=$(awk -v name="$name" '$2 == name && $3 ~ /:$/ { n++ } END { print n+0 }' "$state/state.txt")
+  (( steps < max_steps )) || reject "name step cap: $name has $steps recorded steps (limit $max_steps)"
+  if (( dedup )); then
+    if awk -v name="$name" -v step="$step:" '$2 == name && $3 == step {hit=1} END {exit !hit}' "$state/state.txt"; then
+      reject "launch dedup: $name $step was already launched"
+    fi
+    last=$(awk -v name="$name" '$2 == name && $3 ~ /:$/ {last=$1} END {print last}' "$state/state.txt")
+    if [[ -n $last ]]; then
+      last_epoch=$(date -u -d "$last" +%s) || die "invalid launch timestamp"
+      (( now - last_epoch >= dedup )) || reject "launch dedup: wait $dedup seconds between launches of $name"
+    fi
+  fi
+fi
+[[ ! -e $dir/unit-$step ]] || die "step exists"
+for prior_dir in "$dir"/unit-*; do
+  [[ ! -d $prior_dir || -s $prior_dir/exit ]] || reject "prior step exit is unknown: ${prior_dir##*/}"
+done
+
+if [[ $mode == clone ]]; then
+  [[ ! -e $dir/repo && ! -e $dir/runs/branch ]] || die "checkout or recorded branch exists"
+  src=$1 branch=$3
+  [[ $(git check-ref-format --branch "$branch") == "$branch" ]] || die "invalid branch"
+else
+  [[ -d $dir/repo && -d $dir/runs ]] || die "missing checkout or run records"
+  branch=$(git -C "$dir/repo" branch --show-current)
+  [[ -n $branch ]] || die "checkout is detached"
+  pinned_branch=$branch
+  if [[ -e $dir/runs/branch ]]; then
+    pinned_branch=$(<"$dir/runs/branch")
+  elif [[ -f $state/state.txt ]]; then
+    pinned_branch=$(awk -v name="$name" -v current="$branch" '
+      $2 == name && $7 == "base" && $9 == "on" { pinned=$10; sub(/,$/, "", pinned); exit }
+      END { print pinned != "" ? pinned : current }
+    ' "$state/state.txt")
+  fi
+  [[ $pinned_branch == "$branch" ]] || reject "branch gate: $name is pinned to $pinned_branch"
+  src=$(git -C "$dir/repo" remote get-url origin 2>/dev/null || printf '%s\n' "$dir/repo")
+  if [[ $src != /* && $src != *:* ]]; then src=$dir/repo/$src; fi
+fi
+identity=$(repo_identity "$src")
+repo_key=$(key_for "$identity")
+branch_key=$(key_for "$branch")
+journal=$ledger/$repo_key/$branch_key.log
+total=0 fixes=0 maintenance=0 churn=0
+if [[ -f $journal ]]; then
+  read -r total fixes maintenance < <(awk -F '\t' '
+    $3 ~ /^(fix|reopen)/ { fixes++ }
+    $3 ~ /^maint/ { maintenance++ }
+    END { print NR, fixes+0, maintenance+0 }
+  ' "$journal")
+fi
+case $step in
+  fix*|reopen*) ((++fixes)); step_round=${step#fix}; step_round=${step_round#reopen}
+    if whole_number "$step_round" && (( step_round > fixes )); then fixes=$step_round; fi
+    if (( fixes > max_fix )); then churn=1; fi ;;
+  maint*) ((++maintenance)); step_round=${step#maint}
+    if whole_number "$step_round" && (( step_round > maintenance )); then maintenance=$step_round; fi
+    if (( maintenance > max_maint )); then churn=1; fi ;;
+esac
+if (( total >= max_runs || churn )); then
+  [[ ${RUN_OVERRIDE_CHURN:-0} == 1 && -s $dir/runs/ROOT_CAUSE_PAUSE.md ]] ||
+    reject "branch churn: $step exceeds a limit for $branch (runs $max_runs, fix/reopen $max_fix, maintenance $max_maint). Set RUN_OVERRIDE_CHURN=1 and write a non-empty runs/ROOT_CAUSE_PAUSE.md."
+fi
+
+if [[ $model == sol || $model == astra ]] && filter_hit; then
+  echo "filter cache: recent stop for $branch, routing $model to opus" >&2
+  model=opus
+  if [[ $mode == resume ]]; then mode=fresh; fi
+fi
 case $model in
   sol) runner=codex; mid=gpt-6.2-sol ;;
   astra) runner=codex; mid=gpt-6.3-astra ;;
-  opus) runner=claude; mid=claude-opus-5-5 ;;
-  *) die "expected sol, astra or opus" ;;
+  opus|claude) runner=claude; mid=claude-opus-5-5 ;;
 esac
 exe=$(PATH="$PATH:$HOME/.npm-global/bin" command -v "$runner") && [[ -x $exe ]] || die "missing executable"
-dir=${RUN_ROOT:-/var/tmp/compressed}/$name
-state=$HOME/.local/state/$name
-units=$(cd -P "$(dirname "$0")/../../../scripts/units" && pwd -P)
-[[ -s $brief ]] || die "missing brief"
-[[ ! -e $dir/unit-$step ]] || die "step exists"
-mkdir -p "$state"
 resume=()
-if (( $# == 3 )); then
-  [[ ! -e $dir/repo ]] || die "checkout exists"
+if [[ $mode == resume ]]; then
+  [[ $runner == codex ]] || die "resume requires a codex model; use fresh for $model"
+  [[ -s $state/thread ]] || die "no saved thread"
+  resume=(resume "$(<"$state/thread")")
+fi
+
+read -r load _ < /proc/loadavg
+if [[ ${RUN_SKIP_ADMISSION:-0} != 1 ]]; then
+  [[ $load =~ ^[0-9]+([.][0-9]+)?$ ]] || reject "load gate: cannot read one-minute load"
+  (( ${load%%.*} < max_load )) || reject "load gate: $load meets or exceeds $max_load"
+  running=$(systemctl --user list-units --type=service --state=running --no-legend \
+    '*-build*' '*-maint*' '*-fix*' '*-reopen*') || reject "concurrency gate: cannot list running units"
+  active=$(awk 'NF { n++ } END {print n+0}' <<< "$running")
+  (( active < max_units )) || reject "concurrency gate: $active running units, limit $max_units"
+  free=$(free_gb "$root") && whole_number "$free" || reject "disk gate: cannot measure free space"
+  (( free >= min_free )) || reject "disk gate: ${free} GiB free, need ${min_free} GiB"
+fi
+if [[ $runner == claude && ${RUN_SKIP_AUTH_CHECK:-0} != 1 ]]; then
+  timeout 10 "$exe" auth status >/dev/null 2>&1 || { echo "auth preflight: sign-in required" >&2; exit 4; }
+fi
+inferred_project=${identity##*/}
+inferred_project=${inferred_project##*:}
+project=${RUN_PROJECT:-${inferred_project%.git}}
+[[ $project =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || {
+  [[ -z ${RUN_PROJECT:-} ]] || die "invalid RUN_PROJECT"
+  project=$repo_key
+}
+
+if [[ $mode == clone ]]; then
   mkdir -p "$dir/runs"
-  git clone -q --no-checkout -- "$1" "$dir/repo"
-  git -C "$dir/repo" checkout -q -b "$3" "$2"
+  git clone -q --no-checkout -- "$src" "$dir/repo"
+  git -C "$dir/repo" checkout -q -b "$branch" "$2"
   git -C "$dir/repo" rev-parse HEAD > "$dir/runs/base"
-else
-  [[ -d $dir/repo && -d $dir/runs ]] || die "missing checkout or run records"
-  case $1 in
-    fresh) ;;
-    resume)
-      [[ $runner == codex ]] || die "resume requires a codex model; use fresh for $model"
-      [[ -s $state/thread ]] || die "no saved thread"
-      resume=(resume "$(<"$state/thread")") ;;
-    *) die "expected fresh or resume" ;;
-  esac
 fi
 status=$(git -C "$dir/repo" status --porcelain)
 [[ -z $status ]] || die "checkout not clean"
 base=$(git -C "$dir/repo" rev-parse HEAD)
-branch=$(git -C "$dir/repo" branch --show-current)
-mkdir -p "$dir/target"
-[[ $brief -ef $state/brief-$step.md ]] || cp -- "$brief" "$state/brief-$step.md"
+printf '%s\n' "$branch" > "$dir/runs/branch"
+mkdir -p "$dir/target" "$(dirname -- "$journal")"
+step_brief=$state/brief-$step.md
+[[ $brief -ef $step_brief ]] || cp -- "$brief" "$step_brief"
+if [[ $mode == fresh && $runner == claude && ( $step == fix* || $step == reopen* ) ]]; then
+  prior=unknown prior_model=unknown
+  if [[ -f $state/state.txt ]]; then
+    read -r prior prior_model < <(awk -v name="$name" '
+      $2 == name && $3 ~ /:$/ { step=$3; model=$6 }
+      END { sub(/:$/, "", step); sub(/,$/, "", model); print step, model }
+    ' "$state/state.txt") || die "cannot read prior step"
+  fi
+  [[ $prior =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || prior=unknown
+  case $prior_model in sol|astra|opus|claude) ;; *) prior_model=unknown ;; esac
+  prior_log=$dir/unit-$prior/err
+  [[ -s $prior_log ]] || prior_log=$dir/runs/log.md
+  {
+    printf '# Prior attempts\n\nPrevious step: %s (%s)\n\n## Changes since the run base\n\n' "$prior" "$prior_model"
+    if [[ -s $dir/runs/base ]]; then
+      git -C "$dir/repo" diff --stat "$(<"$dir/runs/base")"..HEAD -- | sed 's/^/    /'
+    fi
+    printf '\n## Previous output (last 40 lines)\n\n'
+    if [[ -s $prior_log ]]; then handoff_log "$prior_log"; fi
+  } > "$dir/runs/PRIOR_ATTEMPTS.md"
+  pointer='Review ../runs/PRIOR_ATTEMPTS.md before starting this step.'
+  if ! grep -Fxq -- "$pointer" "$step_brief"; then printf '\n%s\n' "$pointer" >> "$step_brief"; fi
+fi
+
 script=$state/run-$step.sh
 {
   echo '#!/usr/bin/env bash'
-  printf 'cd %q || exit 1\nexport CARGO_TARGET_DIR=%q\n' "$dir/repo" "$dir/target"
+  printf 'cd %q || exit 1\nexport CARGO_TARGET_DIR=%q RUN_PROJECT=%q\n' "$dir/repo" "$dir/target" "$project"
   if [[ $runner == codex ]]; then
     printf 'exec %q exec ' "$exe"
     if (( ${#resume[@]} )); then printf '%q ' "${resume[@]}"; fi
@@ -62,25 +225,41 @@ script=$state/run-$step.sh
   else
     printf 'exec %q -p --model %q --effort high --dangerously-skip-permissions --output-format stream-json --verbose ' "$exe" "$mid"
   fi
-  printf '"$(cat %q)"\n' "$state/brief-$step.md"
+  printf '"$(cat %q)"\n' "$step_brief"
 } > "$script"
 chmod 700 "$script"
-load=$(cut -d' ' -f1 /proc/loadavg)
-now=$(date -u +%FT%TZ)
+markers=()
 for marker in DONE GATE notes.md; do
   if [[ -f $dir/runs/$marker ]]; then
     mv -- "$dir/runs/$marker" "$dir/runs/$marker-before-$step"
+    markers+=("$marker")
   fi
 done
+archived_thread=0
 if (( ! ${#resume[@]} )) && [[ -s $state/thread ]]; then
   mv -- "$state/thread" "$state/thread-before-$step"
+  archived_thread=1
 fi
 touch "$dir/runs/log.md"
-"$units/launch-unit.sh" --kind other "$name-$step" "$dir/unit-$step" -- "$script"
+launch_status=0
+"$units/launch-unit.sh" --kind other "$name-$step" "$dir/unit-$step" -- "$script" 8>&- 9>&- || launch_status=$?
+if (( launch_status )) && [[ ! -e $dir/unit-$step/unit && ! -e $dir/unit-$step/exit ]]; then
+  for marker in "${markers[@]}"; do mv -- "$dir/runs/$marker-before-$step" "$dir/runs/$marker"; done
+  if (( archived_thread )); then mv -- "$state/thread-before-$step" "$state/thread"; fi
+  if [[ -d $dir/unit-$step ]]; then rmdir -- "$dir/unit-$step" 2>/dev/null || true; fi
+  exit "$launch_status"
+fi
+now=$(date -u +%s)
+printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$name" "$step" "$model" "$machine" >> "$journal"
 if [[ $runner == codex ]]; then
   pct=$(python3 -I "$units/codex-quota.py" 2>/dev/null || echo unknown)
-  echo "$now $name $step: unit $name-$step, $model, base $base on $branch, quota $pct, load $load; resume: run-start.sh $name NEXTSTEP MODEL BRIEF resume" >> "$state/state.txt"
+  next="resume: run-start.sh $name NEXTSTEP MODEL BRIEF resume"
+  details="quota $pct, "
 else
-  echo "$now $name $step: unit $name-$step, $model, base $base on $branch, load $load; fresh: run-start.sh $name NEXTSTEP $model BRIEF fresh" >> "$state/state.txt"
+  next="fresh: run-start.sh $name NEXTSTEP $model BRIEF fresh"
+  details=
 fi
-tail -1 "$state/state.txt"
+record="$(date -u -d "@$now" +%FT%TZ) $name $step: unit $name-$step, $model, base $base on $branch, project $project, ${details}load $load; $next"
+printf '%s\n' "$record" >> "$state/state.txt"
+printf '%s\n' "$record"
+exit "$launch_status"
