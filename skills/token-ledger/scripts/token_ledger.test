@@ -534,5 +534,489 @@ with tempfile.TemporaryDirectory() as t:
     o = token_ledger.parse_args(lane_args)
     check('default discovery finds packet records under a project manager', packet / 'config.json' in token_ledger.packet_configs(o))
 
+    # Verify existing aggregation CSVs and new by_tier.csv match ledger.csv totals
+    by_tier = list(csv.DictReader(open(out / 'by_tier.csv', encoding='utf-8')))
+    by_pm = list(csv.DictReader(open(out / 'by_provider_model.csv', encoding='utf-8')))
+    by_role = list(csv.DictReader(open(out / 'by_role.csv', encoding='utf-8')))
+    cur_rows = list(csv.DictReader(open(out / 'ledger.csv', encoding='utf-8')))
+    cur_rep = (out / 'report.md').read_text(encoding='utf-8')
+    ledger_usd = sum(float(r['usd']) for r in cur_rows if r['usd'] != '')
+    tier_usd = sum(float(r['usd']) for r in by_tier)
+    pm_usd = sum(float(r['usd']) for r in by_pm)
+    role_usd = sum(float(r['usd']) for r in by_role)
+    tier_calls = sum(int(r['calls']) for r in by_tier)
+    check('by_tier.csv, by_provider_model.csv and by_role.csv sum to ledger.csv totals',
+          abs(tier_usd - ledger_usd) < 0.05 and abs(pm_usd - ledger_usd) < 0.05
+          and abs(role_usd - ledger_usd) < 0.05 and tier_calls == len(cur_rows))
+    check('by_tier.csv separates opus, fable, sol and other tiers and report.md includes model-tier table',
+          {r['tier'] for r in by_tier} == {'opus', 'fable', 'sol', 'other'} and '## By model tier' in cur_rep)
+
+    # ---------- --unmapped-top / --diagnose-unmapped audit mode ----------
+    uc, ux, uout = t / 'uclaude', t / 'ucodex', t / 'uout'
+    uprices = t / 'uprices.json'
+    uprices.write_text(json.dumps(dict(
+        as_of='fixture',
+        claude={
+            'claude-opus-5-5': dict(input=4, cache_read=0.2, cache_write_5m=5, cache_write_1h=8, output=20),
+            'claude-sonnet-5-5': dict(input=2, cache_read=0.1, cache_write_5m=2.5, cache_write_1h=4, output=10),
+            'claude-haiku-4-5': dict(input=1, cache_read=0.1, cache_write_5m=1.25, cache_write_1h=2, output=5),
+        },
+        codex={
+            'gpt-6.2-sol': dict(input=2, cached_input=0.1, cache_write=2.5, output=10),
+            'gpt-6.2-astra': dict(input=8, cached_input=0.4, cache_write=10, output=40),
+        },
+    )), encoding='utf-8')
+    pmap = t / 'projects.tsv'
+    pmap.write_text('\n'.join([
+        '# canonical headerless pattern<TAB>project map (ordered literal substring, first match wins)',
+        'p/mapped-alpha\tmapped-alpha',
+        'mapped-beta\tmapped-beta',
+        'beta-extra\tmapped-beta',
+        '/home/bob/home-root\thome-root',
+    ]) + '\n', encoding='utf-8')
+
+    # Mapped via path (under different username, verifying ~ normalization and subdir matching)
+    jl(uc / '-home-bob-p-mapped-alpha/s1.jsonl', [
+        asst('um1', '2026-10-20T10:00:01Z', '/home/bob/p/mapped-alpha/crates/core', 'claude-opus-5-5', small)])
+    # Mapped via second rule
+    jl(uc / '-home-bob-p-beta-extra/s2.jsonl', [
+        asst('um2', '2026-10-20T10:01:01Z', '/home/bob/p/beta-extra', 'claude-haiku-4-5', small)])
+    # Mapped home-root dir (must not match ~/p/unmapped-high)
+    jl(uc / '-home-bob-home-root/s3.jsonl', [
+        asst('um3', '2026-10-20T10:02:01Z', '/home/bob/home-root', 'claude-sonnet-5-5', small)])
+    # Unmapped high-spend project across two subdirs and both providers ($40 + $8 + $16 = $64)
+    big_out = dict(input_tokens=0, cache_creation_input_tokens=0, cache_read_input_tokens=0, output_tokens=2_000_000)
+    jl(uc / '-home-alice-p-unmapped-high/s4.jsonl', [
+        asst('uu1', '2026-10-21T10:00:01Z', '/home/alice/p/unmapped-high', 'claude-opus-5-5', big_out),
+        asst('uu2', '2026-10-21T10:01:01Z', '/home/alice/p/unmapped-high/sub', 'claude-opus-5-5',
+             dict(input_tokens=2_000_000, cache_creation_input_tokens=0, cache_read_input_tokens=0, output_tokens=0))])
+    jl(ux / '2026/10/21/rollout-uhigh.jsonl', [
+        meta('ux-high', '/home/alice/p/unmapped-high'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-astra')),
+        rec('ur1', '2026-10-21T10:02:00Z', 2_000_000, 0, 0)])
+    # Unmapped run dir under /var/tmp/compressed/<slug>/repo ($10)
+    jl(ux / '2026/10/21/rollout-comp.jsonl', [
+        meta('ux-comp', '/var/tmp/compressed/unmapped-run/repo'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol')),
+        rec('ur2', '2026-10-21T10:03:00Z', 5_000_000, 0, 0)])
+    # Unmapped path containing username, email, RFC 5737 IPv4, API token and password param ($2)
+    dirty_cwd = '/home/alice/p/alice@example.com-192.0.2.34-sk-ant-api03-secret1234567890-token=hunter2'
+    jl(uc / '-home-alice-p-dirty/s5.jsonl', [
+        asst('uu3', '2026-10-21T10:04:01Z', dirty_cwd, 'claude-sonnet-5-5', small)])
+    # Unmapped Claude record with missing cwd (falls back to masked encoded dir) + non-ASCII dir + unpriced gemini tier
+    jl(uc / '-home-alice-p-nocwd-proj/s6.jsonl', [
+        asst('uu4', '2026-10-21T10:05:01Z', '', 'claude-haiku-4-5', small)])
+    jl(ux / '2026/10/21/rollout-utf8.jsonl', [
+        meta('ux-utf8', '/home/alice/p/ação-proj'),
+        dict(type='turn_context', payload=dict(model='gemini-3-pro')),
+        rec('ur3', '2026-10-21T10:06:00Z', 1_000_000, 0, 0)])
+    # Older call outside --since window (should be excluded when --since 2026-10-20)
+    jl(uc / '-home-alice-p-old-only/s7.jsonl', [
+        asst('uu5', '2026-10-10T10:00:01Z', '/home/alice/p/old-only', 'claude-opus-5-5', big_out)])
+
+    ucmd = [sys.executable, '-I', '-X', 'utf8=0', str(HERE / 'token_ledger.py'),
+            '--unmapped-top', '10', '--projects-map', str(pmap), '--since', '2026-10-20',
+            '--prices', str(uprices), '--claude-root', str(uc), '--codex-root', str(ux), '--out', str(uout)]
+    pu = subprocess.run(ucmd, capture_output=True, env=env)
+    u_stdout = pu.stdout.decode('utf-8', errors='replace')
+    check('--unmapped-top exits 0 under C locale with non-ASCII directory names', pu.returncode == 0)
+    udirs = list(csv.DictReader(open(uout / 'unmapped_dirs.csv', encoding='utf-8')))
+    uslugs = list(csv.DictReader(open(uout / 'unmapped_slugs.csv', encoding='utf-8')))
+    utiers = list(csv.DictReader(open(uout / 'by_tier.csv', encoding='utf-8')))
+    check('mapped projects and bare home are excluded from unmapped dirs while ~/p/unmapped-high stays unmapped',
+          all(r['slug'] not in ('mapped-alpha', 'mapped-beta', 'beta-extra', '(home)') for r in udirs)
+          and any(r['directory'] == '~/p/unmapped-high' for r in udirs))
+    check('unmapped dirs are ranked by API USD descending ($56 > $10 > $8)',
+          len(udirs) >= 3 and udirs[0]['directory'] == '~/p/unmapped-high' and float(udirs[0]['usd']) == 56.0
+          and udirs[0]['providers'] == 'claude,codex' and int(udirs[0]['calls']) == 2
+          and udirs[1]['directory'] == '/var/tmp/compressed/unmapped-run/repo' and udirs[1]['slug'] == 'unmapped-run'
+          and udirs[2]['directory'] == '~/p/unmapped-high/sub' and float(udirs[2]['usd']) == 8.0)
+    check('unmapped slugs roll up subdirectories (unmapped-high: 2 dirs, $64)',
+          uslugs and uslugs[0]['slug'] == 'unmapped-high' and int(uslugs[0]['dirs']) == 2
+          and float(uslugs[0]['usd']) == 64.0)
+    check('missing cwd falls back to masked encoded dir without username leak',
+          any(r['slug'] == 'nocwd-proj' and r['directory'] == '~-p-nocwd-proj' for r in udirs))
+    check('--since excludes older unmapped calls',
+          all(r['slug'] != 'old-only' for r in uslugs))
+    all_diag = u_stdout + (uout / 'unmapped_report.md').read_text(encoding='utf-8') \
+        + (uout / 'unmapped_dirs.csv').read_text(encoding='utf-8') \
+        + (uout / 'unmapped_slugs.csv').read_text(encoding='utf-8')
+    check('home prefixes, emails, IPv4 addresses and secret tokens are masked in diagnostic output',
+          all(secret not in all_diag for secret in (
+              '/home/alice', '/home/bob', 'alice@example.com', '192.0.2.34',
+              'sk-ant-api03-secret1234567890', 'hunter2'))
+          and '<email>' in all_diag and '<ip>' in all_diag and '<secret>' in all_diag and '<redacted>' in all_diag)
+    check('model-tier summary in diagnostic mode covers opus, astra, sol, sonnet, haiku and unpriced gemini',
+          {r['tier'] for r in utiers} == {'opus', 'astra', 'sol', 'sonnet', 'haiku', 'gemini'}
+          and [r for r in utiers if r['tier'] == 'gemini'][0]['unpriced_calls'] == '1')
+
+    # Tie-break equal-USD unmapped directories by call count, and test explicit project<TAB>pattern header
+    jl(ux / '2026/10/21/rollout-tie.jsonl', [
+        meta('ux-tie', '/home/alice/p/tie-unpriced'),
+        dict(type='turn_context', payload=dict(model='gemini-3-pro')),
+        rec('ut1', '2026-10-21T10:07:00Z', 1000, 0, 0),
+        rec('ut2', '2026-10-21T10:08:00Z', 1000, 0, 0),
+        rec('ut3', '2026-10-21T10:09:00Z', 1000, 0, 0)])
+    pmap2 = t / 'projects_reversed.tsv'
+    pmap2.write_text('\n'.join([
+        'project\tpattern',
+        'high-proj\t~/p/unmapped-high',
+        'run-proj\tunmapped-run',
+    ]) + '\n', encoding='utf-8')
+    pu4 = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '10',
+                          '--projects-map', str(pmap2), '--since', '2026-10-21', '--prices', str(uprices),
+                          '--claude-root', str(uc), '--codex-root', str(ux), '--out', str(t / 'uout4')],
+                         capture_output=True, env=env)
+    udirs4 = list(csv.DictReader(open(t / 'uout4/unmapped_dirs.csv', encoding='utf-8'))) if pu4.returncode == 0 else []
+    unpriced_dirs = [r for r in udirs4 if float(r['usd']) == 0.0]
+    check('explicit project<TAB>pattern header reverses columns cleanly',
+          pu4.returncode == 0 and all(r['slug'] not in ('unmapped-high', 'unmapped-run') for r in udirs4))
+    check('equal-USD unmapped directories tie-break by call count descending',
+          len(unpriced_dirs) >= 2 and unpriced_dirs[0]['slug'] == 'tie-unpriced' and int(unpriced_dirs[0]['calls']) == 3)
+
+    # --unmapped-top 2 caps both tables to 2 rows; --diagnose-unmapped works without --out or --projects-map
+    pu2 = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '2',
+                          '--projects-map', str(pmap), '--since', '2026-10-20', '--prices', str(uprices),
+                          '--claude-root', str(uc), '--codex-root', str(ux), '--out', str(t / 'uout2')],
+                         capture_output=True, env=env)
+    check('--unmapped-top N limits CSV rows to top N',
+          pu2.returncode == 0 and len(list(csv.DictReader(open(t / 'uout2/unmapped_dirs.csv', encoding='utf-8')))) == 2)
+    pu3 = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--diagnose-unmapped',
+                          '--project', 'unmapped-high', '--since', '2026-10-20', '--prices', str(uprices),
+                          '--claude-root', str(uc), '--codex-root', str(ux)], capture_output=True, env=env)
+    u3_out = pu3.stdout.decode('utf-8', errors='replace')
+    check('--diagnose-unmapped with --project excludes that project without needing --projects-map',
+          pu3.returncode == 0 and 'unmapped-high' not in u3_out and 'unmapped-run' in u3_out)
+    pu_empty = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '5',
+                               '--since', '2099-01-01', '--prices', str(uprices),
+                               '--claude-root', str(uc), '--codex-root', str(ux)], capture_output=True, env=env)
+    check('--unmapped-top with no matching calls exits 0 cleanly',
+          pu_empty.returncode == 0 and 'No calls found.' in pu_empty.stdout.decode('utf-8', errors='replace'))
+
+    # ---------- Security, dedup, attribution, projects.tsv parity and bound regressions ----------
+    rc_dir, rx_dir, rout = t / 'rclaude', t / 'rcodex', t / 'rout'
+    # P0.1: Windows, UNC, nested Unix homes, compressed IPv6, custom-TLD DNS hostnames, hyphenated & nested encoded dirs
+    jl(rc_dir / '-win/w1.jsonl', [asst('rw1', '2026-10-21T10:00:01Z', r'C:\Users\alice\p\win-app', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-unc/w2.jsonl', [asst('rw2', '2026-10-21T10:00:02Z', r'\\fileserver.example.net\share\Users\bob\unc-app', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-nested/w3.jsonl', [asst('rw3', '2026-10-21T10:00:03Z', '/var/tmp/mirror/home/carol/p/nested-app', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-nroot/w4.jsonl', [asst('rw4', '2026-10-21T10:00:04Z', '/mnt/chroot/root/root-app', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-ipv6/w5.jsonl', [
+        asst('rw5', '2026-10-21T10:00:05Z', '/home/alice/p/2001:db8::1-db01.prod.example.org', 'claude-opus-5-5', small),
+        asst('rw5b', '2026-10-21T10:00:05Z', '/home/alice/p/::1/box.tail123.customtld', 'claude-opus-5-5', small),
+        asst('rw5c', '2026-10-21T10:00:05Z', '/home/alice/p/2001:db8::2%eth0/srv.corp-internal', 'claude-opus-5-5', small),
+        asst('rw5d', '2026-10-21T10:00:05Z', '/var/tmp/backup/-home-john-doe-p-nested-enc/sub', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-home-john-doe-p-hyph-proj/w6.jsonl', [asst('rw6', '2026-10-21T10:00:06Z', '', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-home-john-doe-private/w7.jsonl', [asst('rw7', '2026-10-21T10:00:07Z', '', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-home-alice-p-192-0-2-34-sync/w8.jsonl', [asst('rw8', '2026-10-21T10:00:08Z', '', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-home-alice-p-2001-db8--1-sync/w9.jsonl', [asst('rw9', '2026-10-21T10:00:09Z', '', 'claude-opus-5-5', small)])
+    # P0.2: Unpriced model containing an email or home path + P2.10: consolidator-v1 must not match sol
+    jl(rc_dir / '-home-alice-p-model-leak/w10.jsonl', [
+        asst('rw10', '2026-10-21T10:00:10Z', '/home/alice/p/model-leak', 'custom-bob@example.org-v1', small),
+        asst('rw10b', '2026-10-21T10:00:10Z', '/home/alice/p/model-leak', '/home/alice/models/private-model', small),
+        asst('rw11', '2026-10-21T10:00:11Z', '/home/alice/p/model-leak', 'consolidator-v1', small)])
+    # P0.3: Dangling symlinks in both Claude and Codex roots
+    (rc_dir / '-home-alice-p-dangling').mkdir(parents=True)
+    os.symlink(str(t / 'does-not-exist-claude.jsonl'), rc_dir / '-home-alice-p-dangling/broken.jsonl')
+    (rx_dir / '2026/10/21').mkdir(parents=True)
+    os.symlink(str(t / 'does-not-exist-codex.jsonl'), rx_dir / '2026/10/21/rollout-broken.jsonl')
+    # P1.5: Excluded Claude fork must not overwrite retained cwd; explicit cwd beats encoded dir; forward-only cwd
+    jl(rc_dir / '-home-alice-p-right-orig/keep.jsonl', [
+        asst('fork-id', '2026-10-21T10:00:12Z', '/home/alice/p/right-orig', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-home-alice-p-wrong-fork/zdrop.jsonl', [
+        asst('fork-id', '2026-10-21T10:00:12Z', '/home/alice/p/wrong-fork', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-home-alice-p-mapped-dir/exp.jsonl', [
+        asst('exp-id', '2026-10-21T10:00:13Z', '/home/alice/p/explicit-dir', 'claude-opus-5-5', small)])
+    jl(rc_dir / '-home-alice-p-early-fallback/fwd.jsonl', [
+        asst('fwd-1', '2026-10-21T10:00:14Z', '', 'claude-opus-5-5', small),
+        asst('fwd-2', '2026-10-21T10:00:15Z', '/home/alice/p/later-dir', 'claude-opus-5-5', small)])
+    # P1.5: Codex turn_context changing cwd mid-rollout
+    jl(rx_dir / '2026/10/21/rollout-chdir.jsonl', [
+        meta('rx-chdir', '/home/alice/p/dir-one'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol', cwd='/home/alice/p/dir-one')),
+        rec('rc1', '2026-10-21T10:01:00Z', 1_000_000, 0, 0),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol', cwd='/home/alice/p/dir-two')),
+        rec('rc2', '2026-10-21T10:02:00Z', 1_000_000, 0, 0)])
+    # P1.6: Hard-link dedup; malformed/empty response_id never suppresses valid copy; mixed & malformed upgraded + legacy
+    hl_src = rx_dir / '2026/10/21/rollout-hl-a.jsonl'
+    jl(hl_src, [meta('rx-hl', '/home/alice/p/hardlink-proj'),
+                dict(type='turn_context', payload=dict(model='gpt-6.2-sol')),
+                rec('rhl1', '2026-10-21T10:03:00Z', 1_000_000, 0, 0)])
+    os.link(hl_src, rx_dir / '2026/10/21/rollout-hl-b.jsonl')
+    jl(rx_dir / '2026/10/21/rollout-mal-a.jsonl', [
+        meta('rx-mal', '/home/alice/p/mal-proj'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol')),
+        rec('rshared-mal', 'not-a-timestamp', 1_000_000, 0, 0),
+        dict(type='token_usage_record', timestamp='2026-10-21T10:04:05Z', payload=dict(response_id='rempty', usage={}))])
+    jl(rx_dir / '2026/10/21/rollout-mal-b.jsonl', [
+        meta('rx-mal', '/home/alice/p/mal-proj'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol')),
+        rec('rshared-mal', '2026-10-21T10:04:00Z', 1_000_000, 0, 0),
+        rec('rempty', '2026-10-21T10:04:05Z', 1_000_000, 0, 0)])
+    jl(rx_dir / '2026/10/21/rollout-mix-a-legacy.jsonl', [
+        meta('rx-mix', '/home/alice/p/mix-proj'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol')),
+        tc('2026-10-21T10:05:00Z', 1_000_000)])
+    jl(rx_dir / '2026/10/21/rollout-mix-b-upgraded.jsonl', [
+        meta('rx-mix', '/home/alice/p/mix-proj'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol')),
+        rec('rmix1', '2026-10-21T10:05:00Z', 1_000_000, 0, 0)])
+    # Mixed-format session with distinct legacy (10:05) + modern (10:10) calls must keep both (2 calls)
+    jl(rx_dir / '2026/10/21/rollout-evolve-a-legacy.jsonl', [
+        meta('rx-evolve', '/home/alice/p/evolve-proj'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol')),
+        tc('2026-10-21T10:05:00Z', 1_000_000)])
+    jl(rx_dir / '2026/10/21/rollout-evolve-b-upgraded.jsonl', [
+        meta('rx-evolve', '/home/alice/p/evolve-proj'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol')),
+        rec('rev1', '2026-10-21T10:10:00Z', 1_000_000, 0, 0)])
+    # Malformed upgraded rollout (no valid modern calls) must not suppress valid legacy rollout
+    jl(rx_dir / '2026/10/21/rollout-badup-a-upgraded.jsonl', [
+        meta('rx-badup', '/home/alice/p/badup-proj'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol')),
+        rec('rbadup', 'not-a-timestamp', 1_000_000, 0, 0)])
+    jl(rx_dir / '2026/10/21/rollout-badup-b-legacy.jsonl', [
+        meta('rx-badup', '/home/alice/p/badup-proj'),
+        dict(type='turn_context', payload=dict(model='gpt-6.2-sol')),
+        tc('2026-10-21T10:05:30Z', 1_000_000)])
+    # P1.7: CSV formula injection slugs '=1+1' and '\n=1+1'
+    jl(rc_dir / '-home-alice-p-formula/f1.jsonl', [
+        asst('rf1', '2026-10-21T10:06:00Z', '/home/alice/p/=1+1', 'claude-opus-5-5', small),
+        asst('rf2', '2026-10-21T10:06:00Z', '/home/alice/p/\n=1+1', 'claude-opus-5-5', small)])
+    # P1.4: Canonical projects.tsv parity (header-like first rule kept, trailing space preserved, no comma split)
+    jl(rc_dir / '-home-alice-p-comma/c1.jsonl', [
+        asst('rcm0', '2026-10-21T10:06:00Z', '/home/alice/path/hdr-like', 'claude-opus-5-5', small),
+        asst('rcm0b', '2026-10-21T10:06:00Z', '/home/alice/p/space-proj /sub', 'claude-opus-5-5', small),
+        asst('rcm0c', '2026-10-21T10:06:00Z', '/home/alice/p/space-proj/sub', 'claude-opus-5-5', small),
+        asst('rcm1', '2026-10-21T10:06:01Z', '/home/alice/p/alpha,beta', 'claude-opus-5-5', small),
+        asst('rcm2', '2026-10-21T10:06:02Z', '/home/alice/p/alpha-only', 'claude-opus-5-5', small),
+        asst('rcm3', '2026-10-21T10:06:03Z', '/home/alice/p/foo-bar', 'claude-opus-5-5', small)])
+    rmap = t / 'rprojects.tsv'
+    rmap.write_text('\n'.join([
+        'path\tname',
+        'space-proj \tspace-mapped',
+        'mapped-dir\tmapped-dir',
+        'alpha,beta\tcomma-proj',
+        'foo-bar\tfirst-match',
+        'foo\tsecond-match',
+        'no-swap-pat\t~/p/explicit-dir',
+    ]) + '\n', encoding='utf-8')
+
+    pr_run = subprocess.run([sys.executable, '-I', '-X', 'utf8=0', str(HERE / 'token_ledger.py'),
+                             '--unmapped-top', '50', '--projects-map', str(rmap),
+                             '--exclude-session', 'zdrop', '--prices', str(uprices),
+                             '--claude-root', str(rc_dir), '--codex-root', str(rx_dir), '--out', str(rout)],
+                            capture_output=True, env=env)
+    r_stdout = pr_run.stdout.decode('utf-8', errors='replace')
+    r_all = r_stdout + (rout / 'unmapped_report.md').read_text(encoding='utf-8') \
+        + (rout / 'unmapped_dirs.csv').read_text(encoding='utf-8') \
+        + (rout / 'unmapped_slugs.csv').read_text(encoding='utf-8') \
+        + (rout / 'by_tier.csv').read_text(encoding='utf-8')
+    rdirs = list(csv.DictReader(open(rout / 'unmapped_dirs.csv', encoding='utf-8')))
+    rslugs = list(csv.DictReader(open(rout / 'unmapped_slugs.csv', encoding='utf-8')))
+    rtiers = list(csv.DictReader(open(rout / 'by_tier.csv', encoding='utf-8')))
+    check('regression audit exits 0 despite dangling symlinks in Claude and Codex',
+          pr_run.returncode == 0 and 'unreadable or dangling transcript files skipped: 2' in r_stdout)
+    check('Windows, UNC, nested Unix, compressed IPv6, custom-TLD hosts and nested/hyphenated encoded dirs are redacted',
+          all(leak not in r_all for leak in (
+              'alice', 'bob', 'carol', 'john', 'doe', 'fileserver', 'example.net', 'example.org',
+              'customtld', 'corp-internal', '2001:db8::1', '::1', '2001:db8::2',
+              '192-0-2-34', '2001-db8--1', '/mnt/chroot/root/'))
+          and any(r['directory'] == '~/p/win-app' for r in rdirs)
+          and any(r['directory'] == '//<host>/share/Users/<user>/unc-app' for r in rdirs)
+          and any(r['directory'] == '/var/tmp/mirror/home/<user>/p/nested-app' for r in rdirs)
+          and any(r['directory'] == '/mnt/chroot/<root>/root-app' for r in rdirs)
+          and any(r['directory'] == '~/p/<ip>/<host>' for r in rdirs)
+          and any(r['directory'] == '/var/tmp/backup/~-p-nested-enc/sub' for r in rdirs)
+          and any(r['directory'] == '~-p-hyph-proj' for r in rdirs)
+          and any(r['directory'] == '~-<encoded>' for r in rdirs)
+          and any(r['directory'] == '~-p-<ip>-sync' for r in rdirs))
+    check('unpriced model email and path-valued model username are redacted in stdout, markdown and CSVs',
+          'bob@example.org' not in r_all and '/home/alice/models' not in r_all
+          and 'unpriced claude <email>-v1' in r_stdout
+          and 'unpriced claude ~/models/private-model' in r_stdout)
+    check('consolidator-v1 is classified as tier other, not sol',
+          any(r['tier'] == 'other' and int(r['calls']) == 3 for r in rtiers))
+    check('canonical projects.tsv keeps header-like first rule, preserves trailing spaces, does not split commas or swap',
+          all(r['slug'] not in ('hdr-like', 'space-proj ', 'alpha,beta', 'foo-bar') for r in rdirs)
+          and any(r['directory'] == '~/p/space-proj/sub' for r in rdirs)
+          and any(r['slug'] == 'alpha-only' for r in rdirs)
+          and any(r['slug'] == 'explicit-dir' for r in rdirs))
+    check('excluded fork does not overwrite cwd, explicit cwd beats encoded dir, and Claude cwd is forward-only',
+          any(r['directory'] == '~/p/right-orig' for r in rdirs)
+          and all(r['directory'] != '~/p/wrong-fork' for r in rdirs)
+          and any(r['directory'] == '~/p/explicit-dir' for r in rdirs)
+          and any(r['directory'] == '~-p-early-fallback' and int(r['calls']) == 1 for r in rdirs)
+          and any(r['directory'] == '~/p/later-dir' and int(r['calls']) == 1 for r in rdirs))
+    check('Codex turn_context cwd changes attribute calls to each active directory',
+          any(r['directory'] == '~/p/dir-one' and int(r['calls']) == 1 for r in rdirs)
+          and any(r['directory'] == '~/p/dir-two' and int(r['calls']) == 1 for r in rdirs))
+    check('hard-linked, malformed/empty response_id, mixed overlapping, mixed distinct and malformed-upgraded dedupe cleanly',
+          [int(r['calls']) for r in rdirs if r['slug'] == 'hardlink-proj'] == [1]
+          and [int(r['calls']) for r in rdirs if r['slug'] == 'mal-proj'] == [2]
+          and [int(r['calls']) for r in rdirs if r['slug'] == 'mix-proj'] == [1]
+          and [int(r['calls']) for r in rdirs if r['slug'] == 'evolve-proj'] == [2]
+          and [int(r['calls']) for r in rdirs if r['slug'] == 'badup-proj'] == [1])
+    check('CSV formula injection prefixes =1+1 and \\n=1+1 are neutralized while numeric columns stay numeric',
+          any(r['slug'] == "'=1+1" and r['calls'] == '1' and r['usd'] == '4.0' for r in rdirs)
+          and any(r['slug'] == "'\n=1+1" and r['calls'] == '1' and r['usd'] == '4.0' for r in rdirs)
+          and any(r['slug'] == "'=1+1" and r['calls'] == '1' and r['usd'] == '4.0' for r in rslugs))
+
+    # P0.1: --ref-re capturing a home path or bare username still redacts the username in slug output
+    pr_ref = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '50',
+                             '--ref-re', r'(/home/[^/]+/p/[^/]+)', '--prices', str(uprices),
+                             '--claude-root', str(rc_dir), '--codex-root', str(t / 'no-codex'),
+                             '--out', str(t / 'rout_ref')], capture_output=True, env=env)
+    ref_out = pr_ref.stdout.decode('utf-8', errors='replace') + (t / 'rout_ref/unmapped_slugs.csv').read_text(encoding='utf-8')
+    pr_ref_u = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '50',
+                               '--ref-re', r'/home/([^/]+)/', '--prices', str(uprices),
+                               '--claude-root', str(rc_dir), '--codex-root', str(t / 'no-codex'),
+                               '--out', str(t / 'rout_ref_u')], capture_output=True, env=env)
+    ref_u_out = pr_ref_u.stdout.decode('utf-8', errors='replace') + (t / 'rout_ref_u/unmapped_slugs.csv').read_text(encoding='utf-8')
+    check('--ref-re capturing a home path or bare username redacts home usernames in slug output',
+          pr_ref.returncode == 0 and 'alice' not in ref_out and '~/p/right-orig' in ref_out
+          and pr_ref_u.returncode == 0 and 'alice' not in ref_u_out and '<user>' in ref_u_out)
+
+    # P1.3: All-dangling audit reports skipped-files warning even when 0 calls are found
+    d_only_c, d_only_x = t / 'donly_c', t / 'donly_x'
+    (d_only_c / '-home-alice-p-d').mkdir(parents=True)
+    os.symlink(str(t / 'missing-c.jsonl'), d_only_c / '-home-alice-p-d/dead.jsonl')
+    (d_only_x / '2026/10/21').mkdir(parents=True)
+    os.symlink(str(t / 'missing-x.jsonl'), d_only_x / '2026/10/21/rollout-dead.jsonl')
+    pr_donly = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '5',
+                               '--prices', str(uprices), '--claude-root', str(d_only_c), '--codex-root', str(d_only_x)],
+                              capture_output=True, env=env)
+    donly_out = pr_donly.stdout.decode('utf-8', errors='replace')
+    check('all-dangling audit still reports skipped transcript count alongside No calls found',
+          pr_donly.returncode == 0 and 'No calls found.' in donly_out
+          and 'unreadable or dangling transcript files skipped: 2' in donly_out)
+
+    # P1.3: Mid-file read OSError after 1 valid Claude record must not raise KeyError
+    mid_c = t / 'mid_c'
+    jl(mid_c / '-home-alice-p-mid/m1.jsonl', [
+        asst('mid-1', '2026-10-21T10:00:01Z', '/home/alice/p/mid', 'claude-opus-5-5', small)])
+    pr_mid = subprocess.run([sys.executable, '-B', '-I', '-c', f"""
+import pathlib, sys
+sys.path.insert(0, {str(HERE)!r})
+import token_ledger as tl
+real_open = pathlib.Path.open
+class FlakyFile:
+    def __init__(self, f):
+        self._f = f
+        self._n = 0
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return self._f.__exit__(*a)
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if self._n == 0:
+            self._n += 1
+            return next(self._f)
+        raise OSError('simulated mid-file read failure')
+def flaky_open(self, *a, **kw):
+    f = real_open(self, *a, **kw)
+    if str(self).endswith('m1.jsonl'):
+        return FlakyFile(f)
+    return f
+pathlib.Path.open = flaky_open
+o = tl.parse_args(['--unmapped-top', '5', '--prices', {str(uprices)!r}, '--claude-root', {str(mid_c)!r}, '--codex-root', {str(t / 'no-cx')!r}])
+rows, notes, _ = tl.build_unmapped(o)
+assert len(rows) == 1 and notes['unreadable or dangling transcript files skipped'] == 1, (len(rows), notes)
+"""], capture_output=True, text=True, env=env)
+    check('mid-file read OSError after 1 valid Claude record does not raise KeyError', pr_mid.returncode == 0)
+
+    # P1.5: In --project mode, non-interactive Codex child outside parent repo keeps other (repo cwd) role
+    cx_child_dir = t / 'cx_role_codex'
+    jl(cx_child_dir / '2026/10/20/rollout-parent.jsonl', [
+        dict(type='session_meta', payload=dict(id='cx-parent-repo', cwd=rcwd, timestamp='2026-10-20T12:00:00Z', originator='codex_exec')),
+        ctx, prompt('do repo work'), rec('rp1', '2026-10-20T12:00:01Z', 1000, 0, 0)])
+    jl(cx_child_dir / '2026/10/20/rollout-child-out.jsonl', [
+        dict(type='session_meta', payload=dict(
+            id='cx-child-out', cwd='/var/tmp/demo-outside', timestamp='2026-10-20T12:00:02Z', originator='codex_exec',
+            source=dict(subagent=dict(thread_spawn=dict(parent_thread_id='cx-parent-repo', depth=1))))),
+        ctx, prompt('helper task'), rec('rp2', '2026-10-20T12:00:03Z', 1000, 0, 0)])
+    pr_role = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--project', 'demo',
+                              '--repo', rcwd, '--out', str(t / 'out_role'), '--prices', str(prices),
+                              '--claude-root', str(t / 'no-cl'), '--codex-root', str(cx_child_dir)],
+                             capture_output=True, text=True, env=env)
+    role_rows = list(csv.DictReader(open(t / 'out_role/ledger.csv', encoding='utf-8'))) if pr_role.returncode == 0 else []
+    check('non-interactive Codex child outside parent repo keeps other (repo cwd) role in --project mode',
+          pr_role.returncode == 0 and [r['role'] for r in role_rows if r['session'] == 'cx-child-out'] == ['other (repo cwd)'])
+
+    # P1.8: --since / --until validation (ISO timestamp, relative duration, 9999-12-31, and overflow/invalid bounds)
+    pu_iso = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '10',
+                             '--since', '2026-10-21T10:02:00Z', '--until', '2026-10-21T10:03:00Z',
+                             '--prices', str(uprices), '--claude-root', str(uc), '--codex-root', str(ux),
+                             '--out', str(t / 'uout_iso')], capture_output=True, env=env)
+    iso_dirs = list(csv.DictReader(open(t / 'uout_iso/unmapped_dirs.csv', encoding='utf-8'))) if pu_iso.returncode == 0 else []
+    check('--since and --until accept exact ISO-8601 UTC timestamps',
+          pu_iso.returncode == 0 and {r['slug'] for r in iso_dirs} == {'unmapped-high', 'unmapped-run'})
+    pu_rel = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '5',
+                             '--since', '7d', '--until', '1h', '--prices', str(uprices),
+                             '--claude-root', str(uc), '--codex-root', str(ux)], capture_output=True, env=env)
+    check('--since and --until accept relative UTC durations (7d, 1h)', pu_rel.returncode == 0)
+    pu_max = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '5',
+                             '--until', '9999-12-31', '--prices', str(uprices),
+                             '--claude-root', str(uc), '--codex-root', str(ux)], capture_output=True, env=env)
+    check('--until 9999-12-31 succeeds without date overflow', pu_max.returncode == 0)
+    pu_ovf = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--diagnose-unmapped',
+                             '--since', '999999999d'], capture_output=True, text=True, env=env)
+    check('--since 999999999d exits non-zero cleanly with no traceback',
+          pu_ovf.returncode != 0 and 'Traceback' not in pu_ovf.stderr and 'invalid --since' in pu_ovf.stderr)
+    bad_cmds = [
+        [sys.executable, '-I', str(HERE / 'token_ledger.py')],
+        [sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '0'],
+        [sys.executable, '-I', str(HERE / 'token_ledger.py'), '--diagnose-unmapped', '--projects-map', str(t / 'missing.tsv')],
+        [sys.executable, '-I', str(HERE / 'token_ledger.py'), '--diagnose-unmapped', '--since', 'not-a-date'],
+        [sys.executable, '-I', str(HERE / 'token_ledger.py'), '--diagnose-unmapped', '--since', '2026-02-30'],
+        [sys.executable, '-I', str(HERE / 'token_ledger.py'), '--diagnose-unmapped', '--until', '0d'],
+        [sys.executable, '-I', str(HERE / 'token_ledger.py'), '--diagnose-unmapped', '--since', '2026-10-25', '--until', '2026-10-20'],
+    ]
+    check('invalid CLI flag combinations and malformed/inverted date bounds exit non-zero',
+          all(subprocess.run(c, capture_output=True, text=True, env=env).returncode != 0 for c in bad_cmds))
+
+    # Final review regressions: multi-home encoded segment, .sh host, bracketed IPv6 URL, --ref-re omitting /home/,
+    # case-sensitive header detection, same-rollout legacy+modern + bad usage + list response_id, NBSP CSV formula
+    pr_final = subprocess.run([sys.executable, '-B', '-I', '-c', f"""
+import pathlib, sys
+sys.path.insert(0, {str(HERE)!r})
+import token_ledger as tl
+assert 'bob' not in tl.mask_path('', '-home-alice-p-demo-home-bob-p-secret')
+assert 'bob' not in tl.sanitize_label('-home-alice-p-demo-home-bob-p-secret')
+assert 'mybox.sh' not in tl.sanitize_text('visit mybox.sh now')
+assert 'db8' not in tl.sanitize_text('http://[2001:db8::1]:8080/path')
+assert 'alice' not in tl._sanitize_ref_slug('alice/work', '/home/alice/work')
+assert tl.csv_cell('\\u00a0=1+1') == "'\\u00a0=1+1"
+p = pathlib.Path({str(t / 'case_header.tsv')!r})
+p.write_text('Pattern\\tProject\\nfoo\\tbar\\n', encoding='utf-8')
+assert tl.load_projects_map(p) == [('pattern', 'Project'), ('foo', 'bar')]
+assert not tl._has_codex_usage({{'input_tokens': 10, 'output_tokens': 'bad'}})
+assert not tl._has_codex_usage({{'input_tokens': 10, 'output_tokens': -1}})
+assert tl._has_codex_usage({{'input_tokens': 10, 'output_tokens': 0}})
+"""], capture_output=True, text=True, env=env)
+    check('final redaction, header case, usage validation, and NBSP CSV regressions pass',
+          pr_final.returncode == 0)
+
+    # Same-rollout distinct legacy + modern call + list-valued response_id + malformed usage before valid copy
+    mx_dir = t / 'mx_single_codex'
+    jl(mx_dir / '2026/10/21/rollout-mixed-single.jsonl', [
+        dict(type='session_meta', payload=dict(id='cx-mx1', cwd='/var/tmp/mx-single', timestamp='2026-10-21T10:00:00Z', originator='codex_exec')),
+        ctx, prompt('mixed single rollout'),
+        tc('2026-10-21T10:01:00Z', 100),
+        dict(type='token_usage_record', timestamp='2026-10-21T10:02:00Z',
+             payload=dict(response_id='r-bad', usage=dict(input_tokens=50, output_tokens='bad'))),
+        rec('r-bad', '2026-10-21T10:02:00Z', 50, 0, 10),
+        dict(type='token_usage_record', timestamp='2026-10-21T10:03:00Z',
+             payload=dict(response_id=['list-rid'], usage=dict(input_tokens=20, output_tokens=5))),
+    ])
+    pr_mx = subprocess.run([sys.executable, '-I', str(HERE / 'token_ledger.py'), '--unmapped-top', '5',
+                            '--prices', str(uprices), '--claude-root', str(t / 'no-cl'), '--codex-root', str(mx_dir),
+                            '--out', str(t / 'mx_out')], capture_output=True, text=True, env=env)
+    mx_rows = list(csv.DictReader(open(t / 'mx_out/unmapped_dirs.csv', encoding='utf-8'))) if pr_mx.returncode == 0 else []
+    check('same-rollout distinct legacy + modern + malformed usage + list response_id yields all 3 calls',
+          pr_mx.returncode == 0 and len(mx_rows) == 1 and mx_rows[0]['calls'] == '3')
+
+
 print('all passed' if not fails else f'{fails} failed')
 sys.exit(1 if fails else 0)

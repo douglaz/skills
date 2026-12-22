@@ -4,7 +4,7 @@ description: >-
   Report Claude Code and Codex project token use and estimated API list cost by period, provider,
   model, role, bead or Run. Use for reviewer costs, expensive work, project comparisons, "an
   accounting of tokens", "where did the tokens go?" or "if we used the API". Include milestone runs by step.
-argument-hint: "<project> [--since YYYY-MM-DD] [--until YYYY-MM-DD]"
+argument-hint: "<project> [--since YYYY-MM-DD] [--until YYYY-MM-DD] | --unmapped-top N [--projects-map FILE]"
 ---
 
 # Token ledger
@@ -20,6 +20,7 @@ The default transcript sources are `.claude/projects` and `.codex/sessions` unde
 ```bash
 python3 -I <skill-dir>/scripts/token_ledger.py --project NAME            # whole history
 python3 -I <skill-dir>/scripts/token_ledger.py --project NAME --since 2026-10-22 --out /var/tmp/compressed/NAME-usage-week
+python3 -I <skill-dir>/scripts/token_ledger.py --unmapped-top 20 --projects-map projects.tsv --since 7d
 ```
 
 - On a machine without `/var/tmp/compressed`, put a custom `--out` under `/var/tmp` instead.
@@ -46,9 +47,24 @@ python3 -I <skill-dir>/scripts/token_ledger.py --project NAME --since 2026-10-22
   - `report.md`;
   - `ledger.csv`, one row per model call with an `effort` column. It uses the effort stated on the
     call or its Codex turn context. An empty field means the transcript did not state the effort.
-  - `by_provider_model.csv`, `by_role.csv`, `by_day.csv`, `by_bead.csv`, `by_run.csv` and
-    `by_attribution.csv`;
+  - `by_provider_model.csv`, `by_tier.csv`, `by_role.csv`, `by_day.csv`, `by_bead.csv`, `by_run.csv`
+    and `by_attribution.csv`;
   - `runs.csv`, `assistant_sessions.csv` and `codex_maybe.csv`.
+- **Unmapped directory and model-tier audit:** pass `--unmapped-top N` (or `--diagnose-unmapped`,
+  shorthand for `--unmapped-top 20`) to scan all local transcripts without requiring `--project`.
+  - Lists the top `N` unmapped working directories and rolled-up project slugs ranked by estimated
+    API USD and call count, plus a model-tier mix table (`fable`, `opus`, `sonnet`, `haiku`, `mythos`,
+    `astra`, `sol`, `gemini`, `grok`, `other`).
+  - Pass `--projects-map FILE` (`projects.tsv`) and/or `--project NAME` to mark mapped projects.
+    `projects.tsv` uses headerless `pattern<TAB>project` rows with ordered, case-insensitive literal
+    substring matching (first match wins, `#` comments ignored; an exact `project<TAB>pattern`
+    header reverses the columns).
+  - `--since` and `--until` accept `YYYY-MM-DD`, ISO-8601 timestamps, or relative UTC durations
+    (for example `7d`, `24h`) and reject invalid dates.
+  - Home prefixes, usernames, hostnames, emails, IPv4/IPv6 addresses and secret tokens are masked or
+    redacted before output, spreadsheet formula prefixes are neutralized in CSVs, and dangling
+    transcript symlinks are skipped and reported in the gaps. Pass `--out DIR` to also write
+    `unmapped_report.md`, `unmapped_dirs.csv`, `unmapped_slugs.csv` and `by_tier.csv`.
 - It reads files only and makes no API calls. On about 60k calls it takes roughly 20 seconds.
 - `scripts/token_ledger.test` is an offline check on synthetic transcripts. Run it after you change the
   script.
@@ -76,13 +92,13 @@ hand.
 - **Claude:** a call counts when its project dir name contains `NAME` as Claude encodes it, with every
   non-alphanumeric character turned into `-`. So `my_proj` matches `-home-u-p-my-proj`.
 - **Codex:** a call counts when its session cwd contains `NAME`.
-- **Mixed home dir:** sessions started in the encoded `$HOME` dir (for example `-home-user`) mix many
+- **Mixed home dir:** sessions started in the encoded `$HOME` dir (for example `-home-<user>`) mix many
   projects. Such a session counts when at least half (`--assistant-share`) of the project paths its tool
   calls touch are `NAME`'s.
   - The report says how many mixed sessions it counted and how many it left out.
   - `--include-session ID` and `--exclude-session ID` fix the borderline ones.
-  - Write dir names that start with `-` as `--mixed-dir=-home-user`, because argparse reads a bare
-    `-home-user` as a flag.
+  - Write dir names that start with `-` as `--mixed-dir=-home-<user>`, because argparse reads a bare
+    `-home-<user>` as a flag.
 - **Codex strays:** Historical cfastlane reviewers identified by a project packet can count from an outside cwd.
   Other outside sessions whose first prompt names the project appear in `codex_maybe.csv` for inspection.
 - **Other layouts:** tool-call paths are matched by `--ref-re` (default `~/p`, `~/projects`,
@@ -197,5 +213,5 @@ call something expensive from token counts alone.
   report's gaps, and a timestamp with no timezone is read as UTC.
 - **Forked sessions:** a forked Claude session repeats message ids in another file. Each id counts
   once, in the first file whose session counts.
-- **Other machines:** calls under a second home dir (for example `/home/master`) usually mean
+- **Other machines:** calls under a second home dir (for example `/home/<other-user>`) usually mean
   transcripts copied from another machine, so history from before the copy may be partial.
