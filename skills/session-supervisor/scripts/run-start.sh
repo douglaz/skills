@@ -152,7 +152,7 @@ fi
 case $model in
   sol) runner=codex; mid=gpt-6.2-sol ;;
   astra) runner=codex; mid=gpt-6.3-astra ;;
-  opus|claude) runner=claude; mid=claude-opus-5-5 ;;
+  opus|claude) runner=claude; mid=claude-opus-5-6 ;;
 esac
 exe=$(PATH="$PATH:$HOME/.npm-global/bin" command -v "$runner") && [[ -x $exe ]] || die "missing executable"
 resume=()
