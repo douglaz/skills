@@ -166,6 +166,15 @@ check test "$(grep -c 'fake-key-456' "$out")" -eq 0
 desc="captcha-assist-key --check with no browser exits 1 and never prints 'key: set'"
 check test "$rc" -eq 1
 check test "$(grep -c '^key: ' "$out")" -eq 0
+echo fake-key-457 | ./browser-vm captcha-assist-key --provider openrouter >"$out" 2>&1 && rc=0 || rc=$?
+desc="captcha-assist-key --provider openrouter reaches the browser step and never echoes the key"
+check test "$rc" -eq 1
+check grep -qF 'no browser on' "$out"
+check test "$(grep -c 'fake-key-457' "$out")" -eq 0
+remaining=$({ ./browser-vm captcha-assist-key --provider other >"$out" 2>&1 || cat; } <<< 'unread input')
+desc="captcha-assist-key refuses an unknown provider before reading stdin"
+check test "$remaining" = 'unread input'
+check grep -qF 'takes nopecha or openrouter' "$out"
 rm -f "$state/extension"
 # The id the key command opens must be the one Chromium derives from the manifest key the VM adds.
 key=$(sed -n 's/^  captchaAssistKey = "\(.*\)";$/\1/p' ../vm/configuration.nix)

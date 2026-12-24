@@ -182,6 +182,12 @@ $B captcha-assist-key --check     # key: set / key: not set, never the key itsel
 $B captcha-assist-key --credit    # plan, credit left and quota of the stored key
 ```
 
+Newer Captcha Assist builds can send reCAPTCHA images to OpenRouter instead, with a key of its own.
+Put `--provider openrouter` first: `captcha-assist-key --provider openrouter`, then nothing to import,
+`--check`, or `--credit` (what is left of the key's own spending limit). Importing the key does not
+switch the provider: that is "Provider for reCAPTCHA images" on the extension's options page. A build
+without OpenRouter says so.
+
 Import reads the key from stdin. Without a key, Turnstile's checkbox still
 works. If enabled in settings, GeeTest can find the gap locally and
 PerimeterX can attempt "press and hold". A challenge that reaches the

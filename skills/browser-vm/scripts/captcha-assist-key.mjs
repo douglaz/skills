@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// captcha-assist-key.mjs — the provider key of the Captcha Assist extension in the VM.
+// captcha-assist-key.mjs [--provider nopecha|openrouter] [--check|--credit]
+// The provider keys of the Captcha Assist extension in the VM. NopeCHA is the default provider.
 //   (no option)  read a key on stdin and store it in the extension
 //   --check      print "key: set" or "key: not set"
-//   --credit     print the plan, the credit left and the quota of the stored key
+//   --credit     print the plan, the credit left and the quota of the stored key; for OpenRouter,
+//                what is left of the key's own limit, in millionths of a US dollar
 // It asks through the extension's own options page, which never shows a stored key.
 // Never prints the key. Exit status: 0 ok, 1 it failed or cannot tell, 2 usage.
 import { readFileSync } from 'node:fs';
@@ -13,8 +15,12 @@ const base = `http://127.0.0.1:${process.env.BROWSER_VM_CDP_PORT || '9333'}`;
 const fail = (m, code = 1) => { console.error(`captcha-assist-key: ${m}`); process.exit(code); };
 const http = (path, init) => fetch(base + path, init).catch(() => fail(`no browser on ${base}. Run \`browser-vm up\` first.`));
 
-const mode = process.argv[2] ?? 'import';
-if (!['import', '--check', '--credit'].includes(mode)) fail('usage: captcha-assist-key [--check|--credit]', 2);
+const args = process.argv.slice(2);
+const provider = args[0] === '--provider' ? args.splice(0, 2)[1] : 'nopecha';
+const mode = args[0] ?? 'import';
+if (args.length > 1 || !['nopecha', 'openrouter'].includes(provider) || !['import', '--check', '--credit'].includes(mode)) {
+  fail('usage: captcha-assist-key [--provider nopecha|openrouter] [--check|--credit]', 2);
+}
 let key;
 if (mode === 'import') {
   key = readFileSync(0, 'utf8').split('\n')[0].trim();
@@ -40,17 +46,27 @@ setTimeout(() => finish('the extension did not answer within 60 s', 1), 60000);
 const ask = (message) => evaluate(`chrome.runtime.sendMessage(${JSON.stringify(message)})`);
 
 for (let i = 0; i < 20 && !(await evaluate('!!globalThis.chrome?.runtime?.sendMessage')); i++) await new Promise((r) => setTimeout(r, 500));
+const unknown = `this Captcha Assist build has no provider "${provider}"`;
 if (key) {
-  const saved = await ask({ type: 'ui/save-credentials', provider: 'nopecha', credentials: { keys: [key] } });
+  const saved = await ask({ type: 'ui/save-credentials', provider, credentials: { keys: [key] } });
+  if (saved?.reason === 'unknown-provider') await finish(unknown, 1);
   if (!saved?.ok) await finish('the extension did not store the key (is it loaded, and is the key one line without spaces?)', 1);
 }
 if (mode === '--credit') {
-  const reply = await ask({ type: 'ui/provider-status', provider: 'nopecha' });
+  const reply = await ask({ type: 'ui/provider-status', provider });
+  if (reply?.reason === 'unknown-provider') await finish(unknown, 1);
   const a = reply?.status?.accounts?.[0];
+  if (provider === 'openrouter' && a && !a.error && a.credit === null) {
+    await finish('no credit figure: this key has no spending limit. Set one on the key at OpenRouter', 1);
+  }
   if (!Number.isFinite(a?.credit)) await finish(`no credit figure: ${a?.error?.kind ?? reply?.status?.error?.kind ?? 'no answer from the extension'}`, 1);
+  if (provider === 'openrouter') {
+    await finish(`plan: ${a.plan}\ncredit: ${Math.round(a.credit * 1e6)}\nunit: millionths of a US dollar, left of the key's limit`);
+  }
   await finish(`plan: ${a.plan}\ncredit: ${a.credit}\nquota: ${a.quota}`);
 }
 const state = await ask({ type: 'ui/get-state' });
-const count = state?.credentials?.nopecha?.keys;
+if (state?.ok && !state.credentials?.[provider]) await finish(unknown, 1);
+const count = state?.credentials?.[provider]?.keys;
 if (!Number.isInteger(count)) await finish('could not read the Captcha Assist extension state', 1);
 await finish(count ? 'key: set' : 'key: not set');
