@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// captcha-assist-key.mjs [--provider nopecha|openrouter] [--check|--credit]
+// captcha-assist-key.mjs [--provider nopecha|openrouter] [--check|--credit|--use]
 // The provider keys of the Captcha Assist extension in the VM. NopeCHA is the default provider.
 //   (no option)  read a key on stdin and store it in the extension
-//   --check      print "key: set" or "key: not set"
+//   --check      print "key: set" or "key: not set", and which provider reads reCAPTCHA images
 //   --credit     print the plan, the credit left and the quota of the stored key; for OpenRouter,
 //                what is left of the key's own limit, in millionths of a US dollar
+//   --use        send reCAPTCHA images to this provider from now on; its key must be stored already
 // It asks through the extension's own options page, which never shows a stored key.
 // Never prints the key. Exit status: 0 ok, 1 it failed or cannot tell, 2 usage.
 import { readFileSync } from 'node:fs';
@@ -18,8 +19,8 @@ const http = (path, init) => fetch(base + path, init).catch(() => fail(`no brows
 const args = process.argv.slice(2);
 const provider = args[0] === '--provider' ? args.splice(0, 2)[1] : 'nopecha';
 const mode = args[0] ?? 'import';
-if (args.length > 1 || !['nopecha', 'openrouter'].includes(provider) || !['import', '--check', '--credit'].includes(mode)) {
-  fail('usage: captcha-assist-key [--provider nopecha|openrouter] [--check|--credit]', 2);
+if (args.length > 1 || !['nopecha', 'openrouter'].includes(provider) || !['import', '--check', '--credit', '--use'].includes(mode)) {
+  fail('usage: captcha-assist-key [--provider nopecha|openrouter] [--check|--credit|--use]', 2);
 }
 let key;
 if (mode === 'import') {
@@ -69,4 +70,12 @@ const state = await ask({ type: 'ui/get-state' });
 if (state?.ok && !state.credentials?.[provider]) await finish(unknown, 1);
 const count = state?.credentials?.[provider]?.keys;
 if (!Number.isInteger(count)) await finish('could not read the Captcha Assist extension state', 1);
-await finish(count ? 'key: set' : 'key: not set');
+// Builds older than the choice have no such setting, and send every image to their one provider.
+const images = (settings) => (settings?.image_grid_provider === undefined ? '' : `\nreCAPTCHA images: ${settings.image_grid_provider || settings.provider}`);
+if (mode === '--use') {
+  if (!count) await finish(`no key is stored for ${provider}. Import it first`, 1);
+  const saved = await ask({ type: 'ui/save-settings', settings: { image_grid_provider: provider } });
+  if (saved?.settings?.image_grid_provider !== provider) await finish('the extension did not change the provider (is this build new enough to offer the choice?)', 1);
+  await finish(images(saved.settings).trim());
+}
+await finish((count ? 'key: set' : 'key: not set') + images(state.settings));

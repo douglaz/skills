@@ -161,7 +161,8 @@ The default Captcha Assist build requires noninteractive SSH read access to
 its private source repository. If you lack access, set
 `BROWSER_VM_EXTENSION=nopecha` on every `up`. Once the VM starts, pipe the
 NopeCHA API key to `browser-vm nopecha-key` on stdin. Captcha Assist takes the
-key through `captcha-assist-key` on stdin. A restart that switches extensions
+key through `captcha-assist-key` on stdin. Storing it is part of setting up a VM,
+and `up` says so while it is missing. A restart that switches extensions
 reports the change. Each extension stores its key separately. After a switch,
 run `captcha-assist-key --check` or `nopecha-key --check` for the selected extension.
 `isolation-check` prints what the guest can and cannot reach.

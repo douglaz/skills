@@ -175,7 +175,7 @@ check test "$(grep -c 'fake-key-457' "$out")" -eq 0
 args_stub=$(mktemp -d)
 printf '#!/bin/sh\nshift\necho "args: $*"\ngrep -qx fake-key-458 && echo "key on stdin" || true\n' >"$args_stub/node"
 chmod +x "$args_stub/node"
-for case in '' '--check' '--credit'; do
+for case in '' '--check' '--credit' '--use'; do
   echo fake-key-458 | PATH="$args_stub:$PATH" ./browser-vm captcha-assist-key --provider openrouter $case >"$out" 2>&1 && rc=0 || rc=$?
   desc="captcha-assist-key --provider openrouter $case passes the provider on, and the key only on stdin"
   check test "$rc" -eq 0
@@ -183,6 +183,10 @@ for case in '' '--check' '--credit'; do
   [ -n "$case" ] || check grep -qxF 'key on stdin' "$out"
 done
 rm -rf "$args_stub"
+./browser-vm captcha-assist-key --use >"$out" 2>&1 && rc=0 || rc=$?
+desc="captcha-assist-key --use without a provider is refused"
+check test "$rc" -eq 1
+check grep -qF -- '--use needs a provider' "$out"
 remaining=$({ ./browser-vm captcha-assist-key --provider other >"$out" 2>&1 || cat; } <<< 'unread input')
 desc="captcha-assist-key refuses an unknown provider before reading stdin"
 check test "$remaining" = 'unread input'
@@ -504,6 +508,17 @@ stubbed_up BROWSER_VM_STATE="$state/degraded" BROWSER_VM_TEST_RUNTIME_DIR= >"$ou
 desc="up accepts a running Captcha Assist guest predating the readiness marker"
 check test "$rc" -eq 0
 check grep -qF 'browser-vm: up.' "$out"
+# A stand-in for the key helper: `up` must say so when no key is stored, and only then.
+for answer in 'key: not set' 'key: set' ''; do
+  printf '#!/bin/sh\n[ -n "%s" ] || exit 1\necho "%s"\n' "$answer" "$answer" >"$stub/node"
+  chmod +x "$stub/node"
+  stubbed_up BROWSER_VM_STATE="$state/degraded" BROWSER_VM_TEST_RUNTIME_DIR= >"$out" 2>&1 && rc=0 || rc=$?
+  desc="up exits 0 and reports the stored key's state (${answer:-no answer})"
+  check test "$rc" -eq 0
+  case "$answer" in 'key: not set') want=1,0 ;; 'key: set') want=0,0 ;; *) want=0,1 ;; esac
+  check test "$(grep -c 'SETUP IS NOT FINISHED' "$out"),$(grep -c 'could not tell whether' "$out")" = "$want"
+done
+rm -f "$stub/node"
 stubbed_up BROWSER_VM_STATE="$state/degraded" BROWSER_VM_TEST_RUNTIME_DIR=chromium-cdp \
   BROWSER_VM_TEST_RESTARTING=1 >"$out" 2>&1 && rc=0 || rc=$?
 desc="up rechecks a missing readiness marker after Chromium restarts"

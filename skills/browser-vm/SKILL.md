@@ -73,6 +73,35 @@ several minutes. Once those are cached, a start takes about half a minute.
 It needs `nix`, KVM (`/dev/kvm`), `systemd-run --user`, `ssh`, `curl`, `flock`,
 `timeout` and Node 22 or newer. The pinned Captcha Assist build also needs `setsid`.
 
+### Store the keys: part of setting up a VM
+
+If you are the one setting the VM up, storing its CAPTCHA keys is your job, and
+the setup is not finished until they are in. That means after the first `up`,
+and again after `destroy`, `reset-profile` or a change of extension. Do it
+then: the next session will meet a CAPTCHA and expect it to work. `up` prints
+`SETUP IS NOT FINISHED` while Captcha Assist has no NopeCHA key.
+
+1. Find the keys in the user's password manager (see "Logging in and
+   credentials"). If one is missing or the vault is locked, ask the user for it.
+   Do not skip the step silently.
+2. Pipe each key in. Never print it or pass it as an argument.
+
+   ```bash
+   <password-manager command that prints the NopeCHA key> | $B captcha-assist-key
+   <password-manager command that prints the OpenRouter key> | $B captcha-assist-key --provider openrouter
+   $B captcha-assist-key --provider openrouter --use   # send reCAPTCHA images to OpenRouter
+   ```
+
+   NopeCHA's key is the one every setup needs. OpenRouter's is optional: use it
+   when the user has a key for it, preferably one with its own spending limit.
+   On a VM that runs NopeCHA, the only command is `$B nopecha-key`.
+3. Check, and tell the user what is set and what is not:
+
+   ```bash
+   $B captcha-assist-key --check
+   $B captcha-assist-key --provider openrouter --check
+   ```
+
 Leave the VM running when you finish: the next task starts instantly and the
 logins stay warm. Run `$B down` only if the user asks or the machine is short
 of memory. The disk and the browser profile survive `down`.
@@ -184,9 +213,10 @@ $B captcha-assist-key --credit    # plan, credit left and quota of the stored ke
 
 Newer Captcha Assist builds can send reCAPTCHA images to OpenRouter instead, with a key of its own.
 Put `--provider openrouter` first: `captcha-assist-key --provider openrouter`, then nothing to import,
-`--check`, or `--credit` (what is left of the key's own spending limit). Importing the key does not
-switch the provider: that is "Provider for reCAPTCHA images" on the extension's options page. A build
-without OpenRouter says so.
+`--check`, `--credit` (what is left of the key's own spending limit) or `--use`. Importing the key does
+not switch the provider; `--use` does, and `--provider nopecha --use` switches back. It is the same setting
+as "Provider for reCAPTCHA images" on the extension's options page. `--check` also says which provider
+reads those images. Nothing switches by itself when a provider fails. A build without OpenRouter says so.
 
 Import reads the key from stdin. Without a key, Turnstile's checkbox still
 works. If enabled in settings, GeeTest can find the gap locally and

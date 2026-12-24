@@ -11,7 +11,9 @@
 #   browser-vm captcha-assist-key --check   say whether a key is stored, without revealing it
 #   browser-vm captcha-assist-key --credit  print the plan and the credit left on the stored key
 #   browser-vm captcha-assist-key --provider openrouter [--check|--credit]   the same three for an OpenRouter key
-#   browser-vm nopecha-key [--check|--credit]   the same three when the VM runs NopeCHA instead
+#   browser-vm captcha-assist-key --provider openrouter [--check|--credit|--use]   the same for an OpenRouter
+#                              key; --use sends reCAPTCHA images there (--provider nopecha --use: back)
+#   browser-vm nopecha-key [--check|--credit]   the first three when the VM runs NopeCHA instead
 #   browser-vm vpn set         read a WireGuard config on stdin; all guest traffic uses it from the next start
 #   browser-vm vpn clear       forget the WireGuard config (direct connection from the next start)
 #   browser-vm vpn status      whether a tunnel is configured and running, and the guest's public address
@@ -279,6 +281,20 @@ cmd_up() {
     esac
   fi
   echo "browser-vm: up. CDP at http://127.0.0.1:$CDP_PORT (state: $STATE)"
+  exec 9<&-
+  [ "$loaded" = nopecha ] || note_missing_key
+}
+
+# Storing the key is part of setting up a VM, so `up` says when that step is still open.
+note_missing_key() {
+  local state
+  state=$(key_node "$SELF_DIR/captcha-assist-key.mjs" --check 2>/dev/null </dev/null) || state=unknown
+  case "$state" in
+    'key: set'*) ;;
+    'key: not set'*)
+      echo 'browser-vm: SETUP IS NOT FINISHED: no NopeCHA key is stored, so most CAPTCHAs will fail. Store it now: <password-manager command that prints the key> | browser-vm captcha-assist-key   (see "Store the keys" in SKILL.md)' >&2 ;;
+    *) echo 'browser-vm: note: could not tell whether a CAPTCHA key is stored; run `captcha-assist-key --check`' >&2 ;;
+  esac
 }
 
 vpn_configured() { if [ -f "$VPN_CONF" ]; then echo yes; else echo no; fi; }
@@ -426,6 +442,8 @@ cmd_extension_key() {
   require_key_extension "$command"
   case "$#:$*" in
     0: | 1:--check | 1:--credit) ;;
+    1:--use) [ "$command" = captcha-assist-key ] && [ "${#provider[@]}" -gt 0 ] ||
+      die '--use needs a provider: captcha-assist-key --provider nopecha|openrouter --use' ;;
     *) die "usage: browser-vm $command [--check|--credit]; import reads the key from stdin" ;;
   esac
   need node; need timeout
