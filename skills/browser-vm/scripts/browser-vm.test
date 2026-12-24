@@ -171,6 +171,18 @@ desc="captcha-assist-key --provider openrouter reaches the browser step and neve
 check test "$rc" -eq 1
 check grep -qF 'no browser on' "$out"
 check test "$(grep -c 'fake-key-457' "$out")" -eq 0
+# A stand-in for node records the arguments and whether the key arrived on stdin.
+args_stub=$(mktemp -d)
+printf '#!/bin/sh\nshift\necho "args: $*"\ngrep -qx fake-key-458 && echo "key on stdin" || true\n' >"$args_stub/node"
+chmod +x "$args_stub/node"
+for case in '' '--check' '--credit'; do
+  echo fake-key-458 | PATH="$args_stub:$PATH" ./browser-vm captcha-assist-key --provider openrouter $case >"$out" 2>&1 && rc=0 || rc=$?
+  desc="captcha-assist-key --provider openrouter $case passes the provider on, and the key only on stdin"
+  check test "$rc" -eq 0
+  check grep -qxF "args: --provider openrouter${case:+ $case}" "$out"
+  [ -n "$case" ] || check grep -qxF 'key on stdin' "$out"
+done
+rm -rf "$args_stub"
 remaining=$({ ./browser-vm captcha-assist-key --provider other >"$out" 2>&1 || cat; } <<< 'unread input')
 desc="captcha-assist-key refuses an unknown provider before reading stdin"
 check test "$remaining" = 'unread input'
