@@ -10,9 +10,8 @@
 #   browser-vm captcha-assist-key    read a NopeCHA API key on stdin and store it in Captcha Assist
 #   browser-vm captcha-assist-key --check   say whether a key is stored, without revealing it
 #   browser-vm captcha-assist-key --credit  print the plan and the credit left on the stored key
-#   browser-vm captcha-assist-key --provider openrouter [--check|--credit]   the same three for an OpenRouter key
-#   browser-vm captcha-assist-key --provider openrouter [--check|--credit|--use]   the same for an OpenRouter
-#                              key; --use sends reCAPTCHA images there (--provider nopecha --use: back)
+#   browser-vm captcha-assist-key --provider openrouter [--check|--credit|--use]   the same three for an
+#                              OpenRouter key; --use sends reCAPTCHA images there (--provider nopecha: back)
 #   browser-vm nopecha-key [--check|--credit]   the first three when the VM runs NopeCHA instead
 #   browser-vm vpn set         read a WireGuard config on stdin; all guest traffic uses it from the next start
 #   browser-vm vpn clear       forget the WireGuard config (direct connection from the next start)
@@ -282,7 +281,7 @@ cmd_up() {
   fi
   echo "browser-vm: up. CDP at http://127.0.0.1:$CDP_PORT (state: $STATE)"
   exec 9<&-
-  [ "$loaded" = nopecha ] || note_missing_key
+  [ "$loaded" = nopecha ] || note_missing_key || true   # a note never changes the outcome
 }
 
 # Storing the key is part of setting up a VM, so `up` says when that step is still open.

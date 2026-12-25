@@ -82,19 +82,22 @@ then: the next session will meet a CAPTCHA and expect it to work. `up` prints
 `SETUP IS NOT FINISHED` while Captcha Assist has no NopeCHA key.
 
 1. Find the keys in the user's password manager (see "Logging in and
-   credentials"). If one is missing or the vault is locked, ask the user for it.
-   Do not skip the step silently.
+   credentials"). If one is missing or the vault is locked, ask the user to add
+   it there or unlock the vault, never to paste a key into the chat. Do not skip
+   the step silently.
 2. Pipe each key in. Never print it or pass it as an argument.
 
    ```bash
    <password-manager command that prints the NopeCHA key> | $B captcha-assist-key
    <password-manager command that prints the OpenRouter key> | $B captcha-assist-key --provider openrouter
-   $B captcha-assist-key --provider openrouter --use   # send reCAPTCHA images to OpenRouter
    ```
 
-   NopeCHA's key is the one every setup needs. OpenRouter's is optional: use it
-   when the user has a key for it, preferably one with its own spending limit.
-   On a VM that runs NopeCHA, the only command is `$B nopecha-key`.
+   NopeCHA's key is the one every setup needs. OpenRouter's is optional: store
+   it when the user wants that provider, preferably a key with its own spending
+   limit. Storing it changes nothing yet. Only if the user chose OpenRouter for
+   reCAPTCHA images, which sends them there and spends that key's credit, run
+   `$B captcha-assist-key --provider openrouter --use`. On a VM that runs
+   NopeCHA, the only command is `$B nopecha-key`.
 3. Check, and tell the user what is set and what is not:
 
    ```bash
@@ -223,7 +226,7 @@ works. If enabled in settings, GeeTest can find the gap locally and
 PerimeterX can attempt "press and hold". A challenge that reaches the
 recognition step needs a key. In that case the badge shows `!` and the popup
 says "No API key is set". If no key is in the password manager, ask the
-user for one.
+user to add one there.
 
 When a page shows a challenge, do not click inside it: wait for the result.
 For reCAPTCHA the result is a response token, empty until the challenge is
