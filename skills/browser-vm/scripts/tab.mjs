@@ -47,6 +47,12 @@ function fail(msg) {
   console.error(`tab: ${msg}`);
   process.exit(1);
 }
+// Prints a result and waits until all of it is written: exiting earlier drops whatever a pipe has
+// not accepted yet. A reader that closes early (`| head`) wanted no more, which is not an error.
+const print = (text) => new Promise((res) => {
+  process.stdout.on('error', (e) => (e.code === 'EPIPE' ? res() : fail(`could not write the result: ${e.message}`)));
+  process.stdout.write(`${text}\n`, (e) => { if (!e) res(); });
+});
 
 // ---- arguments ------------------------------------------------------------
 const argv = process.argv.slice(2);
@@ -91,7 +97,8 @@ const listTargets = async () => JSON.parse(await http('/json')).filter((t) => t.
 if (cmd === 'tabs') {
   // Origin and path only: a query string or fragment can carry a secret.
   const bare = (u) => { try { const x = new URL(u); return x.origin === 'null' ? x.protocol + x.pathname : x.origin + x.pathname; } catch { return '(unparsed)'; } };
-  for (const t of await listTargets()) console.log(`${t.id}\t${bare(t.url).slice(0, 120)}\t${t.title.slice(0, 60)}`);
+  const lines = (await listTargets()).map((t) => `${t.id}\t${bare(t.url).slice(0, 120)}\t${t.title.slice(0, 60)}`);
+  if (lines.length) await print(lines.join('\n'));
   process.exit(0);
 }
 
@@ -334,7 +341,7 @@ switch (cmd) {
     break;
   }
 }
-console.log(out);
+await print(out);
 for (const d of dialogs) console.error(`tab: ${d}`);
 ws.close();
 process.exit(0);

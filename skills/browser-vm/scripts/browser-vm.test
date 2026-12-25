@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # browser-vm.test — offline checks: syntax, usage errors and the no-browser path of the CLI and
-# the tab driver. Starts no VM and opens no network connection beyond a refused loopback port.
+# the tab driver. Starts no VM and opens no network connection beyond loopback: a refused port, and a
+# stand-in for the browser.
 # Usage: ./skills/browser-vm/scripts/browser-vm.test   (exits 0 if all pass)
 set -euo pipefail
 cd "$(dirname "$0")"
 command -v node >/dev/null 2>&1 || { echo "browser-vm.test needs node on PATH (the tab driver's runtime, see README prerequisites)"; exit 1; }
 fail=0; n=0
 check() { n=$((n+1)); if "$@"; then echo "  ok   $desc"; else echo "  FAIL $desc"; fail=1; fi; }
-out=$(mktemp); state=$(mktemp -d); trap 'rm -rf "$out" "$state"' EXIT
+out=$(mktemp); state=$(mktemp -d); browser_pid=
+trap '[ -z "$browser_pid" ] || kill "$browser_pid" 2>/dev/null || true; rm -rf "$out" "$state"' EXIT
+trap 'exit 143' TERM; trap 'exit 130' INT
 # A port nothing listens on, an empty state directory and a unit name nothing runs under: no
 # call below can reach a real VM.
 export BROWSER_VM_CDP_PORT=1 BROWSER_VM_SSH_PORT=1 BROWSER_VM_MEM=6G
@@ -65,6 +68,63 @@ node tab.mjs url >"$out" 2>&1 && rc=0 || rc=$?
 desc="tab: with no tab opened yet, url exits 1 and says how to open one"
 check test "$rc" -eq 1
 check grep -qF 'open URL' "$out"
+
+# A stand-in for the browser's debug port: one tab with a dialog open, where every evaluate
+# answers 300000 characters.
+cat >"$state/browser.mjs" <<'EOF'
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+const server = createServer((q, r) => r.end(JSON.stringify([
+  { id: 'T1', type: 'page', url: 'about:blank', title: 'one', webSocketDebuggerUrl: `ws://${q.headers.host}/T1` },
+])));
+server.on('upgrade', (q, socket) => {
+  const accept = createHash('sha1').update(`${q.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  socket.on('error', () => {});
+  let data = Buffer.alloc(0);
+  socket.on('data', (chunk) => {
+    data = Buffer.concat([data, chunk]);
+    // The driver's messages here are short: a 2-byte header (4 from 126 bytes on), a mask, the text.
+    while (data.length >= 2) {
+      const long = (data[1] & 127) === 126;
+      if (long && data.length < 4) return;
+      const length = long ? data.readUInt16BE(2) : data[1] & 127;
+      const start = (long ? 4 : 2) + 4;
+      if (data.length < start + length) return;
+      const text = data.subarray(start, start + length).map((b, i) => b ^ data[start - 4 + (i % 4)]);
+      const isText = (data[0] & 15) === 1;
+      data = data.subarray(start + length);
+      if (!isText) { socket.end(); return; }
+      const { id, method } = JSON.parse(text.toString());
+      const result = method === 'Runtime.evaluate' ? { result: { value: 'x'.repeat(300000) } } : {};
+      const reply = Buffer.from(JSON.stringify({ id, result }));
+      const header = Buffer.alloc(10);
+      header[0] = 0x81; header[1] = 127; header.writeBigUInt64BE(BigInt(reply.length), 2);
+      socket.write(Buffer.concat([header, reply]));
+    }
+  });
+});
+server.listen(0, '127.0.0.1', () => writeFileSync(process.argv[2], String(server.address().port)));
+setTimeout(() => process.exit(0), 60000);
+EOF
+node "$state/browser.mjs" "$state/port" & browser_pid=$!
+for _ in $(seq 300); do [ -s "$state/port" ] && break; sleep 0.1; done
+# Without a port the driver would use the default one, which may be a real VM's.
+[ -s "$state/port" ] || { echo "browser-vm.test: the stand-in browser did not start"; exit 1; }
+mkdir -p "$state/tabs"; echo T1 >"$state/tabs/main"
+big() { BROWSER_VM_CDP_PORT=$(cat "$state/port") node tab.mjs eval x 2>"$out"; }
+desc="tab: a slow reader of a pipe gets all of a long result"
+check test "$(big | { sleep 1; wc -c; })" -eq 300001
+desc="tab: a result that cannot be written is an error"
+big >/dev/full && rc=0 || rc=$?
+check test "$rc" -eq 1
+check grep -qF 'could not write the result' "$out"
+desc="tab: a reader that closes the pipe early causes no error"
+check test "$({ { big; echo "$?" >"$state/rc"; } | head -c 10; } 2>/dev/null)" = xxxxxxxxxx
+check test "$(cat "$state/rc")" -eq 0
+check test "$(cat "$out")" = 'tab: a dialog left open by an earlier step was dismissed'
+kill "$browser_pid"; browser_pid=; rm -r "$state/tabs"
 
 echo fake-key-123 | ./browser-vm nopecha-key >"$out" 2>&1 && rc=0 || rc=$?
 desc="nopecha-key that cannot open its page exits 1, leaves no setup tab behind and never echoes the key"
