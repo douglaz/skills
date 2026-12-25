@@ -20,8 +20,9 @@ allowed-tools:
 ## Normal merge
 
 Use the project's approved merge method. The script below handles squash landing for
-workflows that use it. It requires the clean checkout, project gate and review on the
-same commit, green required CI, and resolved human review threads.
+workflows that use it. It requires the clean checkout, project gate and any review
+required by section 2 of the owning skill on the same commit (within the 2-pass cap),
+green required CI, and resolved human review threads.
 
 Use `scripts/gate-and-merge` beside `scripts/bot-gate` in the installed
 `pr-with-codex-bot-review` skill. Pass the intended repository, PR number and full

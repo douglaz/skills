@@ -39,7 +39,7 @@ if [[ $host != local ]]; then
   remote_env=()
   for setting in RUN_ROOT RUN_MAX_LOAD RUN_MAX_UNITS RUN_MIN_FREE_GB RUN_MAX_IO_FULL_AVG60 \
     RUN_SKIP_ADMISSION RUN_SKIP_AUTH_CHECK RUN_MAX_BRANCH_RUNS RUN_MAX_FIX_ROUNDS \
-    RUN_MAX_MAINT_ROUNDS RUN_OVERRIDE_CHURN RUN_MAX_NAME_STEPS RUN_DEDUP_SEC \
+    RUN_MAX_MAINT_ROUNDS RUN_MAX_REVIEW_ROUNDS RUN_OVERRIDE_CHURN RUN_MAX_NAME_STEPS RUN_DEDUP_SEC \
     RUN_IGNORE_FILTER_CACHE RUN_PROJECT; do
     [[ ! -v $setting ]] || remote_env+=("$setting=${!setting}")
   done
@@ -66,11 +66,11 @@ max_units=${RUN_MAX_UNITS-$cfg_max_units}
 min_free=${RUN_MIN_FREE_GB-$cfg_min_free}
 max_io=${RUN_MAX_IO_FULL_AVG60-$cfg_max_io}
 max_runs=${RUN_MAX_BRANCH_RUNS:-4} max_fix=${RUN_MAX_FIX_ROUNDS:-2}
-max_maint=${RUN_MAX_MAINT_ROUNDS:-1} max_steps=${RUN_MAX_NAME_STEPS:-6}
+max_maint=${RUN_MAX_MAINT_ROUNDS:-1} max_review=${RUN_MAX_REVIEW_ROUNDS:-2} max_steps=${RUN_MAX_NAME_STEPS:-6}
 dedup=${RUN_DEDUP_SEC:-120}
 [[ $max_load == off ]] || whole_number "$max_load" || die "RUN_MAX_LOAD must be a nonnegative integer or off"
 [[ $max_io == off ]] || { whole_number "$max_io" && (( 10#$max_io <= 100 )); } || die "RUN_MAX_IO_FULL_AVG60 must be 0..100 or off"
-for limit in "$max_units" "$min_free" "$max_runs" "$max_fix" "$max_maint" "$max_steps" "$dedup"; do
+for limit in "$max_units" "$min_free" "$max_runs" "$max_fix" "$max_maint" "$max_review" "$max_steps" "$dedup"; do
   whole_number "$limit" || die "run limits must be nonnegative integers"
 done
 
@@ -130,27 +130,29 @@ if [[ -f $state/repo-key ]]; then
 fi
 branch_key=$(key_for "$branch")
 journal=$ledger/$repo_key/$branch_key.log
-total=0 fixes=0 maintenance=0 churn=0
+total=0 fixes=0 maintenance=0 reviews=0 churn=0
 if [[ -f $journal ]]; then
-  read -r total fixes maintenance < <(awk -F '\t' '
+  read -r total fixes maintenance reviews < <(awk -F '\t' '
     $3 ~ /^(fix|reopen)/ { fixes++ }
     $3 ~ /^maint/ { maintenance++ }
-    END { print NR, fixes+0, maintenance+0 }
+    $3 ~ /^review/ { reviews++ }
+    END { print NR, fixes+0, maintenance+0, reviews+0 }
   ' "$journal")
 fi
 case $step in
   fix*|reopen*) rounds=$((fixes + 1)) max_rounds=$max_fix ;;
   maint*) rounds=$((maintenance + 1)) max_rounds=$max_maint ;;
+  review*) rounds=$((reviews + 1)) max_rounds=$max_review ;;
   *) rounds=0 max_rounds=0 ;;
 esac
-if [[ $step =~ ^(fix|reopen|maint)0*([1-9][0-9]*) ]]; then
+if [[ $step =~ ^(fix|reopen|maint|review)0*([1-9][0-9]*) ]]; then
   step_round=${BASH_REMATCH[2]}
-  if ! whole_number "$step_round" || (( step_round > max_rounds )); then churn=1; fi
+  if ! whole_number "$step_round" || (( 10#$step_round > 10#$max_rounds )); then churn=1; fi
 fi
-if (( rounds > max_rounds )); then churn=1; fi
-if (( total >= max_runs || churn )); then
+if (( 10#$rounds > 10#$max_rounds )); then churn=1; fi
+if (( 10#$total >= 10#$max_runs || churn )); then
   [[ ${RUN_OVERRIDE_CHURN:-0} == 1 && -s $dir/runs/ROOT_CAUSE_PAUSE.md ]] ||
-    reject "branch churn: $step exceeds a limit for $branch (runs $max_runs, fix/reopen $max_fix, maintenance $max_maint). Set RUN_OVERRIDE_CHURN=1 and write a non-empty runs/ROOT_CAUSE_PAUSE.md."
+    reject "branch churn: $step exceeds a limit for $branch (runs $max_runs, fix/reopen $max_fix, maintenance $max_maint, review $max_review). Set RUN_OVERRIDE_CHURN=1 and write a non-empty runs/ROOT_CAUSE_PAUSE.md."
 fi
 
 if [[ $model == sol || $model == astra ]] && filter_hit; then

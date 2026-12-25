@@ -189,6 +189,19 @@ echo reviewed > "$RUN_ROOT/upkeep/runs/ROOT_CAUSE_PAUSE.md"
 RUN_OVERRIDE_CHURN=1 fresh upkeep maint2
 RUN_MAX_MAINT_ROUNDS=2 RUN_MAX_BRANCH_RUNS=5 fresh upkeep custom
 
+RUN_MAX_REVIEW_ROUNDS=bogus expect 2 'run limits must be' clone rev-bad
+RUN_HOST=auto RUN_MAX_REVIEW_ROUNDS=1 clone rev-dispatch
+grep -q 'RUN_MAX_REVIEW_ROUNDS=1.*rev-dispatch build ' dispatch
+clone revcap
+RUN_MAX_BRANCH_RUNS=6 expect 3 'branch churn:' fresh revcap review003-extra
+RUN_MAX_BRANCH_RUNS=6 fresh revcap review1
+RUN_MAX_BRANCH_RUNS=6 fresh revcap review2
+RUN_MAX_BRANCH_RUNS=6 expect 3 'branch churn:' fresh revcap review3
+RUN_MAX_BRANCH_RUNS=6 expect 3 'branch churn:' fresh revcap review-final
+RUN_MAX_BRANCH_RUNS=6 RUN_OVERRIDE_CHURN=1 expect 3 'ROOT_CAUSE_PAUSE.md' fresh revcap review3
+echo 'P0 regression verified' > "$RUN_ROOT/revcap/runs/ROOT_CAUSE_PAUSE.md"
+RUN_MAX_BRANCH_RUNS=6 RUN_OVERRIDE_CHURN=1 fresh revcap review3
+
 clone interrupted
 : > "$RUN_ROOT/interrupted/unit-build/exit"
 expect 3 'prior step exit is unknown' fresh interrupted fix1

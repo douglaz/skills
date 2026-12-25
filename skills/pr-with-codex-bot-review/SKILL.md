@@ -34,15 +34,29 @@ with extra flags, confirm it against CI's flags before changing the code.
 
 ### 2. Review the exact diff and public text
 
-Before a push to an open PR, opening a PR, or posting or editing visible text on the forge,
-have sol review the exact diff or text at high effort and fix the findings. After a substantive
-diff or text change, have sol read the updated material before posting. For published tools
-and production releases, finish the maintenance run before opening the PR. For owner code
-in development without outside users, it may follow landing. An upstream contribution needs
-the scoped review of our diff and text.
+Mandatory high-effort `sol` pre-post review applies to external, third-party, and
+public-release repositories (all public repositories default here unless explicitly
+confirmed internal-only, and any public repository publishing releases, downloads,
+container images, or install scripts always requires review). Private or explicitly
+confirmed internal-only repositories without external users or published artifacts land
+on local gates and CI without pre-post `sol` review, except security-sensitive changes
+(`.github/workflows/**`, permissions, secrets, signing/attestations, or install scripts),
+which always receive one review pass (hard-capped at two, P0 exception) regardless of
+diff size or repository visibility.
 
-Verify findings against the code, rate each P0–P3 and fix new P0/P1 defects. Keep P2/P3 and
-pre-existing defects outside the brief in the project tracker. An unfixed P0 holds landing.
+Where pre-post review applies, hard-cap the loop at **2 passes** (P0 exception only):
+- **Pass 1:** Have `sol` review the exact diff or public text at high effort. Verify
+  findings against the code, rate each P0–P3, fix real P0/P1 defects, and file P2/P3 or
+  out-of-brief findings in the project tracker.
+- **Pass 2 (only after a substantive Pass 1 fix):** Have `sol` verify only Pass 1's fix
+  diff and updated public text, with no new scope hunt. If Pass 2 finds a real P1 in
+  Pass 1's fix, fix it, re-run the project gate, and stop without starting a third pass.
+  Stop after Pass 2 unless a genuine P0 regression appears.
+
+For published tools and production releases, finish the maintenance run before opening
+the PR. For owner code in development without outside users, it may follow landing. An
+upstream contribution needs the scoped review of our diff and text. An unfixed P0 holds
+landing.
 
 An additional local review is optional. The following procedure prepares the review context
 and runs a bounded Claude review when it is useful for the size or risk of the change.
@@ -223,8 +237,8 @@ you with no findings on stdout, and the difference is the whole point. The clean
 signal is exit 0 plus exactly `No findings.`; empty output with exit 0 is
 ambiguous, not clean.
 
-Record only reviews that ran. A skipped optional review leaves the required
-review of the exact diff and public text in place.
+Record only reviews that ran. A skipped optional review leaves any required
+section 2 review of the exact diff and public text in place.
 
 The block is bounded even though it runs in the foreground. "You would notice a hang"
 is not a mechanism — an unreachable model is indistinguishable from a slow review
@@ -267,13 +281,16 @@ activity. The result has no effect on admission.
 ### 6. Address review findings
 
 Read the conversation, reviews and line comments for the PR. Check findings against the
-reviewed code and reply or resolve human threads after addressing them. Have sol review
-the exact proposed replies before posting. Re-run the project gate and review any
-updated tip before landing.
+reviewed code and reply or resolve human threads after addressing them. Where section 2
+requires review, have `sol` review the exact proposed replies before posting, and re-run
+the project gate and applicable review (within section 2's 2-pass cap, P0 exception) on
+any updated tip before landing. For internal-only repositories exempt under section 2,
+re-run the project gate and CI on the updated tip without pre-post `sol` review.
 
 ### 7. Check merge admission
 
-Run the gate on the clean checkout after the project's gate and review pass on the same commit.
+Run the gate on the clean checkout after the project's gate and any review required by
+section 2 pass on the same commit (or after a final Pass 2 P1 fix passes the project gate).
 
 ```bash
 "$SKILL_DIR/scripts/bot-gate" "$PR" --repo "$REPO" --tip "$REVIEWED_TIP" --json
