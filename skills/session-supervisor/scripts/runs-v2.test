@@ -202,6 +202,9 @@ RUN_MAX_BRANCH_RUNS=6 expect 3 'review cap:' fresh revcap review-final
 echo 'P0 regression verified' > "$RUN_ROOT/revcap/runs/ROOT_CAUSE_PAUSE.md"
 RUN_MAX_BRANCH_RUNS=6 RUN_OVERRIDE_CHURN=1 expect 3 'P0_REVIEW_EXCEPTION.md' fresh revcap review3
 RUN_MAX_BRANCH_RUNS=6 RUN_P0_REVIEW_EXCEPTION=1 expect 3 'P0_REVIEW_EXCEPTION.md' fresh revcap review3
+mkdir "$RUN_ROOT/revcap/runs/P0_REVIEW_EXCEPTION.md"
+RUN_MAX_BRANCH_RUNS=6 RUN_P0_REVIEW_EXCEPTION=1 expect 3 'regular file' fresh revcap review3
+rmdir "$RUN_ROOT/revcap/runs/P0_REVIEW_EXCEPTION.md"
 touch "$RUN_ROOT/revcap/runs/P0_REVIEW_EXCEPTION.md"
 RUN_MAX_BRANCH_RUNS=6 RUN_P0_REVIEW_EXCEPTION=1 expect 3 'non-empty' fresh revcap review3
 echo 'P0 regression verified' > "$RUN_ROOT/revcap/runs/P0_REVIEW_EXCEPTION.md"

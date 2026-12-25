@@ -257,24 +257,25 @@ with `gh pr create --body-file` to preserve the reviewed text.
 ### 4. Check required CI
 
 `gh pr checks <N> --required` shows GitHub's required checks. Diagnose failures against the
-reviewed commit. For CI that exceeds the blocking budget, use the capped watcher below.
+gated candidate commit. For CI that exceeds the blocking budget, use the capped watcher below.
 
 ### 5. Watch pending CI
 
-Use a clean checkout pinned to the reviewed commit. Keep its HEAD in place through the
-watch and do independent work in another worktree. From the pinned checkout, start one
-capped watch for the PR.
+Use a clean checkout pinned to the gated candidate commit (the reviewed commit, or the
+fixed tip after a final Pass 2 P1 fix). Keep its HEAD in place through the watch and do
+independent work in another worktree. From the pinned checkout, start one capped watch
+for the PR.
 
 ```bash
 FASTLANE_CWD="$PWD" "$FASTLANE_SCRIPTS/launch-unit.sh" --kind other "$WATCH_UNIT" "$WATCH_OUT" -- \
-  "$SKILL_DIR/scripts/pr-watch" "$PR" --repo "$REPO" --tip "$REVIEWED_TIP"
+  "$SKILL_DIR/scripts/pr-watch" "$PR" --repo "$REPO" --tip "$CANDIDATE_TIP"
 ```
 
 If launch fails, report its exit and diagnostic before recording a pending watch. The
 launcher checks the checkout and Nix store filesystems against `FASTLANE_MIN_FREE_GB`
 (45 GiB by default). After successful submission, use `wait.sh` to collect the unit's exit within the watcher
 deadline. The watcher polls when required CI is pending and exits on admission, a failure,
-an unresolved human thread, a moved head, or the deadline. Restart for a new reviewed tip.
+an unresolved human thread, a moved head, or the deadline. Restart for a new candidate tip.
 When the watch finishes, it makes one bounded advisory lookup for disabled review bot
 activity. The result has no effect on admission.
 
@@ -291,9 +292,10 @@ re-run the project gate and CI on the updated tip without pre-post `sol` review.
 
 Run the gate on the clean checkout after the project's gate and any review required by
 section 2 pass on the same commit (or after a final Pass 2 P1 fix passes the project gate).
+Pin `--tip` to that gated candidate commit.
 
 ```bash
-"$SKILL_DIR/scripts/bot-gate" "$PR" --repo "$REPO" --tip "$REVIEWED_TIP" --json
+"$SKILL_DIR/scripts/bot-gate" "$PR" --repo "$REPO" --tip "$CANDIDATE_TIP" --json
 ```
 
 Exit 0 prints `ADMITTED` with the full tip, repository, PR number, base, required checks

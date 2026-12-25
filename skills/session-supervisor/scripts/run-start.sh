@@ -156,8 +156,8 @@ if (( 10#$rounds > 10#$max_rounds )); then
   if [[ $step == review* ]]; then review_churn=1; else churn=1; fi
 fi
 if (( review_churn )); then
-  [[ ${RUN_P0_REVIEW_EXCEPTION:-0} == 1 && -s $dir/runs/P0_REVIEW_EXCEPTION.md ]] ||
-    reject "review cap: $step exceeds the review limit for $branch (limit $max_review). Only a P0 regression may exceed two passes; set RUN_P0_REVIEW_EXCEPTION=1 and write a non-empty runs/P0_REVIEW_EXCEPTION.md."
+  [[ ${RUN_P0_REVIEW_EXCEPTION:-0} == 1 && -f $dir/runs/P0_REVIEW_EXCEPTION.md && ! -L $dir/runs/P0_REVIEW_EXCEPTION.md && -s $dir/runs/P0_REVIEW_EXCEPTION.md ]] ||
+    reject "review cap: $step exceeds the review limit for $branch (limit $max_review). Only a P0 regression may exceed two passes; set RUN_P0_REVIEW_EXCEPTION=1 and write a non-empty regular file runs/P0_REVIEW_EXCEPTION.md."
 fi
 if (( 10#$total >= 10#$max_runs || churn )); then
   [[ ${RUN_OVERRIDE_CHURN:-0} == 1 && -s $dir/runs/ROOT_CAUSE_PAUSE.md ]] ||
