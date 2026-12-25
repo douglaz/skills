@@ -304,6 +304,7 @@ printf '#!/bin/sh\ncase "$*" in *is-active*) test -e %s/running ;; *stop*) rm -f
 printf '#!/bin/sh
 read -r line || true
 case "$*" in
+  *" sync") test -e "${0%%/*}/running" && touch "${0%%/*}/synced"; exit ;;
   *"is-active --quiet vm-vpn"*|*is-failed*|*"-O check"*) exit 1 ;;
   *"systemctl show"*"RuntimeDirectory"*)
     if [ "${BROWSER_VM_TEST_RESTARTING:-}" = 1 ]; then
@@ -508,6 +509,12 @@ stubbed_up BROWSER_VM_STATE="$state/degraded" BROWSER_VM_TEST_RUNTIME_DIR= >"$ou
 desc="up accepts a running Captcha Assist guest predating the readiness marker"
 check test "$rc" -eq 0
 check grep -qF 'browser-vm: up.' "$out"
+touch "$stub/running"; rm -f "$stub/synced"
+PATH="$stub:$PATH" BROWSER_VM_STATE="$state/degraded" ./browser-vm down >"$out" 2>&1 && rc=0 || rc=$?
+desc="down writes the guest's pending changes to disk before it stops the VM"
+check test "$rc" -eq 0
+check test -e "$stub/synced"
+check test ! -e "$stub/running"
 # A stand-in for the key helper: `up` must say so when no key is stored, and only then.
 for answer in 'key: not set' 'key: set' ''; do
   printf '#!/bin/sh\n[ -n "%s" ] || exit 1\necho "%s"\n' "$answer" "$answer" >"$stub/node"

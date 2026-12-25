@@ -354,6 +354,10 @@ cmd_vpn() {
 
 cmd_down() {
   need timeout
+  # Stopping the unit cuts the guest's power, so what it has not written yet must reach its disk first.
+  if unit_active && ! guest_bounded sync </dev/null >/dev/null 2>&1; then
+    echo "browser-vm: note: the guest did not answer, so its last few seconds of changes may be lost" >&2
+  fi
   close_tunnel
   systemctl --user stop "$UNIT" 9<&- 2>/dev/null || true
   echo "browser-vm: down (disk and profile kept in $STATE)"
