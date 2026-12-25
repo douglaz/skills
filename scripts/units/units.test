@@ -180,7 +180,7 @@ rc=$(unset FASTLANE_MEM; FASTLANE_PROMPT_DEADLINE=reader:60 FASTLANE_TIMED_PROMP
 check "the compatibility launch finds its deadline helper" 'grep -Fq "sample You have until " "$FIX/runs"' "$(cat "$FIX/launch.out")"
 line=$(cat "$FIX/lane/waits")
 check "launch in a lane exits 0" '[ "$rc" = 0 ]' "rc $rc: $(cat "$FIX/launch.out")"
-for cap in MemoryMax=16G MemorySwapMax=0 OOMPolicy=continue CPUQuota=800% CPUWeight=20 IOWeight=20; do
+for cap in MemoryMax=16G MemorySwapMax=0 OOMPolicy=continue CPUQuota=800% CPUWeight=20 IOWeight=20 LimitCORE=0; do
   check "launch passes -p $cap" 'grep -Fq -- " -p $cap " "$FIX/runs"' "$(cat "$FIX/runs")"
 done
 check "launch appends one record line: manager | unit | exit path | ISO deadline" \
