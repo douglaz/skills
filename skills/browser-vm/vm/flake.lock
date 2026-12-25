@@ -3,11 +3,11 @@
     "captcha-assist": {
       "flake": false,
       "locked": {
-        "lastModified": 1798146557,
-        "narHash": "sha256-vkTp9jJ7lLFAefUeQ1oaM/PKnwL+Uz2wSlaYGrfG34A=",
+        "lastModified": 1798167503,
+        "narHash": "sha256-3CndtY9S0iQXlfHXhkmSCIYIDH6RyxYoVXef9om2CWk=",
         "ref": "master",
-        "rev": "fde8f6d3909f1274c6565df0fdd609e0ff141e7e",
-        "revCount": 71,
+        "rev": "76bf9b1c6d3afc4d2b544922f6e2f2ed9fdf7579",
+        "revCount": 76,
         "type": "git",
         "url": "ssh://git@github.com/douglaz/clean-captcha-ext"
       },
