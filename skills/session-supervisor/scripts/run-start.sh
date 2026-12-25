@@ -23,7 +23,7 @@ case $model in sol|astra|opus|claude) ;; *) die "expected sol, astra or opus" ;;
 root=${RUN_ROOT:-/var/tmp/compressed}
 dir=$root/$name
 state=$HOME/.local/state/$name
-min_free=${RUN_MIN_FREE_GB:-100}
+min_free=${RUN_MIN_FREE_GB-100}
 whole_number "$min_free" || die "RUN_MIN_FREE_GB must be a nonnegative integer"
 mode=clone
 if [[ $# == 5 ]]; then
@@ -37,9 +37,10 @@ if [[ $host == auto ]]; then
 fi
 if [[ $host != local ]]; then
   remote_env=()
-  for setting in RUN_ROOT RUN_MAX_LOAD RUN_MAX_UNITS RUN_MIN_FREE_GB RUN_SKIP_ADMISSION \
-    RUN_SKIP_AUTH_CHECK RUN_MAX_BRANCH_RUNS RUN_MAX_FIX_ROUNDS RUN_MAX_MAINT_ROUNDS \
-    RUN_OVERRIDE_CHURN RUN_MAX_NAME_STEPS RUN_DEDUP_SEC RUN_IGNORE_FILTER_CACHE RUN_PROJECT; do
+  for setting in RUN_ROOT RUN_MAX_LOAD RUN_MAX_UNITS RUN_MIN_FREE_GB RUN_MAX_IO_FULL_AVG60 \
+    RUN_SKIP_ADMISSION RUN_SKIP_AUTH_CHECK RUN_MAX_BRANCH_RUNS RUN_MAX_FIX_ROUNDS \
+    RUN_MAX_MAINT_ROUNDS RUN_OVERRIDE_CHURN RUN_MAX_NAME_STEPS RUN_DEDUP_SEC \
+    RUN_IGNORE_FILTER_CACHE RUN_PROJECT; do
     [[ ! -v $setting ]] || remote_env+=("$setting=${!setting}")
   done
   printf -v remote_args ' %q' "$@"
@@ -54,14 +55,22 @@ shift 4
 units=$(cd -P "$here/../../../scripts/units" && pwd -P)
 machine=$(hostname -s)
 if [[ $machine == *desktop* ]]; then
-  max_load=${RUN_MAX_LOAD:-30} max_units=${RUN_MAX_UNITS:-6}
+  cfg_max_load=30 cfg_max_units=6
 else
-  max_load=${RUN_MAX_LOAD:-18} max_units=${RUN_MAX_UNITS:-4}
+  cfg_max_load=18 cfg_max_units=4
 fi
+cfg_min_free=$min_free cfg_max_io=off
+read_run_limits "$HOME/.config/session-supervisor/run-limits.conf"
+max_load=${RUN_MAX_LOAD-$cfg_max_load}
+max_units=${RUN_MAX_UNITS-$cfg_max_units}
+min_free=${RUN_MIN_FREE_GB-$cfg_min_free}
+max_io=${RUN_MAX_IO_FULL_AVG60-$cfg_max_io}
 max_runs=${RUN_MAX_BRANCH_RUNS:-4} max_fix=${RUN_MAX_FIX_ROUNDS:-2}
 max_maint=${RUN_MAX_MAINT_ROUNDS:-1} max_steps=${RUN_MAX_NAME_STEPS:-6}
 dedup=${RUN_DEDUP_SEC:-120}
-for limit in "$max_load" "$max_units" "$max_runs" "$max_fix" "$max_maint" "$max_steps" "$dedup"; do
+[[ $max_load == off ]] || whole_number "$max_load" || die "RUN_MAX_LOAD must be a nonnegative integer or off"
+[[ $max_io == off ]] || { whole_number "$max_io" && (( 10#$max_io <= 100 )); } || die "RUN_MAX_IO_FULL_AVG60 must be 0..100 or off"
+for limit in "$max_units" "$min_free" "$max_runs" "$max_fix" "$max_maint" "$max_steps" "$dedup"; do
   whole_number "$limit" || die "run limits must be nonnegative integers"
 done
 
@@ -164,14 +173,21 @@ fi
 
 read -r load _ < /proc/loadavg
 if [[ ${RUN_SKIP_ADMISSION:-0} != 1 ]]; then
-  [[ $load =~ ^[0-9]+([.][0-9]+)?$ ]] || reject "load gate: cannot read one-minute load"
-  (( ${load%%.*} < max_load )) || reject "load gate: $load meets or exceeds $max_load"
+  if [[ $max_load != off ]]; then
+    [[ $load =~ ^[0-9]+([.][0-9]+)?$ ]] || reject "load gate: cannot read one-minute load"
+    (( 10#${load%%.*} < 10#$max_load )) || reject "load gate: $load meets or exceeds $max_load"
+  fi
+  if [[ $max_io != off ]]; then
+    io_full60=$(io_full_avg60) || reject "io gate: cannot read /proc/pressure/io"
+    [[ $io_full60 =~ ^[0-9]+([.][0-9]+)?$ ]] || reject "io gate: cannot parse /proc/pressure/io"
+    (( 10#${io_full60%%.*} < 10#$max_io )) || reject "io gate: full avg60 ${io_full60}% meets or exceeds ${max_io}%"
+  fi
   running=$(systemctl --user list-units --type=service --state=running --no-legend \
     '*-build*' '*-maint*' '*-fix*' '*-reopen*') || reject "concurrency gate: cannot list running units"
   active=$(awk 'NF { n++ } END {print n+0}' <<< "$running")
-  (( active < max_units )) || reject "concurrency gate: $active running units, limit $max_units"
+  (( 10#$active < 10#$max_units )) || reject "concurrency gate: $active running units, limit $max_units"
   free=$(free_gb "$root") && whole_number "$free" || reject "disk gate: cannot measure free space"
-  (( free >= min_free )) || reject "disk gate: ${free} GiB free, need ${min_free} GiB"
+  (( 10#$free >= 10#$min_free )) || reject "disk gate: ${free} GiB free, need ${min_free} GiB"
 fi
 if [[ $runner == claude && ${RUN_SKIP_AUTH_CHECK:-0} != 1 ]]; then
   timeout 10 "$exe" auth status >/dev/null 2>&1 || { echo "auth preflight: sign-in required" >&2; exit 4; }

@@ -55,9 +55,9 @@ host=$6
 case $7 in
   'bash -s -- '*)
     if [ "$host" = fixture-laptop ]; then
-      echo "${LAPTOP_LOAD:-6.0} 12 120 ${LAPTOP_HAS_CHECKOUT:-no}"
+      echo "${LAPTOP_LOAD:-6.0} 12 120 ${LAPTOP_HAS_CHECKOUT:-no} ${LAPTOP_MIN_FREE:-unset}"
     else
-      echo "12.0 48 ${DESKTOP_FREE:-120} no"
+      echo "12.0 48 ${DESKTOP_FREE:-120} no ${DESKTOP_MIN_FREE:-unset}"
     fi ;;
   *)
     printf '%s\n%s\n' "$host" "$7" > dispatch ;;
@@ -87,6 +87,37 @@ expect() {
 }
 
 RUN_MAX_LOAD=0 expect 3 'load gate:' clone load
+RUN_MAX_LOAD=off clone load-off
+RUN_MAX_LOAD=bogus expect 2 'RUN_MAX_LOAD must be' clone load-bad
+RUN_MAX_LOAD=010 expect 2 'RUN_MAX_LOAD must be' clone load-octal
+if [[ -r /proc/pressure/io ]]; then
+  RUN_MAX_IO_FULL_AVG60=0 expect 3 'io gate:' clone io-blocked
+fi
+RUN_MAX_IO_FULL_AVG60=101 expect 2 'RUN_MAX_IO_FULL_AVG60 must be' clone io-bad
+(
+  . "$work/skills/session-supervisor/scripts/run-guards.sh"
+  printf 'some avg10=0.00 avg60=12.34 avg300=0.00 total=0\nfull avg10=0.00 avg60=99.99 avg300=0.00 total=0\n' > "$work/psi-99"
+  printf 'full avg10=0.00 avg60=100.00 avg300=0.00 total=0\n' > "$work/psi-100"
+  printf 'full avg10=0.00 avg60=08.50 avg300=0.00 total=0\n' > "$work/psi-08"
+  v99=$(io_full_avg60 "$work/psi-99")
+  v100=$(io_full_avg60 "$work/psi-100")
+  v08=$(io_full_avg60 "$work/psi-08")
+  (( 10#${v99%%.*} < 10#100 ))
+  (( !(10#${v100%%.*} < 10#100) ))
+  (( 10#${v08%%.*} < 10#10 ))
+)
+mkdir -p "$HOME/.config/session-supervisor"
+ln -s /dev/null "$HOME/.config/session-supervisor/run-limits.conf"
+expect 2 'readable regular file' clone conf-symlink
+rm -f "$HOME/.config/session-supervisor/run-limits.conf"
+printf '# host override\nRUN_MAX_LOAD = off\nRUN_MAX_UNITS=6\nRUN_MIN_FREE_GB=150' > "$HOME/.config/session-supervisor/run-limits.conf"
+FREE_GB=149 expect 3 'disk gate:' clone conf-disk
+export RUNNING_UNITS=$'a-build.service loaded active running\nb-maint.service loaded active running\nc-fix.service loaded active running\nd-reopen.service loaded active running'
+(unset RUN_MAX_LOAD; FREE_GB=150 clone conf-pass)
+RUN_MAX_LOAD=0 FREE_GB=150 expect 3 'load gate:' clone conf-env-override
+printf 'RUN_MAX_LOAD=off=\n' > "$HOME/.config/session-supervisor/run-limits.conf"
+(unset RUN_MAX_LOAD; expect 2 'RUN_MAX_LOAD must be' clone conf-bad-val)
+rm -f "$HOME/.config/session-supervisor/run-limits.conf"
 export RUNNING_UNITS=$'a-build.service loaded active running\nb-maint.service loaded active running\nc-fix.service loaded active running\nd-reopen.service loaded active running'
 expect 3 'concurrency gate:' clone capacity
 MACHINE=test-desktop clone desktop-default
@@ -110,6 +141,15 @@ LAPTOP_LOAD=2.0 RUN_HOST=auto clone dispatch
 [[ $(head -1 dispatch) == fixture-laptop ]]
 DESKTOP_FREE=99 RUN_HOST=auto clone dispatch
 [[ $(head -1 dispatch) == fixture-laptop ]]
+DESKTOP_FREE=120 DESKTOP_MIN_FREE=set:150 RUN_HOST=auto clone dispatch
+[[ $(head -1 dispatch) == fixture-laptop ]]
+DESKTOP_FREE=120 DESKTOP_MIN_FREE=set: RUN_HOST=auto clone dispatch
+[[ $(head -1 dispatch) == fixture-laptop ]]
+DESKTOP_FREE=120 DESKTOP_MIN_FREE=set:- RUN_HOST=auto clone dispatch
+[[ $(head -1 dispatch) == fixture-laptop ]]
+RUN_MIN_FREE_GB="" RUN_HOST=auto expect 2 'RUN_MIN_FREE_GB must be' clone dispatch
+DESKTOP_FREE=120 DESKTOP_MIN_FREE=set:150 RUN_MIN_FREE_GB=100 RUN_HOST=auto clone dispatch
+[[ $(head -1 dispatch) == fixture-desktop ]]
 LAPTOP_HAS_CHECKOUT=yes RUN_HOST=auto fresh dispatch maint
 [[ $(head -1 dispatch) == fixture-laptop ]]
 RUN_HOST=auto expect 3 'could not locate the existing checkout' fresh missing maint

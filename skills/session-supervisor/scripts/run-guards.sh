@@ -9,12 +9,41 @@ free_gb() {
   LC_ALL=C df -BG --output=avail -- "$parent" | awk 'NR == 2 { sub(/G$/, ""); print $1 }'
 }
 
+read_run_limits() {
+  local conf=$1 line lkey lval
+  [[ -e $conf || -L $conf ]] || return 0
+  [[ -f $conf && ! -L $conf && -r $conf ]] || die "run-limits.conf must be a readable regular file"
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    [[ $line == *=* ]] || continue
+    lkey=${line%%=*}
+    lval=${line#*=}
+    lkey=${lkey#"${lkey%%[![:space:]]*}"}
+    lkey=${lkey%"${lkey##*[![:space:]]}"}
+    lval=${lval#"${lval%%[![:space:]]*}"}
+    lval=${lval%"${lval##*[![:space:]]}"}
+    case $lkey in
+      RUN_MAX_LOAD) cfg_max_load=$lval ;;
+      RUN_MAX_UNITS) cfg_max_units=$lval ;;
+      RUN_MIN_FREE_GB) cfg_min_free=$lval ;;
+      RUN_MAX_IO_FULL_AVG60) cfg_max_io=$lval ;;
+    esac
+  done < "$conf"
+}
+
+io_full_avg60() {
+  local path=${1:-/proc/pressure/io}
+  [[ -r $path ]] || return 1
+  awk '$1 == "full" { for (i = 2; i <= NF; i++) if ($i ~ /^avg60=/) { sub(/^avg60=/, "", $i); print $i; exit } }' "$path"
+}
+
 ssh_run() { ssh -o BatchMode=yes -o ConnectTimeout=8 -- "$@"; }
 
 choose_host() {
   local config=$HOME/.config/session-supervisor/hosts.conf
   local laptop=${LAPTOP_SSH:-} desktop=${DESKTOP_SSH:-} key value host
-  local probe command result load cores free present ratio
+  local probe command result load cores free present host_min_free eff_min_free ratio
   local chosen= best= existing=
   if [[ -r $config && ( -z $laptop || -z $desktop ) ]]; then
     while IFS='=' read -r key value || [[ -n $key ]]; do
@@ -28,8 +57,21 @@ choose_host() {
   [[ -n $laptop || -n $desktop ]] || reject "auto host: configure LAPTOP_SSH or DESKTOP_SSH"
   probe=$(declare -f free_gb)
   probe+=$'\n''read -r load _ < /proc/loadavg
+host_min=unset
+conf=$HOME/.config/session-supervisor/run-limits.conf
+if [[ -f $conf && ! -L $conf && -r $conf ]]; then
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\''\r'\''}
+    [[ $line == *=* ]] || continue
+    k=${line%%=*}; v=${line#*=}
+    k=${k#"${k%%[![:space:]]*}"}; k=${k%"${k##*[![:space:]]}"}
+    v=${v#"${v%%[![:space:]]*}"}; v=${v%"${v##*[![:space:]]}"}
+    if [[ $k == RUN_MIN_FREE_GB ]]; then host_min=set:$v; fi
+  done < "$conf"
+fi
 printf "%s %s %s " "$load" "$(nproc)" "$(free_gb "$1")"
-if [[ -d $1/$2/repo ]]; then echo yes; else echo no; fi'
+if [[ -d $1/$2/repo ]]; then printf "yes "; else printf "no "; fi
+printf "%s\n" "$host_min"'
   printf -v command 'bash -s -- %q %q' "$root" "$name"
   for host in "$laptop" "$desktop"; do
     [[ -n $host ]] || continue
@@ -39,13 +81,19 @@ if [[ -d $1/$2/repo ]]; then echo yes; else echo no; fi'
     else
       result=$(timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=8 -- "$host" "$command" <<< "$probe") || continue
     fi
-    read -r load cores free present <<< "$result"
+    read -r load cores free present host_min_free <<< "$result"
     if [[ $present == yes ]]; then
       [[ -z $existing || $existing == "$host" ]] || reject "auto host: checkout exists on both hosts"
       existing=$host
     fi
     [[ $load =~ ^[0-9]+([.][0-9]+)?$ && $cores =~ ^[1-9][0-9]*$ ]] || continue
-    whole_number "$free" && (( free >= min_free )) || continue
+    eff_min_free=$min_free
+    if [[ ! -v RUN_MIN_FREE_GB && $host_min_free == set:* ]]; then
+      host_min_free=${host_min_free#set:}
+      whole_number "$host_min_free" || continue
+      eff_min_free=$host_min_free
+    fi
+    whole_number "$free" && (( 10#$free >= 10#$eff_min_free )) || continue
     ratio=$(LC_ALL=C awk -v average="$load" -v cores="$cores" 'BEGIN {printf "%.0f", 1000000 * average / cores}') || continue
     if [[ -z $best ]] || (( ratio < best )); then chosen=$host best=$ratio; fi
   done
