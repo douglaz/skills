@@ -20,27 +20,29 @@ allowed-tools:
 ## Normal merge
 
 Use the project's approved merge method. The script below handles squash landing for
-workflows that use it. It requires the clean checkout, project gate and any review
-required by section 2 of the owning skill on the same commit (within the 2-pass cap),
-green required CI, and resolved human review threads.
+workflows that use it. It requires the clean checkout, green required CI, resolved
+human review threads, and the project gate plus any review required by section 2 of
+the owning skill on the same commit—or, when Pass 2 found a real P1 in Pass 1's fix,
+the fixed tip after the project gate passes without a third review pass.
 
 Use `scripts/gate-and-merge` beside `scripts/bot-gate` in the installed
 `pr-with-codex-bot-review` skill. Pass the intended repository, PR number and full
-reviewed tip. Save stdout outside the checkout as evidence and record the exit status.
+admitted tip (the reviewed tip, or the gated tip after a final Pass 2 P1 fix). Save
+stdout outside the checkout as evidence and record the exit status.
 
 ```bash
 /path/to/pr-with-codex-bot-review/scripts/gate-and-merge owner/repo 42 0123456789abcdef0123456789abcdef01234567 > /path/outside/checkout/gate.json
 ```
 
 The script verifies the local tip and checks admission again. It verifies base ancestry,
-checks for retargeting and pins the forge merge request to the reviewed head. Exit 0 means
+checks for retargeting and pins the forge merge request to that admitted head. Exit 0 means
 GitHub accepted the request. If admission or GitHub refuses, investigate the reported
 reason and retry after the applicable requirements pass. For unexpected review bot activity,
 report the PR link to the supervisor and read any findings.
 
 ## Confirm landing and reset
 
-From the checkout to reset, use the same repository, PR number and reviewed tip as
+From the checkout to reset, use the same repository, PR number and admitted tip as
 the merge request. Keep the saved JSON for the
 [merge report](../pr-with-codex-bot-review/SKILL.md#8a-report-the-merge).
 
@@ -56,7 +58,7 @@ A closed or still-open PR stops the sequence before checkout.
 
 The script fetches the base from the repository where the PR landed, which may differ from
 `origin` in a fork. It verifies that the reported squash commit is on that base and that its
-tree equals the reviewed tip. The fetched base can include later commits. The script checks the
+tree equals the admitted tip. The fetched base can include later commits. The script checks the
 worktree again after waiting, including untracked files and submodules. It creates a missing local
 base at the fetched commit or checks out the existing base and fast-forwards it. Git refuses a
 divergent fast-forward, an occupied branch on checkout or an overwrite of an ignored file.
@@ -67,10 +69,10 @@ the fetched commit proceeds to the health command.
 
 For a same-name fork PR, the local base may be the feature branch itself. The script lists the
 local-only commits and prints a manual reset command if the local branch is still exactly the
-reviewed tip. Use that command only after confirming all of the following in the checkout to reset.
+admitted tip. Use that command only after confirming all of the following in the checkout to reset.
 
 - `$BASE` is the PR's target branch and `$TARGET` is the freshly fetched target from the receiving
-  repository. The squash commit is on `$TARGET` and its tree matches `$TIP`, the full reviewed tip.
+  repository. The squash commit is on `$TARGET` and its tree matches `$TIP`, the full admitted tip.
 - `git rev-parse --verify "refs/heads/$BASE"` still returns `$TIP`. Inspect any local commits that
   appeared since the script ran and stop if the tip changed.
 - `git status --porcelain --untracked-files=all --ignore-submodules=none` prints nothing.

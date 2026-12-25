@@ -10,7 +10,7 @@ cd "$work"
 mkdir -p bin "$HOME" run/runs run/target
 cat > bin/systemctl <<'STUB'
 #!/bin/sh
-test "$*" = '--user list-units --type=service --state=active,activating,deactivating --no-legend *-build* *-maint* *-fix* *-reopen*' || exit 9
+test "$*" = '--user list-units --type=service --state=active,activating,deactivating --no-legend *-build* *-maint* *-fix* *-reopen* *-review*' || exit 9
 test "${LIST_UNITS_FAIL:-0}" = 0 || exit 9
 printf '%s\n' "${RUNNING_UNITS:-}"
 STUB
@@ -88,6 +88,7 @@ if grep -q "$head" PLAN.md; then exit 1; fi
 
 gc=$here/safe-nix-gc.sh
 RUNNING_UNITS='sample-maint.service loaded activating start' expect 3 'services are active' "$gc" -d
+RUNNING_UNITS='sample-review.service loaded active running' expect 3 'services are active' "$gc" -d
 LIST_UNITS_FAIL=1 expect 3 'cannot list' "$gc"
 exec 7>>"$HOME/.local/state/run-ledger/launch.lock"
 flock 7

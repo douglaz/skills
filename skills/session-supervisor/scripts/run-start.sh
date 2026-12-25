@@ -39,8 +39,8 @@ if [[ $host != local ]]; then
   remote_env=()
   for setting in RUN_ROOT RUN_MAX_LOAD RUN_MAX_UNITS RUN_MIN_FREE_GB RUN_MAX_IO_FULL_AVG60 \
     RUN_SKIP_ADMISSION RUN_SKIP_AUTH_CHECK RUN_MAX_BRANCH_RUNS RUN_MAX_FIX_ROUNDS \
-    RUN_MAX_MAINT_ROUNDS RUN_MAX_REVIEW_ROUNDS RUN_OVERRIDE_CHURN RUN_MAX_NAME_STEPS RUN_DEDUP_SEC \
-    RUN_IGNORE_FILTER_CACHE RUN_PROJECT; do
+    RUN_MAX_MAINT_ROUNDS RUN_MAX_REVIEW_ROUNDS RUN_OVERRIDE_CHURN RUN_P0_REVIEW_EXCEPTION \
+    RUN_MAX_NAME_STEPS RUN_DEDUP_SEC RUN_IGNORE_FILTER_CACHE RUN_PROJECT; do
     [[ ! -v $setting ]] || remote_env+=("$setting=${!setting}")
   done
   printf -v remote_args ' %q' "$@"
@@ -73,6 +73,7 @@ dedup=${RUN_DEDUP_SEC:-120}
 for limit in "$max_units" "$min_free" "$max_runs" "$max_fix" "$max_maint" "$max_review" "$max_steps" "$dedup"; do
   whole_number "$limit" || die "run limits must be nonnegative integers"
 done
+(( 10#$max_review <= 2 )) || max_review=2
 
 mkdir -p "$state" "$ledger"
 exec 8>>"$state/launch.lock"
@@ -130,7 +131,7 @@ if [[ -f $state/repo-key ]]; then
 fi
 branch_key=$(key_for "$branch")
 journal=$ledger/$repo_key/$branch_key.log
-total=0 fixes=0 maintenance=0 reviews=0 churn=0
+total=0 fixes=0 maintenance=0 reviews=0 churn=0 review_churn=0
 if [[ -f $journal ]]; then
   read -r total fixes maintenance reviews < <(awk -F '\t' '
     $3 ~ /^(fix|reopen)/ { fixes++ }
@@ -147,9 +148,17 @@ case $step in
 esac
 if [[ $step =~ ^(fix|reopen|maint|review)0*([1-9][0-9]*) ]]; then
   step_round=${BASH_REMATCH[2]}
-  if ! whole_number "$step_round" || (( 10#$step_round > 10#$max_rounds )); then churn=1; fi
+  if ! whole_number "$step_round" || (( 10#$step_round > 10#$max_rounds )); then
+    if [[ $step == review* ]]; then review_churn=1; else churn=1; fi
+  fi
 fi
-if (( 10#$rounds > 10#$max_rounds )); then churn=1; fi
+if (( 10#$rounds > 10#$max_rounds )); then
+  if [[ $step == review* ]]; then review_churn=1; else churn=1; fi
+fi
+if (( review_churn )); then
+  [[ ${RUN_P0_REVIEW_EXCEPTION:-0} == 1 && -s $dir/runs/P0_REVIEW_EXCEPTION.md ]] ||
+    reject "review cap: $step exceeds the review limit for $branch (limit $max_review). Only a P0 regression may exceed two passes; set RUN_P0_REVIEW_EXCEPTION=1 and write a non-empty runs/P0_REVIEW_EXCEPTION.md."
+fi
 if (( 10#$total >= 10#$max_runs || churn )); then
   [[ ${RUN_OVERRIDE_CHURN:-0} == 1 && -s $dir/runs/ROOT_CAUSE_PAUSE.md ]] ||
     reject "branch churn: $step exceeds a limit for $branch (runs $max_runs, fix/reopen $max_fix, maintenance $max_maint, review $max_review). Set RUN_OVERRIDE_CHURN=1 and write a non-empty runs/ROOT_CAUSE_PAUSE.md."
@@ -185,7 +194,7 @@ if [[ ${RUN_SKIP_ADMISSION:-0} != 1 ]]; then
     (( 10#${io_full60%%.*} < 10#$max_io )) || reject "io gate: full avg60 ${io_full60}% meets or exceeds ${max_io}%"
   fi
   running=$(systemctl --user list-units --type=service --state=running --no-legend \
-    '*-build*' '*-maint*' '*-fix*' '*-reopen*') || reject "concurrency gate: cannot list running units"
+    '*-build*' '*-maint*' '*-fix*' '*-reopen*' '*-review*') || reject "concurrency gate: cannot list running units"
   active=$(awk 'NF { n++ } END {print n+0}' <<< "$running")
   (( 10#$active < 10#$max_units )) || reject "concurrency gate: $active running units, limit $max_units"
   free=$(free_gb "$root") && whole_number "$free" || reject "disk gate: cannot measure free space"

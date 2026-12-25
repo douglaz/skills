@@ -312,7 +312,7 @@ and asks you to read any findings. If the advisory lookup fails, inspect the PR 
 Load the exact [merge companion](../pr-with-codex-bot-review-merge/SKILL.md) for the final
 check, pinned merge request and landing confirmation. Companion unavailable: stop and
 locate the installed skill. If the project has its own landing procedure, follow it with
-the same reviewed commit and admission requirements.
+the same admitted commit and admission requirements.
 
 ### 8a. Report the merge
 

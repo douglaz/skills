@@ -35,7 +35,7 @@ echo "$@"
 STUB
 cat > bin/systemctl <<'STUB'
 #!/bin/sh
-test "$*" = '--user list-units --type=service --state=running --no-legend *-build* *-maint* *-fix* *-reopen*' || exit 9
+test "$*" = '--user list-units --type=service --state=running --no-legend *-build* *-maint* *-fix* *-reopen* *-review*' || exit 9
 test "${LIST_UNITS_FAIL:-0}" = 0 || exit 9
 printf '%s\n' "${RUNNING_UNITS:-}"
 STUB
@@ -118,7 +118,7 @@ RUN_MAX_LOAD=0 FREE_GB=150 expect 3 'load gate:' clone conf-env-override
 printf 'RUN_MAX_LOAD=off=\n' > "$HOME/.config/session-supervisor/run-limits.conf"
 (unset RUN_MAX_LOAD; expect 2 'RUN_MAX_LOAD must be' clone conf-bad-val)
 rm -f "$HOME/.config/session-supervisor/run-limits.conf"
-export RUNNING_UNITS=$'a-build.service loaded active running\nb-maint.service loaded active running\nc-fix.service loaded active running\nd-reopen.service loaded active running'
+export RUNNING_UNITS=$'a-build.service loaded active running\nb-maint.service loaded active running\nc-fix.service loaded active running\nd-review.service loaded active running'
 expect 3 'concurrency gate:' clone capacity
 MACHINE=test-desktop clone desktop-default
 RUN_MAX_UNITS=5 clone capacity
@@ -190,17 +190,23 @@ RUN_OVERRIDE_CHURN=1 fresh upkeep maint2
 RUN_MAX_MAINT_ROUNDS=2 RUN_MAX_BRANCH_RUNS=5 fresh upkeep custom
 
 RUN_MAX_REVIEW_ROUNDS=bogus expect 2 'run limits must be' clone rev-bad
-RUN_HOST=auto RUN_MAX_REVIEW_ROUNDS=1 clone rev-dispatch
-grep -q 'RUN_MAX_REVIEW_ROUNDS=1.*rev-dispatch build ' dispatch
+RUN_HOST=auto RUN_MAX_REVIEW_ROUNDS=1 RUN_P0_REVIEW_EXCEPTION=1 clone rev-dispatch
+grep -q 'RUN_MAX_REVIEW_ROUNDS=1.*RUN_P0_REVIEW_EXCEPTION=1.*rev-dispatch build ' dispatch
 clone revcap
-RUN_MAX_BRANCH_RUNS=6 expect 3 'branch churn:' fresh revcap review003-extra
+RUN_MAX_BRANCH_RUNS=6 expect 3 'review cap:' fresh revcap review003-extra
 RUN_MAX_BRANCH_RUNS=6 fresh revcap review1
 RUN_MAX_BRANCH_RUNS=6 fresh revcap review2
-RUN_MAX_BRANCH_RUNS=6 expect 3 'branch churn:' fresh revcap review3
-RUN_MAX_BRANCH_RUNS=6 expect 3 'branch churn:' fresh revcap review-final
-RUN_MAX_BRANCH_RUNS=6 RUN_OVERRIDE_CHURN=1 expect 3 'ROOT_CAUSE_PAUSE.md' fresh revcap review3
+RUN_MAX_BRANCH_RUNS=6 expect 3 'review cap:' fresh revcap review3
+RUN_MAX_BRANCH_RUNS=6 RUN_MAX_REVIEW_ROUNDS=3 expect 3 'review cap:' fresh revcap review3
+RUN_MAX_BRANCH_RUNS=6 expect 3 'review cap:' fresh revcap review-final
 echo 'P0 regression verified' > "$RUN_ROOT/revcap/runs/ROOT_CAUSE_PAUSE.md"
-RUN_MAX_BRANCH_RUNS=6 RUN_OVERRIDE_CHURN=1 fresh revcap review3
+RUN_MAX_BRANCH_RUNS=6 RUN_OVERRIDE_CHURN=1 expect 3 'P0_REVIEW_EXCEPTION.md' fresh revcap review3
+RUN_MAX_BRANCH_RUNS=6 RUN_P0_REVIEW_EXCEPTION=1 expect 3 'P0_REVIEW_EXCEPTION.md' fresh revcap review3
+touch "$RUN_ROOT/revcap/runs/P0_REVIEW_EXCEPTION.md"
+RUN_MAX_BRANCH_RUNS=6 RUN_P0_REVIEW_EXCEPTION=1 expect 3 'non-empty' fresh revcap review3
+echo 'P0 regression verified' > "$RUN_ROOT/revcap/runs/P0_REVIEW_EXCEPTION.md"
+RUN_MAX_BRANCH_RUNS=6 RUN_OVERRIDE_CHURN=1 expect 3 'RUN_P0_REVIEW_EXCEPTION=1' fresh revcap review3
+RUN_MAX_BRANCH_RUNS=6 RUN_P0_REVIEW_EXCEPTION=1 fresh revcap review3
 
 clone interrupted
 : > "$RUN_ROOT/interrupted/unit-build/exit"
