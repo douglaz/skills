@@ -39,12 +39,13 @@ Follow **How work runs** in CLAUDE.md. The supervisor may land after the mainten
 passing full gate on the exact commit (owner decision of 2026-12-14). Project merge rules still
 apply. A credible P0 stops landing immediately. Deploys and switch-ons need the owner's approval.
 
-Exception (owner decision of 2026-12-26): when a newly deployed service or version breaks things, roll it
-back at once without waiting for approval, using the smallest step that keeps data. Check that the harm
-stops, then tell the owner. Tell the owning session to start the fix in parallel, and check within 30
-minutes that it is working on it. If no way back keeps data, follow the service's deploy record, switch
-it off if that is safe, and alert the owner at once. Never improvise an older version. Turning it on
-again still needs the owner's approval.
+Exception (owner decision of 2026-12-26): when a newly deployed service or version breaks things, whoever
+sees it rolls it back at once without waiting for approval, using the smallest step that keeps data. Hand
+the fix to the owning session at the same time, and check within 30 minutes that it is working on it.
+Check that the harm stops, then tell the owner. If the rollback fails or the harm goes on, alert the owner
+at once. If no way back keeps data, follow the service's deploy record, switch it off if that is safe, and
+alert the owner at once. Never improvise an older version. Turning it on again still needs the owner's
+approval.
 
 1. Admit one approved milestone with a written spec. Fill the [build brief](references/run-build.md)
    with the plan stage, decisions, spec and tracker pointers, gates and hard lines. Keep the brief
@@ -218,11 +219,12 @@ summary for an external planner"). Relay that, not the option you expected.
 - **SendMessage** for everything else. Address the live session by the `from=` of its last message to you, or by
   `name [ref]` from ListAgents. Delivery to Remote Control sessions is "not confirmed". Check the pane a minute
   later for your text or for the session acting on it.
-- **Never send into an open question.** A message can be taken as the owner's answer. Automated alerts and
-  nudges check first for `needs input` or `Waiting for N answer(s)`, and wait or go to the supervisor
-  instead. A red badge alone does not mean a question is open.
-- **Raise an incident once,** through the channel that reaches the owner's phone. Write again only when
-  something changes: rolled back, fix ready, or the harm grows.
+- **Keep alerts, nudges and unrelated messages out of an open question.** They can be taken as the owner's
+  answer. Only the relayed answer itself goes in. Check first for signs such as `needs input` or
+  `Waiting for N answer(s)`. If one shows or the state is unclear, hold the message, and send an urgent
+  fix request through the supervisor. A red badge alone does not mean a question is open.
+- **Raise an incident once,** with the phone alert, which carries no details, and put the details in the
+  owner's private report. Write again only when something changes: rolled back, fix ready, or the harm grows.
 - **After relaying,** say in one line what each session is now doing.
 
 ## Peer reports and questions

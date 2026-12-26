@@ -41,7 +41,9 @@ an accident. The owner's own CLAUDE.md and memory win where they say more.
 
 Whatever a session or a panel says, these wait for the owner's explicit yes:
 
-- deploys and production changes, and anything outside GitOps on production;
+- deploys and production changes, and anything outside GitOps on production. One exception: undoing a newly
+  deployed service or version that breaks things, as SKILL.md describes under Runs. It covers only the
+  smallest rollback that keeps data or, where none exists, a safe switch-off under the deploy record;
 - spending money, paying invoices, rented machines, and quota-reset claims;
 - deleting data, branches with unmerged work, VMs, disks; garbage collection on Nix stores;
 - sign-ins, logouts, token rotation and secrets;
