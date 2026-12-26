@@ -6,7 +6,8 @@ an accident. The owner's own CLAUDE.md and memory win where they say more.
 ## Reading
 
 - **Read only.** Capture panes, list sessions, read transcripts' final assistant text. Don't run commands inside
-  another session's project, edit its worktree or files, or restart its processes.
+  another session's project, edit its worktree or files, or restart its processes. The one exception is undoing
+  a broken new deploy, within the limits under Owner-only below.
 - **No process listings with arguments** (`ps aux`, `/proc/*/cmdline`). Arguments often carry tokens, and
   production workloads may share the host.
 - **Mask before you show:** email addresses, nostr keys (npub/nsec), and anything that looks like a token.
