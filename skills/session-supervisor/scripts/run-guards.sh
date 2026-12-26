@@ -33,24 +33,24 @@ read_run_limits() {
 }
 
 io_full_avg60() {
-  local path=${1:-${PROC_PRESSURE_IO:-/proc/pressure/io}}
+  local path=${1:-/proc/pressure/io}
   [[ -r $path ]] || return 1
   awk '$1 == "full" { for (i = 2; i <= NF; i++) if ($i ~ /^avg60=/) { sub(/^avg60=/, "", $i); print $i; exit } }' "$path"
 }
 
 # Ghostty's idle io_uring waits count as I/O stalls, also in every slice above it. Print the highest
 # full avg60 among the other cgroups. Fail unless Ghostty accounts for pressure at the limit in $1.
+# Cgroup names can be private, so read errors stay silent.
 io_workload_full_avg60() {
-  local limit=$1 root=${CGROUP_ROOT:-/sys/fs/cgroup} ghostty dirs dir value max=0.00
+  local limit=$1 root=${2:-/sys/fs/cgroup} ghostty dir value verified=0 max=0.00
   local -a found procs
   found=("$root"/user.slice/user-*.slice/user@*.service/app.slice/app-com.mitchellh.ghostty.service)
   # More than one process can mean that commands from its shells share the cgroup.
   ghostty=${found[0]}
-  [[ ${#found[@]} == 1 && -r $ghostty/cgroup.procs ]] || return 1
-  mapfile -t procs < "$ghostty/cgroup.procs" || return 1
+  [[ ${#found[@]} == 1 ]] || return 1
+  { mapfile -t procs < "$ghostty/cgroup.procs"; } 2>/dev/null || return 1
   [[ ${#procs[@]} == 1 ]] || return 1
-  dirs=$(find "$root" -ignore_readdir_race -mindepth 1 -type d) || return 1
-  while IFS= read -r dir; do
+  while IFS= read -r -d '' dir; do
     [[ $ghostty != "$dir"/* ]] || continue
     value=$(io_full_avg60 "$dir/io.pressure" 2>/dev/null) || value=
     if [[ ! $value =~ ^[0-9]+[.][0-9]{2}$ ]]; then
@@ -60,11 +60,28 @@ io_workload_full_avg60() {
     fi
     if [[ $dir == "$ghostty" ]]; then
       (( 10#${value%.*} >= 10#$limit )) || return 1
+      verified=1
     elif (( 10#${value/./} > 10#${max/./} )); then
       max=$value
     fi
-  done <<< "$dirs"
+  done < <(find "$root" -ignore_readdir_race -mindepth 1 -type d -print0 2>/dev/null)
+  wait "$!" || return 1
+  # Ghostty can exit during the scan. Its share of the global value is then unknown.
+  (( verified )) || return 1
   printf '%s\n' "$max"
+}
+
+# Only tests pass the pressure file and cgroup root. The launcher must read the real ones.
+io_gate() {
+  local limit=$1 pressure=${2:-/proc/pressure/io} root=${3:-/sys/fs/cgroup} full workload
+  full=$(io_full_avg60 "$pressure") || reject "io gate: cannot read /proc/pressure/io"
+  [[ $full =~ ^[0-9]+([.][0-9]+)?$ ]] || reject "io gate: cannot parse /proc/pressure/io"
+  (( 10#${full%%.*} >= 10#$limit )) || return 0
+  workload=$(io_workload_full_avg60 "$limit" "$root") ||
+    reject "io gate: full avg60 ${full}% meets or exceeds ${limit}%"
+  (( 10#${workload%%.*} < 10#$limit )) ||
+    reject "io gate: workload cgroup full avg60 ${workload}% meets or exceeds ${limit}%"
+  echo "io gate: excluded Ghostty's cgroup from full avg60 ${full}%, highest workload cgroup ${workload}%" >&2
 }
 
 ssh_run() { ssh -o BatchMode=yes -o ConnectTimeout=8 -- "$@"; }

@@ -188,17 +188,7 @@ if [[ ${RUN_SKIP_ADMISSION:-0} != 1 ]]; then
     [[ $load =~ ^[0-9]+([.][0-9]+)?$ ]] || reject "load gate: cannot read one-minute load"
     (( 10#${load%%.*} < 10#$max_load )) || reject "load gate: $load meets or exceeds $max_load"
   fi
-  if [[ $max_io != off ]]; then
-    io_full60=$(io_full_avg60) || reject "io gate: cannot read /proc/pressure/io"
-    [[ $io_full60 =~ ^[0-9]+([.][0-9]+)?$ ]] || reject "io gate: cannot parse /proc/pressure/io"
-    if (( 10#${io_full60%%.*} >= 10#$max_io )); then
-      io_workload60=$(io_workload_full_avg60 "$max_io") ||
-        reject "io gate: full avg60 ${io_full60}% meets or exceeds ${max_io}%"
-      (( 10#${io_workload60%%.*} < 10#$max_io )) ||
-        reject "io gate: workload cgroup full avg60 ${io_workload60}% meets or exceeds ${max_io}%"
-      echo "io gate: excluded Ghostty's cgroup from full avg60 ${io_full60}%, highest workload cgroup ${io_workload60}%" >&2
-    fi
-  fi
+  [[ $max_io == off ]] || io_gate "$max_io"
   running=$(systemctl --user list-units --type=service --state=running --no-legend \
     '*-build*' '*-maint*' '*-fix*' '*-reopen*' '*-review*') || reject "concurrency gate: cannot list running units"
   active=$(awk 'NF { n++ } END {print n+0}' <<< "$running")
