@@ -33,9 +33,38 @@ read_run_limits() {
 }
 
 io_full_avg60() {
-  local path=${1:-/proc/pressure/io}
+  local path=${1:-${PROC_PRESSURE_IO:-/proc/pressure/io}}
   [[ -r $path ]] || return 1
   awk '$1 == "full" { for (i = 2; i <= NF; i++) if ($i ~ /^avg60=/) { sub(/^avg60=/, "", $i); print $i; exit } }' "$path"
+}
+
+# Ghostty's idle io_uring waits count as I/O stalls, also in every slice above it. Print the highest
+# full avg60 among the other cgroups. Fail unless Ghostty accounts for pressure at the limit in $1.
+io_workload_full_avg60() {
+  local limit=$1 root=${CGROUP_ROOT:-/sys/fs/cgroup} ghostty dirs dir value max=0.00
+  local -a found procs
+  found=("$root"/user.slice/user-*.slice/user@*.service/app.slice/app-com.mitchellh.ghostty.service)
+  # More than one process can mean that commands from its shells share the cgroup.
+  ghostty=${found[0]}
+  [[ ${#found[@]} == 1 && -r $ghostty/cgroup.procs ]] || return 1
+  mapfile -t procs < "$ghostty/cgroup.procs" || return 1
+  [[ ${#procs[@]} == 1 ]] || return 1
+  dirs=$(find "$root" -ignore_readdir_race -mindepth 1 -type d) || return 1
+  while IFS= read -r dir; do
+    [[ $ghostty != "$dir"/* ]] || continue
+    value=$(io_full_avg60 "$dir/io.pressure" 2>/dev/null) || value=
+    if [[ ! $value =~ ^[0-9]+[.][0-9]{2}$ ]]; then
+      # Skip cgroups that just ended and nested v1 mounts, whose processes are also in the v2 tree.
+      [[ -e $dir/cgroup.controllers ]] || continue
+      return 1
+    fi
+    if [[ $dir == "$ghostty" ]]; then
+      (( 10#${value%.*} >= 10#$limit )) || return 1
+    elif (( 10#${value/./} > 10#${max/./} )); then
+      max=$value
+    fi
+  done <<< "$dirs"
+  printf '%s\n' "$max"
 }
 
 ssh_run() { ssh -o BatchMode=yes -o ConnectTimeout=8 -- "$@"; }

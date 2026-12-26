@@ -106,6 +106,40 @@ RUN_MAX_IO_FULL_AVG60=101 expect 2 'RUN_MAX_IO_FULL_AVG60 must be' clone io-bad
   (( !(10#${v100%%.*} < 10#100) ))
   (( 10#${v08%%.*} < 10#10 ))
 )
+(
+  export PROC_PRESSURE_IO=$work/psi-global CGROUP_ROOT=$work/cgroup RUN_MAX_IO_FULL_AVG60=60
+  app=user.slice/user-1000.slice/user@1000.service/app.slice
+  ghostty=$app/app-com.mitchellh.ghostty.service
+  psi() {
+    mkdir -p "$CGROUP_ROOT/$1"
+    touch "$CGROUP_ROOT/$1/cgroup.controllers"
+    printf 'some avg10=99.00 avg60=99.00 avg300=99.00 total=1\nfull avg10=0.00 avg60=%s avg300=0.00 total=1\n' "$2" > "$CGROUP_ROOT/$1/io.pressure"
+  }
+  printf 'full avg10=0.00 avg60=76.44 avg300=0.00 total=1\n' > "$PROC_PRESSURE_IO"
+  expect 3 'io gate: full avg60 76.44% meets' clone io-no-tree
+  slice=$app
+  while [[ $slice != . ]]; do psi "$slice" 76.44; slice=$(dirname "$slice"); done
+  for cgroup in system.slice/disk.service "$app/foo-build.service" "$app/app-ghostty-surface-transient-1.scope"; do psi "$cgroup" 8.50; done
+  psi system.slice 0.01
+  mkdir -p "$CGROUP_ROOT/net_cls/v1-child"
+  expect 3 'io gate: full avg60 76.44% meets' clone io-no-ghostty
+  psi "$ghostty" 97.53
+  echo 1 > "$CGROUP_ROOT/$ghostty/cgroup.procs"
+  expect 0 "excluded Ghostty's cgroup from full avg60 76.44%, highest workload cgroup 8.50%" clone io-ghostty
+  for cgroup in system.slice system.slice/disk.service "$app/foo-build.service" "$app/app-ghostty-surface-transient-1.scope"; do
+    psi "$cgroup" 60.00
+    expect 3 'io gate: workload cgroup full avg60 60.00% meets' clone io-busy
+    psi "$cgroup" 59.99
+  done
+  rm "$CGROUP_ROOT/system.slice/io.pressure"
+  expect 3 'io gate: full avg60 76.44% meets' clone io-unreadable
+  psi system.slice 0.01
+  printf '1\n2\n' > "$CGROUP_ROOT/$ghostty/cgroup.procs"
+  expect 3 'io gate: full avg60 76.44% meets' clone io-shared
+  echo 1 > "$CGROUP_ROOT/$ghostty/cgroup.procs"
+  psi "$ghostty" 59.99
+  expect 3 'io gate: full avg60 76.44% meets' clone io-unexplained
+)
 mkdir -p "$HOME/.config/session-supervisor"
 ln -s /dev/null "$HOME/.config/session-supervisor/run-limits.conf"
 expect 2 'readable regular file' clone conf-symlink
