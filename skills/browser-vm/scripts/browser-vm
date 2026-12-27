@@ -200,6 +200,10 @@ cmd_up() {
       previous=$(loaded_extension 2>/dev/null) || previous=
     fi
     mkdir -p "$STATE/tmp"
+    # A VM that was stopped leaves its store image here (nearly 3 GB). A linked directory may hold
+    # the images of other VMs.
+    local old_images=()
+    [ -L "$STATE/tmp" ] || old_images=("$STATE"/tmp/nix-vm.*)
     if port_busy "$SSH_PORT"; then die "port $SSH_PORT is already in use; set BROWSER_VM_SSH_PORT"; fi
     systemctl --user reset-failed "$UNIT" 9<&- 2>/dev/null || true
     # The WireGuard config, when one is set, reaches the guest as a systemd credential through
@@ -224,6 +228,8 @@ cmd_up() {
       -p OOMPolicy=continue -p CPUQuota=800% -p CPUWeight=20 -p IOWeight=20 \
       -p "StandardOutput=file:$STATE/console.log" -p "StandardError=file:$STATE/console.err" \
       "$vm/bin/run-browser-vm-vm" 9<&-
+    # Only now: systemd refuses a second unit of this name, so no VM of this instance uses them.
+    rm -rf -- "${old_images[@]}" || echo "browser-vm: could not remove old VM images in $STATE/tmp" >&2
     if [ -n "$previous" ]; then
       case "$previous:$kind" in
         nopecha:captcha-assist)

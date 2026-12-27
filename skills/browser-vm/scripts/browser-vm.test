@@ -355,6 +355,8 @@ cat >"$stub/systemd-run" <<'SH'
 stub=${0%/*}
 state=$BROWSER_VM_STATE
 printf '%s\n' "$*" >>"$stub/run"
+[ "${BROWSER_VM_TEST_FAIL_LAUNCH:-}" != 1 ] || exit 1
+[ "${BROWSER_VM_TEST_NEW_IMAGE:-}" != 1 ] || mkdir "$state/tmp/nix-vm.new"
 if [ -e "$state/pause-launch" ]; then
   timeout 5 sh -c 'until [ -e "$1" ]; do sleep .02; done' sh "$state/release-launch" || exit 1
 fi
@@ -405,6 +407,26 @@ for memory in 4G 8G; do
   desc="up uses BROWSER_VM_MEM=$memory"
   check grep -Fq -- " -p MemoryMax=$memory " "$stub/run"
 done
+leftover="$state/tmp/nix-vm.old"
+mkdir -p "$leftover/xchg" "$state/tmp/other"; touch "$leftover/store.img" "$stub/running"
+stubbed_up >"$out" 2>&1 || true
+desc="up leaves the store image of a running VM alone"
+check test -e "$leftover/store.img"
+rm -f "$stub/running"
+stubbed_up BROWSER_VM_TEST_FAIL_LAUNCH=1 >"$out" 2>&1 || true
+desc="up leaves old store images alone when systemd does not start the VM"
+check test -s "$stub/run"
+check test -e "$leftover/store.img"
+mv "$state/tmp" "$state/elsewhere"; ln -s elsewhere "$state/tmp"
+stubbed_up >"$out" 2>&1 || true
+desc="up removes nothing through a linked tmp directory"
+check test -e "$leftover/store.img"
+rm "$state/tmp"; mv "$state/elsewhere" "$state/tmp"
+stubbed_up BROWSER_VM_TEST_NEW_IMAGE=1 >"$out" 2>&1 || true
+desc="up removes the store images of stopped VMs and nothing else"
+check test -d "$state/tmp/nix-vm.new"
+check test ! -e "$leftover"
+check test -d "$state/tmp/other"
 remaining=$({
   stubbed_up >"$out" 2>&1 || true
   cat

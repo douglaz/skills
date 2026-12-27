@@ -110,7 +110,8 @@ logins stay warm. Run `$B down` only if the user asks or the machine is short
 of memory. The disk and the browser profile survive `down`.
 
 State lives in `~/.local/state/browser-vm` unless `BROWSER_VM_STATE` says
-otherwise.
+otherwise. A stopped VM leaves a store image of nearly 3 GB in `tmp` there; the
+next `up` that starts the VM removes it, unless `tmp` is a symbolic link.
 
 For a second instance, set `BROWSER_VM_STATE`, `BROWSER_VM_SSH_PORT`,
 `BROWSER_VM_CDP_PORT`, and `BROWSER_VM_UNIT` to distinct values and pass the same
