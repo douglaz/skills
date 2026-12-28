@@ -204,6 +204,107 @@ for memory in 8G 20G; do
     '[ "$rc" = 0 ] && grep -Fq -- " -p MemoryMax=$memory " "$FIX/runs"' "$(cat "$FIX/runs")"
 done
 
+argv_has_pair_before() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+path, flag, val, cmd = sys.argv[1:5]
+argv = [a for a in open(path, "rb").read().split(b"\x00\x00")[0].split(b"\x00") if a]
+args = [a.decode() for a in argv]
+try:
+    end = args.index(cmd)
+except ValueError:
+    sys.exit(1)
+head = args[:end]
+sys.exit(0 if any(head[i] == flag and head[i + 1] == val for i in range(len(head) - 1)) else 1)
+PY
+}
+
+argv_lacks_prefix() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+path, prefix, cmd = sys.argv[1:4]
+argv = [a for a in open(path, "rb").read().split(b"\x00\x00")[0].split(b"\x00") if a]
+args = [a.decode() for a in argv]
+head = args[:args.index(cmd)] if cmd in args else args
+sys.exit(1 if any(a.startswith(prefix) for a in head) else 0)
+PY
+}
+
+for spec in high:100:0 normal:40:5 batch:10:15; do
+  prio=${spec%%:*}; rest=${spec#*:}; wt=${rest%%:*}; nice=${rest#*:}
+  new_fix
+  rc=$(FASTLANE_ARGV_LOG="$FIX/argv" launch --priority "$prio" "fl-prio-$prio" "i1/prio-$prio" -- /bin/true)
+  check "launch --priority $prio passes -p CPUWeight=$wt and -p Nice=$nice before command" \
+    '[ "$rc" = 0 ] && argv_has_pair_before "$FIX/argv" -p "CPUWeight=$wt" /bin/true && argv_has_pair_before "$FIX/argv" -p "Nice=$nice" /bin/true' \
+    "rc $rc: $(cat "$FIX/runs")"
+done
+
+new_fix
+rc=$(FASTLANE_ARGV_LOG="$FIX/argv" FASTLANE_PRIORITY=batch launch fl-env-prio i1/env-prio -- /bin/true)
+check "launch uses FASTLANE_PRIORITY=batch" \
+  '[ "$rc" = 0 ] && argv_has_pair_before "$FIX/argv" -p CPUWeight=10 /bin/true && argv_has_pair_before "$FIX/argv" -p Nice=15 /bin/true' \
+  "rc $rc: $(cat "$FIX/runs")"
+
+new_fix
+rc=$(FASTLANE_ARGV_LOG="$FIX/argv" FASTLANE_PRIORITY=batch launch --priority high fl-override-prio i1/override-prio -- /bin/true)
+check "launch --priority overrides FASTLANE_PRIORITY" \
+  '[ "$rc" = 0 ] && argv_has_pair_before "$FIX/argv" -p CPUWeight=100 /bin/true && argv_has_pair_before "$FIX/argv" -p Nice=0 /bin/true' \
+  "rc $rc: $(cat "$FIX/runs")"
+
+new_fix
+rc=$(launch --priority urgent fl-bad-prio i1/bad-prio -- /bin/true)
+check "launch rejects unknown --priority with exit 2" \
+  '[ "$rc" = 2 ] && grep -Fq "priority must be high, normal or batch" "$FIX/launch.out"' \
+  "rc $rc: $(cat "$FIX/launch.out")"
+
+new_fix
+rc=$(FASTLANE_PRIORITY=batch launch --priority '' fl-empty-prio i1/empty-prio -- /bin/true)
+check "launch rejects explicitly empty --priority '' with exit 2 even when FASTLANE_PRIORITY is set" \
+  '[ "$rc" = 2 ] && grep -Fq "priority must be high, normal or batch" "$FIX/launch.out" && [ ! -e "$FIX/lane/i1/empty-prio" ]' \
+  "rc $rc: $(cat "$FIX/launch.out")"
+
+new_fix
+rc=$(FASTLANE_ARGV_LOG="$FIX/argv" FASTLANE_CPU_QUOTA=400% launch fl-quota i1/quota -- /bin/true)
+check "launch uses FASTLANE_CPU_QUOTA=400% before command" \
+  '[ "$rc" = 0 ] && argv_has_pair_before "$FIX/argv" -p CPUQuota=400% /bin/true' "$(cat "$FIX/runs")"
+
+for bad_quota in 0% 00% 008% 016% 100001% 21474837% 999999999999999999999% 400 -100% abc%; do
+  new_fix
+  rc=$(FASTLANE_CPU_QUOTA="$bad_quota" launch fl-bad-quota i1/bad-quota -- /bin/true)
+  check "launch rejects invalid FASTLANE_CPU_QUOTA=$bad_quota before creating unit dir" \
+    '[ "$rc" = 2 ] && grep -Fq "FASTLANE_CPU_QUOTA" "$FIX/launch.out" && [ ! -e "$FIX/lane/i1/bad-quota" ]' \
+    "rc $rc: $(cat "$FIX/launch.out")"
+done
+
+new_fix
+rc=$(unset CARGO_BUILD_JOBS RAYON_NUM_THREADS LEAN_NUM_THREADS OMP_NUM_THREADS FASTLANE_THREAD_CAPS; \
+  FASTLANE_ARGV_LOG="$FIX/argv" launch fl-threads-def i1/threads-def -- /bin/true)
+check "launch exports default thread caps before command" \
+  '[ "$rc" = 0 ] &&
+   argv_has_pair_before "$FIX/argv" -E CARGO_BUILD_JOBS=6 /bin/true &&
+   argv_has_pair_before "$FIX/argv" -E RAYON_NUM_THREADS=6 /bin/true &&
+   argv_has_pair_before "$FIX/argv" -E LEAN_NUM_THREADS=4 /bin/true &&
+   argv_has_pair_before "$FIX/argv" -E OMP_NUM_THREADS=4 /bin/true' "$(cat "$FIX/runs")"
+
+new_fix
+rc=$(FASTLANE_ARGV_LOG="$FIX/argv" CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=3 LEAN_NUM_THREADS=2 OMP_NUM_THREADS=1 \
+  launch fl-threads-ovr i1/threads-ovr -- /bin/true)
+check "launch honors all four caller thread-cap overrides before command" \
+  '[ "$rc" = 0 ] &&
+   argv_has_pair_before "$FIX/argv" -E CARGO_BUILD_JOBS=2 /bin/true &&
+   argv_has_pair_before "$FIX/argv" -E RAYON_NUM_THREADS=3 /bin/true &&
+   argv_has_pair_before "$FIX/argv" -E LEAN_NUM_THREADS=2 /bin/true &&
+   argv_has_pair_before "$FIX/argv" -E OMP_NUM_THREADS=1 /bin/true' "$(cat "$FIX/runs")"
+
+new_fix
+rc=$(FASTLANE_ARGV_LOG="$FIX/argv" FASTLANE_THREAD_CAPS=0 launch fl-threads-off i1/threads-off -- /bin/true)
+check "launch omits all four thread caps when FASTLANE_THREAD_CAPS=0" \
+  '[ "$rc" = 0 ] &&
+   argv_lacks_prefix "$FIX/argv" CARGO_BUILD_JOBS= /bin/true &&
+   argv_lacks_prefix "$FIX/argv" RAYON_NUM_THREADS= /bin/true &&
+   argv_lacks_prefix "$FIX/argv" LEAN_NUM_THREADS= /bin/true &&
+   argv_lacks_prefix "$FIX/argv" OMP_NUM_THREADS= /bin/true' "$(cat "$FIX/runs")"
+
 new_fix
 launch --manager tests fl-i2-live i1/live -- /bin/true > /dev/null
 launch --manager devices fl-i2-impl i1/impl -- /bin/true > /dev/null

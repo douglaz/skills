@@ -1,12 +1,15 @@
 #!/bin/sh
-# launch-unit.sh [--kind KIND] [--manager NAME] UNIT DIR [--stdout FILE] -- CMD [ARGS...]
+# launch-unit.sh [--kind KIND] [--manager NAME] [--priority high|normal|batch] UNIT DIR [--stdout FILE] -- CMD [ARGS...]
 # launch-unit.sh --check KIND [LANE_DIR]
 #
 # Start CMD as a capped `systemd-run --user` unit and return at once.
 # DIR gets: unit (the unit name), kind, manager, out (stdout, unless --stdout FILE), err, and exit, written
 # by ExecStopPost as "SERVICE_RESULT EXIT_CODE EXIT_STATUS" (e.g. "success exited 0").
 # Caps: MemoryMax 16G (FASTLANE_MEM overrides), MemorySwapMax=0, OOMPolicy=continue,
-# CPUQuota=800%, CPUWeight=20, IOWeight=20, LimitCORE=0. stdin is /dev/null.
+# CPUQuota=800% (FASTLANE_CPU_QUOTA overrides), CPUWeight=20 (or --priority / FASTLANE_PRIORITY:
+# high=100/Nice=0, normal=40/Nice=5, batch=10/Nice=15), IOWeight=20, LimitCORE=0. stdin is /dev/null.
+# Default thread caps exported unless FASTLANE_THREAD_CAPS=0: CARGO_BUILD_JOBS=6,
+# RAYON_NUM_THREADS=6, LEAN_NUM_THREADS=4, OMP_NUM_THREADS=4 (caller env overrides each).
 # Working directory: FASTLANE_CWD, or the current directory.
 # The stop command holds no `$`: a user-manager re-exec re-reads the saved unit, and an escaped
 # variable would then expand to something else.
@@ -27,7 +30,7 @@
 #   FASTLANE_MIN_FREE_GB GiB free (default 45).
 set -eu
 usage() {
-  echo "usage: $0 [--kind deploy|live|other] [--manager NAME] UNIT DIR [--stdout FILE] -- CMD [ARGS...]" >&2
+  echo "usage: $0 [--kind deploy|live|other] [--manager NAME] [--priority high|normal|batch] UNIT DIR [--stdout FILE] -- CMD [ARGS...]" >&2
   echo "       $0 --check deploy|live|other [LANE_DIR]   (an early warning; the launch is the guard)" >&2
   exit 2
 }
@@ -76,15 +79,33 @@ if [ "${1:-}" = --check ]; then
   exit 0
 fi
 
-KIND=other MANAGER=${FASTLANE_MANAGER:--}
+KIND=other MANAGER=${FASTLANE_MANAGER:--} PRIORITY=${FASTLANE_PRIORITY:-} PRIORITY_SET=0
 while :; do
   case "${1:-}" in
     --kind) [ $# -ge 2 ] || usage; KIND=$2; shift 2 ;;
     --manager) [ $# -ge 2 ] || usage; MANAGER=$2; shift 2 ;;
+    --priority) [ $# -ge 2 ] || usage; PRIORITY=$2; PRIORITY_SET=1; shift 2 ;;
     *) break ;;
   esac
 done
 check_kind "$KIND"
+CPU_WEIGHT=20 NICE=
+if [ "$PRIORITY_SET" = 1 ] && [ -z "$PRIORITY" ]; then
+  echo "priority must be high, normal or batch: " >&2; exit 2
+fi
+case "$PRIORITY" in
+  '') ;;
+  high) CPU_WEIGHT=100 NICE=0 ;;
+  normal) CPU_WEIGHT=40 NICE=5 ;;
+  batch) CPU_WEIGHT=10 NICE=15 ;;
+  *) echo "priority must be high, normal or batch: $PRIORITY" >&2; exit 2 ;;
+esac
+CPU_QUOTA=${FASTLANE_CPU_QUOTA:-800%}
+case "$CPU_QUOTA" in
+  [1-9]%|[1-9][0-9]%|[1-9][0-9][0-9]%|[1-9][0-9][0-9][0-9]%|[1-9][0-9][0-9][0-9][0-9]%|100000%)
+    ;;
+  *) echo "FASTLANE_CPU_QUOTA must be a decimal percentage 1%..100000% without leading zeros: $CPU_QUOTA" >&2; exit 2 ;;
+esac
 case "$MANAGER" in ''|*[!A-Za-z0-9._@+-]*) echo "manager name: letters, digits and . _ @ + - only: $MANAGER" >&2; exit 2 ;; esac
 [ $# -ge 4 ] || usage
 UNIT=$1 DIR=$2; shift 2
@@ -131,11 +152,22 @@ if [ "${FASTLANE_REVIEW_SUBMISSION:-}" = 1 ]; then
   # Leave evidence before a reader can start, and fail a late submission after its marker is withdrawn.
   set -- -p "ExecStartPre=/bin/sh -c 'test -s $DIR/unit && printf started > $DIR/started'" "$@"
 fi
+if [ -n "$NICE" ]; then
+  set -- -p "Nice=$NICE" "$@"
+fi
+if [ "${FASTLANE_THREAD_CAPS:-1}" != 0 ]; then
+  set -- \
+    -E CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}" \
+    -E RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-6}" \
+    -E LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}" \
+    -E OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}" \
+    "$@"
+fi
 set -- systemd-run --user --unit="$UNIT" --collect --expand-environment=no \
   --working-directory="$CWD" \
   -E PATH="$NPM_BIN:$PATH" -E GIT_OPTIONAL_LOCKS=0 \
   -p KillMode=mixed -p TimeoutStopSec=120 \
-  -p CPUQuota=800% -p CPUWeight=20 -p IOWeight=20 -p LimitCORE=0 \
+  -p CPUQuota="$CPU_QUOTA" -p CPUWeight="$CPU_WEIGHT" -p IOWeight=20 -p LimitCORE=0 \
   -p MemoryMax="${FASTLANE_MEM:-16G}" -p MemorySwapMax=0 -p OOMPolicy=continue \
   -p StandardInput=null \
   -p "StandardOutput=file:$OUT" -p "StandardError=file:$DIR/err" \
