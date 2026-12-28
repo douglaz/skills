@@ -204,6 +204,66 @@ for memory in 8G 20G; do
     '[ "$rc" = 0 ] && grep -Fq -- " -p MemoryMax=$memory " "$FIX/runs"' "$(cat "$FIX/runs")"
 done
 
+for spec in high:100:0 normal:40:5 batch:10:15; do
+  prio=${spec%%:*}; rest=${spec#*:}; wt=${rest%%:*}; nice=${rest#*:}
+  new_fix
+  rc=$(launch --priority "$prio" "fl-prio-$prio" "i1/prio-$prio" -- /bin/true)
+  check "launch --priority $prio sets CPUWeight=$wt and Nice=$nice" \
+    '[ "$rc" = 0 ] && grep -Fq -- " -p CPUWeight=$wt " "$FIX/runs" && grep -Fq -- " -p Nice=$nice " "$FIX/runs"' \
+    "rc $rc: $(cat "$FIX/runs")"
+done
+
+new_fix
+rc=$(FASTLANE_PRIORITY=batch launch fl-env-prio i1/env-prio -- /bin/true)
+check "launch uses FASTLANE_PRIORITY=batch" \
+  '[ "$rc" = 0 ] && grep -Fq -- " -p CPUWeight=10 " "$FIX/runs" && grep -Fq -- " -p Nice=15 " "$FIX/runs"' \
+  "rc $rc: $(cat "$FIX/runs")"
+
+new_fix
+rc=$(FASTLANE_PRIORITY=batch launch --priority high fl-override-prio i1/override-prio -- /bin/true)
+check "launch --priority overrides FASTLANE_PRIORITY" \
+  '[ "$rc" = 0 ] && grep -Fq -- " -p CPUWeight=100 " "$FIX/runs" && grep -Fq -- " -p Nice=0 " "$FIX/runs"' \
+  "rc $rc: $(cat "$FIX/runs")"
+
+new_fix
+rc=$(launch --priority urgent fl-bad-prio i1/bad-prio -- /bin/true)
+check "launch rejects unknown --priority with exit 2" \
+  '[ "$rc" = 2 ] && grep -Fq "priority must be high, normal or batch" "$FIX/launch.out"' \
+  "rc $rc: $(cat "$FIX/launch.out")"
+
+new_fix
+rc=$(FASTLANE_CPU_QUOTA=400% launch fl-quota i1/quota -- /bin/true)
+check "launch uses FASTLANE_CPU_QUOTA=400%" \
+  '[ "$rc" = 0 ] && grep -Fq -- " -p CPUQuota=400% " "$FIX/runs"' "$(cat "$FIX/runs")"
+
+for bad_quota in 0% 00% 400 -100% abc%; do
+  new_fix
+  rc=$(FASTLANE_CPU_QUOTA="$bad_quota" launch fl-bad-quota i1/bad-quota -- /bin/true)
+  check "launch rejects invalid FASTLANE_CPU_QUOTA=$bad_quota with exit 2" \
+    '[ "$rc" = 2 ] && grep -Fq "FASTLANE_CPU_QUOTA" "$FIX/launch.out"' "rc $rc: $(cat "$FIX/launch.out")"
+done
+
+new_fix
+rc=$(unset CARGO_BUILD_JOBS RAYON_NUM_THREADS LEAN_NUM_THREADS OMP_NUM_THREADS FASTLANE_THREAD_CAPS; \
+  launch fl-threads-def i1/threads-def -- /bin/true)
+check "launch exports default thread caps matching 8-core quota" \
+  '[ "$rc" = 0 ] && grep -Fq -- " -E CARGO_BUILD_JOBS=6 " "$FIX/runs" &&
+   grep -Fq -- " -E RAYON_NUM_THREADS=6 " "$FIX/runs" &&
+   grep -Fq -- " -E LEAN_NUM_THREADS=4 " "$FIX/runs" &&
+   grep -Fq -- " -E OMP_NUM_THREADS=4 " "$FIX/runs"' "$(cat "$FIX/runs")"
+
+new_fix
+rc=$(CARGO_BUILD_JOBS=2 LEAN_NUM_THREADS=3 launch fl-threads-ovr i1/threads-ovr -- /bin/true)
+check "launch honors caller thread-cap overrides" \
+  '[ "$rc" = 0 ] && grep -Fq -- " -E CARGO_BUILD_JOBS=2 " "$FIX/runs" && grep -Fq -- " -E LEAN_NUM_THREADS=3 " "$FIX/runs"' \
+  "$(cat "$FIX/runs")"
+
+new_fix
+rc=$(FASTLANE_THREAD_CAPS=0 launch fl-threads-off i1/threads-off -- /bin/true)
+check "launch omits thread caps when FASTLANE_THREAD_CAPS=0" \
+  '[ "$rc" = 0 ] && ! grep -Fq -- "CARGO_BUILD_JOBS=" "$FIX/runs" && ! grep -Fq -- "LEAN_NUM_THREADS=" "$FIX/runs"' \
+  "$(cat "$FIX/runs")"
+
 new_fix
 launch --manager tests fl-i2-live i1/live -- /bin/true > /dev/null
 launch --manager devices fl-i2-impl i1/impl -- /bin/true > /dev/null
