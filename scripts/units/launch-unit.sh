@@ -79,17 +79,20 @@ if [ "${1:-}" = --check ]; then
   exit 0
 fi
 
-KIND=other MANAGER=${FASTLANE_MANAGER:--} PRIORITY=${FASTLANE_PRIORITY:-}
+KIND=other MANAGER=${FASTLANE_MANAGER:--} PRIORITY=${FASTLANE_PRIORITY:-} PRIORITY_SET=0
 while :; do
   case "${1:-}" in
     --kind) [ $# -ge 2 ] || usage; KIND=$2; shift 2 ;;
     --manager) [ $# -ge 2 ] || usage; MANAGER=$2; shift 2 ;;
-    --priority) [ $# -ge 2 ] || usage; PRIORITY=$2; shift 2 ;;
+    --priority) [ $# -ge 2 ] || usage; PRIORITY=$2; PRIORITY_SET=1; shift 2 ;;
     *) break ;;
   esac
 done
 check_kind "$KIND"
 CPU_WEIGHT=20 NICE=
+if [ "$PRIORITY_SET" = 1 ] && [ -z "$PRIORITY" ]; then
+  echo "priority must be high, normal or batch: " >&2; exit 2
+fi
 case "$PRIORITY" in
   '') ;;
   high) CPU_WEIGHT=100 NICE=0 ;;
@@ -99,16 +102,9 @@ case "$PRIORITY" in
 esac
 CPU_QUOTA=${FASTLANE_CPU_QUOTA:-800%}
 case "$CPU_QUOTA" in
-  *%)
-    quota_num=${CPU_QUOTA%\%}
-    case "$quota_num" in
-      ''|*[!0-9]*) echo "FASTLANE_CPU_QUOTA must be <positive-int>%: $CPU_QUOTA" >&2; exit 2 ;;
-    esac
-    if [ "$quota_num" -le 0 ]; then
-      echo "FASTLANE_CPU_QUOTA must be > 0%: $CPU_QUOTA" >&2; exit 2
-    fi
+  [1-9]%|[1-9][0-9]%|[1-9][0-9][0-9]%|[1-9][0-9][0-9][0-9]%|[1-9][0-9][0-9][0-9][0-9]%|100000%)
     ;;
-  *) echo "FASTLANE_CPU_QUOTA must be <positive-int>%: $CPU_QUOTA" >&2; exit 2 ;;
+  *) echo "FASTLANE_CPU_QUOTA must be a decimal percentage 1%..100000% without leading zeros: $CPU_QUOTA" >&2; exit 2 ;;
 esac
 case "$MANAGER" in ''|*[!A-Za-z0-9._@+-]*) echo "manager name: letters, digits and . _ @ + - only: $MANAGER" >&2; exit 2 ;; esac
 [ $# -ge 4 ] || usage
