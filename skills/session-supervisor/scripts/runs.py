@@ -1,5 +1,6 @@
 """Show milestone progress without reading log or transcript contents."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -25,9 +26,20 @@ def marker(parent, name, pattern):
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     except FileNotFoundError:
         return "-"
-    with os.fdopen(fd, "rb") as source:
-        value = source.read(128).strip().decode("ascii", "replace")
-        return value if re.fullmatch(pattern, value) else "?"
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENXIO):
+            return "?"
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return "?"
+        with os.fdopen(fd, "rb") as source:
+            fd = None
+            value = source.read(128).strip().decode("ascii", "replace")
+            return value if re.fullmatch(pattern, value) else "?"
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def original_base(path):
