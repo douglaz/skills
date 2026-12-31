@@ -416,6 +416,22 @@ else
   fail 'run discovery stays in scope across symlink replacements' "exit $race_rc or unexpected rows: $race_rows"
 fi
 
+mkdir -p "$WORK/odd-markers/compressed"/{a,b,c}/runs "$WORK/odd-markers/compressed"/{a,b,c}/unit-x/exit
+touch "$WORK/odd-markers/compressed"/{a,b,c}/runs/log.md
+printf '1234567\n' > "$WORK/odd-markers/valid-done"
+mkdir "$WORK/odd-markers/compressed"/a/runs/{base,DONE}
+ln -s "$WORK/odd-markers/valid-done" "$WORK/odd-markers/compressed/b/runs/DONE"
+mkfifo "$WORK/odd-markers/compressed/b/runs/base"
+(cd "$WORK/odd-markers/compressed/c/runs" && \
+  python3 -I -c 'import socket; s = socket.socket(socket.AF_UNIX); s.bind("DONE"); s.close()')
+odd_rc=0
+odd_rows=$(python3 -I "$HERE/runs.py" "$WORK/odd-markers" 2>&1) || odd_rc=$?
+if [[ $odd_rc -eq 0 && $(grep -c 'RUN .* DONE=? .* x=\[?\]$' <<< "$odd_rows") -eq 3 ]]; then
+  pass 'a non-regular or symlink marker does not end the scan'
+else
+  fail 'a non-regular or symlink marker does not end the scan' "exit $odd_rc: $odd_rows"
+fi
+
 for machine in local remote; do
   section=$(stalled_section "$machine" <<< "$scan")
   if [[ $scan_rc -eq 0 && "$section" == *"##### $machine: stalled sessions"* &&
